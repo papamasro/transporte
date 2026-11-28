@@ -377,16 +377,10 @@ function updateLiveSummary(types = lastLiveTypesSnapshot) {
     const el = document.getElementById('live-summary');
     if (!el) return;
     if (types) lastLiveTypesSnapshot = { ...types };
-    const source = lastLiveTypesSnapshot || {};
-    const labels = Object.entries(LIVE_TYPE_LABELS)
-        .filter(([key]) => !!source[key])
-        .map(([, label]) => label);
     const searchVal = (document.getElementById('search')?.value || '').trim();
-    const parts = [];
-    if (labels.length > 0) parts.push(labels.join(' · '));
-    else parts.push('Ninguno activo');
-    if (searchVal) parts.push(`Filtro: ${searchVal}`);
-    el.textContent = parts.join(' · ');
+    el.textContent = searchVal
+        ? `Filtro: ${searchVal} · Colectivos, subte, trenes y bici`
+        : 'Colectivos, subte, trenes, bici y buscador';
 }
 
 function updateSearchSummary() {
