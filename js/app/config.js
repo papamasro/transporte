@@ -136,7 +136,7 @@
         // igual a CACHE_VERSION de sw.js.
         ERROR_REPORTING: {
             enabled: true,
-            appVersion: 'v10',
+            appVersion: 'v11',
             maxPerSession: 5,
             allowLocalhost: false
         },

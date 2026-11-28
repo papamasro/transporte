@@ -1688,7 +1688,7 @@ html[data-map-theme="dark"] .map-fab-relocate { color: #818cf8; }
     position: relative;
     width: 100%;
     max-width: 440px;
-    max-height: calc(100dvh - var(--map-inset-bottom) - var(--safe-top) - 36px);
+    max-height: max(220px, calc(100dvh - var(--map-inset-bottom) - var(--safe-top) - 36px));
     overflow-y: auto;
     overscroll-behavior: contain;
     box-sizing: border-box;

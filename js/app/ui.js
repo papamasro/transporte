@@ -356,6 +356,13 @@ async function getGeolocationPermissionState() {
 const LOCATION_GPS_DESIRED_ACCURACY_M = 65;
 const LOCATION_GPS_MAX_USABLE_ACCURACY_M = 2000;
 const LOCATION_GPS_REFINE_MS = 5000;
+const AMBA_BOUNDS = { minLat: -35.2, maxLat: -34.1, minLon: -59.2, maxLon: -57.7 };
+
+function _isInsideAmba(lat, lon) {
+    return Number.isFinite(lat) && Number.isFinite(lon)
+        && lat >= AMBA_BOUNDS.minLat && lat <= AMBA_BOUNDS.maxLat
+        && lon >= AMBA_BOUNDS.minLon && lon <= AMBA_BOUNDS.maxLon;
+}
 
 function _isBetterPositionSample(candidate, currentBest) {
     if (!candidate) return false;
@@ -542,16 +549,20 @@ async function locateUser(options = {}) {
             timeoutMs: 10000,
             onDone: async pos => {
                 const { latitude, longitude, accuracy } = pos.coords;
+                const latNum = Number(latitude);
+                const lonNum = Number(longitude);
                 const accNum = Number(accuracy);
-                if (Number.isFinite(accNum) && accNum > LOCATION_GPS_MAX_USABLE_ACCURACY_M && knownLocation) {
+                const unusable = !_isInsideAmba(latNum, lonNum)
+                    || (Number.isFinite(accNum) && accNum > LOCATION_GPS_MAX_USABLE_ACCURACY_M);
+                if (unusable && knownLocation) {
                     const tooltipData = { coords: { latitude: knownLocation.lat, longitude: knownLocation.lon } };
                     const restored = await applyUserLocation(knownLocation, tooltipData, false);
                     resolve(restored);
                     return;
                 }
                 const liveLocation = {
-                    lat: Number(latitude),
-                    lon: Number(longitude),
+                    lat: latNum,
+                    lon: lonNum,
                     timestamp: Date.now()
                 };
 
@@ -901,7 +912,8 @@ function _requestPromptGPS({ auto = false } = {}) {
     const getPickZoomForAccuracy = (accuracy) => {
         if (!Number.isFinite(accuracy) || accuracy <= 150) return LOCATION_PROMPT_PICK_ZOOM;
         if (accuracy <= 600) return 15;
-        return 14;
+        if (accuracy <= LOCATION_GPS_MAX_USABLE_ACCURACY_M) return 14;
+        return 13;
     };
 
     const onUpdate = (pos) => {
@@ -910,10 +922,11 @@ function _requestPromptGPS({ auto = false } = {}) {
         const longitude = Number(pos?.coords?.longitude);
         const accuracy = Number(pos?.coords?.accuracy);
         if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
-        // Si la lectura es demasiado imprecisa (> 2 km, típica de IP/antena), no movemos el pin todavía.
+        if (!_isInsideAmba(latitude, longitude)) return;
+        // Si la lectura es demasiado imprecisa (> 2 km, típica de IP/antena), esperamos unos segundos antes de fijarla.
         if (Number.isFinite(accuracy) && accuracy > LOCATION_GPS_MAX_USABLE_ACCURACY_M) {
             _setLocationPromptMessage(
-                `Señal muy aproximada (±${_formatLocationAccuracy(accuracy)}). Esperando mejor precisión… también podés ${_lpMapAction(false)}.`,
+                `Señal muy aproximada (±${_formatLocationAccuracy(accuracy)}). Buscando mejor precisión… también podés ${_lpMapAction(false)}.`,
                 'info'
             );
             return;
@@ -939,9 +952,14 @@ function _requestPromptGPS({ auto = false } = {}) {
             _syncLocationPromptUI();
             return;
         }
-        if (Number.isFinite(accuracy) && accuracy > LOCATION_GPS_MAX_USABLE_ACCURACY_M) {
+        if (!_isInsideAmba(latitude, longitude)) {
+            // Nunca teletransportar el pin fuera de AMBA por una IP mal geolocalizada.
+            if (!_locationPrompt.picked) {
+                const center = (typeof getVisibleViewCenter === 'function' ? getVisibleViewCenter() : null) || map?.getCenter?.();
+                if (center) _placePickMarker(center.lat, center.lng);
+            }
             _setLocationPromptMessage(
-                `Tu dispositivo solo devolvió una ubicación aproximada (±${_formatLocationAccuracy(accuracy)}). ${_lpMapAction()} para marcar dónde estás.`,
+                `Tu dispositivo devolvió una ubicación fuera de AMBA. Arrastrá el pin o ${_lpMapAction(false)} para marcar dónde estás.`,
                 'warning'
             );
             _syncLocationPromptUI();
