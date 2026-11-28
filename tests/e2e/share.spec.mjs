@@ -32,9 +32,9 @@ test.describe('links compartibles', () => {
         await openLivePanel(page);
         await page.locator('#t-bus').click();
         await openSearchPanel(page);
-        await page.locator('#search').fill('60');
+        await page.locator('#search').fill('Línea A');
         await page.locator('#search').press('Enter');
-        await expect.poll(() => searchParams(page).get('q')).toBe('60');
+        await expect.poll(() => searchParams(page).get('q')).toBe('Línea A');
         await expect.poll(() => searchParams(page).get('capa')).toBe('subte');
         await expect.poll(() => searchParams(page).get('capas')).toBeNull();
     });

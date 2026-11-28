@@ -744,7 +744,7 @@ function renderMarkers(options = {}) {
     markerRenderState.pending = false;
 
     const searchValue = document.getElementById('search').value || '';
-    const filter = normalizeText(searchValue);
+    const filter = typeof parseSearchQuery === 'function' ? parseSearchQuery(searchValue).text : normalizeText(searchValue);
     const bounds = map.getBounds().pad(0.1);
 
     renderBikeRoutesLayer();
@@ -757,7 +757,9 @@ function renderMarkers(options = {}) {
 
     // El filtro de marcadores sigue al texto en vivo (local); el recorrido (red) solo a la búsqueda
     // confirmada (Enter, sugerencia o link).
-    updateBusRouteOverlay(getCommittedSearchQuery()).catch(() => {});
+    const committedQuery = getCommittedSearchQuery();
+    const committedFilter = typeof parseSearchQuery === 'function' ? parseSearchQuery(committedQuery).text : committedQuery;
+    updateBusRouteOverlay(committedFilter).catch(() => {});
 
     const mapContainer = document.getElementById('map');
     if (visibleCount > 1500) {

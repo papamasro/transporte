@@ -115,16 +115,7 @@ export async function openLivePanel(page) {
 }
 
 export async function openSearchPanel(page) {
-    const panel = page.locator('#search-panel');
-    if (await panel.evaluate(el => el.classList.contains('is-open'))) return;
-    if (await page.locator('#view-main').evaluate(el => !el.classList.contains('is-open'))) {
-        await page.evaluate(() => toggleSearchPanel());
-    } else {
-        await openPanel(page);
-        await page.locator('#action-search').click();
-    }
-    await expect(panel).toHaveClass(/is-open/);
-    await expect(panel).not.toHaveAttribute('inert', '');
+    return openLivePanel(page);
 }
 
 // Marca con data-test-target un colectivo de la capa principal visible y no tapado por el panel.

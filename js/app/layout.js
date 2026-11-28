@@ -11,7 +11,6 @@ const MAP_STATUS_TICK_MS = 5000;
 
 const SHEET_VIEWS = [
     { name: 'live', panelId: 'live-panel', openerId: 'action-live' },
-    { name: 'search', panelId: 'search-panel', openerId: 'action-search' },
     { name: 'nearby', panelId: 'nearby-panel', openerId: 'action-nearby' },
     { name: 'alerts', panelId: 'alerts-panel', openerId: 'action-alerts' },
     { name: 'directions', panelId: 'directions-panel', openerId: 'action-directions' }
@@ -332,7 +331,7 @@ function syncSheetViews() {
     SHEET_VIEWS.forEach(view => {
         const panel = document.getElementById(view.panelId);
         if (panel) panel.inert = view.name !== nextView;
-        if (typeof setDashboardActionActive === 'function' && (view.name === 'live' || view.name === 'search')) {
+        if (typeof setDashboardActionActive === 'function' && view.name === 'live') {
             setDashboardActionActive(view.name, view.name === nextView);
         }
     });
@@ -358,7 +357,7 @@ function syncSheetViews() {
         }
     } else {
         expandSheetIfCollapsed();
-        if ((focusWasInPrevious || focusWasInOpener) && openView.name !== 'search') {
+        if (focusWasInPrevious || focusWasInOpener) {
             document.querySelector(`#${openView.panelId} .back-btn`)?.focus({ preventScroll: true });
         }
     }
@@ -372,30 +371,32 @@ const LIVE_TYPE_LABELS = {
     bike: 'Ecobici'
 };
 
-function updateLiveSummary(types) {
+let lastLiveTypesSnapshot = null;
+
+function updateLiveSummary(types = lastLiveTypesSnapshot) {
     const el = document.getElementById('live-summary');
-    if (!el || !types) return;
+    if (!el) return;
+    if (types) lastLiveTypesSnapshot = { ...types };
+    const source = lastLiveTypesSnapshot || {};
     const labels = Object.entries(LIVE_TYPE_LABELS)
-        .filter(([key]) => !!types[key])
+        .filter(([key]) => !!source[key])
         .map(([, label]) => label);
-    el.textContent = labels.length > 0 ? labels.join(' · ') : 'Ninguno activo';
+    const searchVal = (document.getElementById('search')?.value || '').trim();
+    const parts = [];
+    if (labels.length > 0) parts.push(labels.join(' · '));
+    else parts.push('Ninguno activo');
+    if (searchVal) parts.push(`Filtro: ${searchVal}`);
+    el.textContent = parts.join(' · ');
 }
 
-function updateSearchSummary(value) {
-    const el = document.getElementById('search-summary');
-    if (!el) return;
-    const trimmed = (value || '').toString().trim();
-    el.textContent = trimmed ? `Filtro activo: ${trimmed}` : 'Líneas, estaciones y trenes';
+function updateSearchSummary() {
+    updateLiveSummary();
 }
 
 async function closeActiveSubViews(exceptName = '') {
     if (exceptName !== 'live') {
         document.getElementById('live-panel')?.classList.remove('is-open');
         if (typeof setDashboardActionActive === 'function') setDashboardActionActive('live', false);
-    }
-    if (exceptName !== 'search') {
-        document.getElementById('search-panel')?.classList.remove('is-open');
-        if (typeof setDashboardActionActive === 'function') setDashboardActionActive('search', false);
     }
     if (exceptName !== 'directions' && typeof closeDirectionsPanel === 'function' && document.getElementById('directions-panel')?.classList.contains('is-open')) {
         closeDirectionsPanel();
@@ -417,22 +418,6 @@ async function toggleLivePanel() {
     if (typeof setDashboardActionActive === 'function') setDashboardActionActive('live', willOpen);
 }
 
-async function toggleSearchPanel() {
-    const panel = document.getElementById('search-panel');
-    if (!panel) return;
-    const willOpen = !panel.classList.contains('is-open');
-    if (willOpen) await closeActiveSubViews('search');
-    panel.classList.toggle('is-open', willOpen);
-    if (typeof setDashboardActionActive === 'function') setDashboardActionActive('search', willOpen);
-    if (willOpen) {
-        if (isSheetMode()) setSheetState('full', { silent: true });
-        requestAnimationFrame(() => {
-            const input = document.getElementById('search');
-            if (input && !panel.inert) input.focus({ preventScroll: true });
-        });
-    }
-}
-
 function setupSheetViews() {
     const observer = new MutationObserver(syncSheetViews);
     SHEET_VIEWS.forEach(view => {
@@ -444,9 +429,6 @@ function setupSheetViews() {
         if (layoutState.view === 'live') {
             event.preventDefault();
             toggleLivePanel();
-        } else if (layoutState.view === 'search') {
-            event.preventDefault();
-            toggleSearchPanel();
         }
     });
     syncSheetViews();
@@ -736,7 +718,6 @@ globalThis.remeasureSheet = remeasureSheet;
 globalThis.closeAppMenu = closeAppMenu;
 globalThis.openAppMenu = openAppMenu;
 globalThis.toggleLivePanel = toggleLivePanel;
-globalThis.toggleSearchPanel = toggleSearchPanel;
 globalThis.updateLiveSummary = updateLiveSummary;
 globalThis.updateSearchSummary = updateSearchSummary;
 

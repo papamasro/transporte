@@ -146,4 +146,31 @@ test.describe('búsqueda con sugerencias', () => {
         await search(page).pressSequentially('002', { delay: 40 });
         await expect(listbox(page).getByRole('group', { name: 'Ecobici' })).toHaveCount(0);
     });
+
+    test('con solo Trenes activo, buscar "60" y confirmar con Enter activa Colectivos y muestra la línea', async ({ page }) => {
+        await bootApp(page);
+        await openLivePanel(page);
+        await page.locator('#t-bus').click();
+        await page.locator('#t-train').click();
+        await expect(page.locator('#t-bus')).toHaveAttribute('aria-pressed', 'false');
+        await expect(page.locator('#t-train')).toHaveAttribute('aria-pressed', 'true');
+
+        await openSearchPanel(page);
+        await search(page).fill('60');
+        await search(page).press('Enter');
+
+        await expect(page.locator('#t-bus')).toHaveAttribute('aria-pressed', 'true');
+        await expect.poll(() => routeLayerCount(page)).toBeGreaterThan(0);
+        await expect.poll(async () => new Set(await page.locator(MAIN_BUS_CHIPS).allTextContents())).toEqual(new Set(['60', '60A']));
+    });
+
+    test('escribir "línea 60" y confirmar con Enter filtra todos los 60 y muestra el recorrido', async ({ page }) => {
+        await bootApp(page);
+        await openSearchPanel(page);
+        await search(page).fill('línea 60');
+        await search(page).press('Enter');
+
+        await expect.poll(() => routeLayerCount(page)).toBeGreaterThan(0);
+        await expect.poll(async () => new Set(await page.locator(MAIN_BUS_CHIPS).allTextContents())).toEqual(new Set(['60', '60A']));
+    });
 });

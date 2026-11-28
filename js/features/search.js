@@ -50,19 +50,28 @@ const SEARCH_BUS_LINE_PATTERN = /^\d{1,4}[a-z]?$/i;
 // se ignora ese código al buscar para que escribir "60" muestre colectivos y no la estación 060.
 const BIKE_STATION_NUMBER_PREFIX = /^\s*\d+\s*[-–—:]\s*/;
 
+function extractBusLineLabels(vehicles) {
+    const unique = new Set();
+    (Array.isArray(vehicles) ? vehicles : []).forEach(vehicle => {
+        const label = getBusDisplayLine(vehicle);
+        if (label && label !== '??' && label.length <= 12) unique.add(label);
+    });
+    return [...unique].slice(0, SEARCH_STATIC_LINES_MAX);
+}
+
 async function loadSearchFallbackBusLines() {
-    if (Array.isArray(globalThis.cache?.bus) && globalThis.cache.bus.length > 0) return true;
+    if (Array.isArray(globalThis.cache?.bus) && globalThis.cache.bus.length > 0) {
+        const labels = extractBusLineLabels(globalThis.cache.bus);
+        if (labels.length > 0) searchState.staticLines = labels;
+        return true;
+    }
     if (typeof fetchBusSnapshot !== 'function') return false;
     const snapshot = await fetchBusSnapshot();
     const vehicles = Array.isArray(snapshot?.current) ? snapshot.current : null;
     if (!vehicles) return false;
-    const unique = new Set();
-    vehicles.forEach(vehicle => {
-        const label = getBusDisplayLine(vehicle);
-        if (label && label !== '??' && label.length <= 12) unique.add(label);
-    });
-    if (unique.size === 0) return false;
-    searchState.staticLines = [...unique].slice(0, SEARCH_STATIC_LINES_MAX);
+    const labels = extractBusLineLabels(vehicles);
+    if (labels.length === 0) return false;
+    searchState.staticLines = labels;
     return true;
 }
 
@@ -478,6 +487,10 @@ async function ensureSearchTypeActive(type) {
     if (type === 'subte') await loadSubteStaticFromKV();
     else if (type === 'train') await loadTrainStaticFromKV();
     else if (type === 'bike' && !(globalThis.cache.bike?.length > 0)) await refreshBikeNow();
+    else if (type === 'bus' && !(globalThis.cache.bus?.length > 0) && typeof fetchBusSnapshot === 'function') {
+        const snapshot = await fetchBusSnapshot();
+        if (snapshot && typeof updateBusCache === 'function') updateBusCache(snapshot);
+    }
     return !!activeTypes[type];
 }
 
@@ -619,13 +632,17 @@ async function openSearchTarget(entry) {
     return result;
 }
 
-function commitSearchText() {
+async function commitSearchText() {
     const { input } = getSearchElements();
     if (!input) return;
     const value = input.value.trim();
     closeSearchSuggestions();
     searchState.committed = value;
     if (value) collapseSheetToMap();
+    const query = parseSearchQuery(value);
+    if (SEARCH_BUS_LINE_PATTERN.test(query.token) && typeof activeTypes === 'object' && !activeTypes.bus && isTransportTypeEnabled('bus')) {
+        await ensureSearchTypeActive('bus');
+    }
     renderMarkers({ force: true });
     if (typeof scheduleUrlStateWrite === 'function') scheduleUrlStateWrite();
 }

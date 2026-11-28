@@ -608,11 +608,16 @@ body, html {
 .menu-card-arrow { color: var(--text-muted); }
 .menu-card-primary .menu-card-arrow { color: #e4e4e7; }
 
-.live-panel-body,
-.search-panel-body {
+.live-panel-body {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 14px;
+}
+
+.live-layers-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
 }
 
 .panel-section { display: flex; flex-direction: column; gap: 8px; }

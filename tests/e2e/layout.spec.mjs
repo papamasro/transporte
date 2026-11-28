@@ -39,7 +39,7 @@ test.describe('hoja inferior (mobile)', () => {
         expect(await sheetState(page)).toBe('half');
         await expect(page.locator('#panel-content')).not.toHaveAttribute('inert', '');
         await expect(page.locator('#action-live')).toBeInViewport();
-        await expect(page.locator('#action-search')).toBeInViewport();
+        await expect(page.locator('#action-nearby')).toBeInViewport();
 
         await handle.focus();
         await page.keyboard.press('ArrowUp');
@@ -151,7 +151,6 @@ test.describe('panel flotante (desktop)', () => {
         await expect(page.locator('#panel-content')).not.toHaveAttribute('inert', '');
         await expect(page.locator('#action-directions')).toBeVisible();
         await expect(page.locator('#action-live')).toBeVisible();
-        await expect(page.locator('#action-search')).toBeVisible();
         await expect(page.locator('#action-nearby')).toBeVisible();
     });
 
@@ -181,7 +180,7 @@ test.describe('panel flotante (desktop)', () => {
         await expect(button).toHaveAttribute('aria-expanded', 'true');
         await expect(sheet).toHaveAttribute('data-panel-minimized', 'false');
         await expect(body).toBeVisible();
-        await expect(page.locator('#action-search')).toBeVisible();
+        await expect(page.locator('#action-live')).toBeVisible();
     });
 
     test('al cambiar entre móvil y escritorio el mapa conserva el ancho esperado', async ({ page }) => {
@@ -199,27 +198,26 @@ test.describe('panel flotante (desktop)', () => {
 
     test('si el panel supera el alto disponible, conserva el tamaño máximo y permite scroll', async ({ page }) => {
         await bootApp(page);
-        await page.setViewportSize({ width: 1024, height: 340 });
+        await page.setViewportSize({ width: 1024, height: 280 });
         const sheet = await rectOf(page, '#app-sheet');
         const body = await page.locator('#sheet-body').evaluate(element => ({
             scrollHeight: element.scrollHeight,
             clientHeight: element.clientHeight
         }));
         expect(sheet.top).toBe(16);
-        expect(sheet.bottom).toBeLessThanOrEqual(324);
+        expect(sheet.bottom).toBeLessThanOrEqual(264);
         expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
     });
 });
 
 test.describe('navegación principal', () => {
-    test('muestra 4 acciones claras y abre cada vista dedicada', async ({ page }) => {
+    test('muestra 3 acciones claras y abre Transporte en vivo con buscador integrado', async ({ page }) => {
         await bootApp(page);
         await openPanel(page);
 
         await expect(page.locator('#action-directions')).toContainText('Ir a un destino');
         await expect(page.locator('#action-live')).toContainText('Ver transporte en vivo');
         await expect(page.locator('#action-live')).toContainText('Colectivos');
-        await expect(page.locator('#action-search')).toContainText('Buscar transporte');
         await expect(page.locator('#action-nearby')).toContainText('Cerca tuyo');
         await expect(page.locator('#action-alerts')).toHaveAttribute('aria-label', 'Alertas del servicio');
         await expect(page.locator('#map-locate-fab')).toHaveAttribute('aria-label', 'Ir a mi ubicación');
@@ -227,12 +225,9 @@ test.describe('navegación principal', () => {
 
         await page.locator('#action-live').click();
         await expect(page.locator('#live-panel')).toHaveClass(/is-open/);
+        await expect(page.locator('#search')).toBeVisible();
+        await expect(page.locator('#t-bus')).toBeVisible();
         await page.locator('#live-back').click();
-        await expect(page.locator('#view-main')).toHaveClass(/is-open/);
-
-        await page.locator('#action-search').click();
-        await expect(page.locator('#search-panel')).toHaveClass(/is-open/);
-        await page.locator('#search-back').click();
         await expect(page.locator('#view-main')).toHaveClass(/is-open/);
 
         await page.locator('#action-directions').click();

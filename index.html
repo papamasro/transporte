@@ -134,14 +134,6 @@
                             </span>
                             <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
                         </button>
-                        <button type="button" id="action-search" onclick="toggleSearchPanel()" class="menu-card menu-card-search">
-                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="search" class="w-5 h-5"></i></span>
-                            <span class="menu-card-copy">
-                                <span class="menu-card-title">Buscar transporte</span>
-                                <span id="search-summary" class="menu-card-description">Líneas, estaciones y trenes</span>
-                            </span>
-                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
-                        </button>
                         <button type="button" id="action-nearby" onclick="toggleNearbyPanel()" class="menu-card menu-card-nearby" title="Ver paradas, estaciones y bicis cercanas">
                             <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radar" class="w-5 h-5"></i></span>
                             <span class="menu-card-copy">
@@ -162,41 +154,6 @@
                     <h2 id="live-title" class="view-title">Transporte en vivo</h2>
                 </div>
                 <div class="live-panel-body">
-                    <p id="transport-filter-help" class="panel-section-description">Elegí qué transportes ver en el mapa. Podés activar varios a la vez.</p>
-                    <div class="type-toggles" role="group" aria-label="Transportes visibles en el mapa" aria-describedby="transport-filter-help">
-                        <button type="button" onclick="toggleType('bus')" id="t-bus" aria-pressed="true" title="Activar o desactivar colectivos" class="btn-transport type-toggle active">
-                            <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="bus" class="w-4 h-4"></i></span>
-                            <span class="type-toggle-label">Colectivos</span>
-                            <span class="type-toggle-dot" aria-hidden="true"></span>
-                        </button>
-                        <button type="button" onclick="toggleType('subte')" id="t-subte" aria-pressed="false" title="Activar o desactivar subte" class="btn-transport type-toggle">
-                            <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="train-front" class="w-4 h-4"></i></span>
-                            <span class="type-toggle-label">Subte</span>
-                            <span class="type-toggle-dot" aria-hidden="true"></span>
-                        </button>
-                        <button type="button" onclick="toggleType('train')" id="t-train" aria-pressed="false" title="Activar o desactivar trenes" class="btn-transport type-toggle">
-                            <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="train-track" class="w-4 h-4"></i></span>
-                            <span class="type-toggle-label">Trenes</span>
-                            <span class="type-toggle-dot" aria-hidden="true"></span>
-                        </button>
-                        <button type="button" onclick="toggleType('bike')" id="t-bike" aria-pressed="false" title="Activar o desactivar Ecobici" class="btn-transport type-toggle">
-                            <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="bike" class="w-4 h-4"></i></span>
-                            <span class="type-toggle-label">Ecobici</span>
-                            <span class="type-toggle-dot" aria-hidden="true"></span>
-                        </button>
-                    </div>
-                </div>
-            </section>
-
-            <section id="search-panel" class="sheet-view" role="region" aria-labelledby="search-title" inert>
-                <div class="view-header" data-peek-end>
-                    <button type="button" id="search-back" onclick="toggleSearchPanel()" class="back-btn" title="Cerrar búsqueda y volver">
-                        <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Volver</span>
-                    </button>
-                    <h2 id="search-title" class="view-title">Buscar transporte</h2>
-                </div>
-                <div class="search-panel-body">
-                    <p class="panel-section-description">Líneas de colectivo, estaciones de subte, trenes y Ecobici.</p>
                     <div class="search-wrap">
                         <i aria-hidden="true" data-lucide="search" class="search-icon w-4 h-4"></i>
                         <input type="search" id="search" class="search-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" aria-label="Buscar línea, estación o tren" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Ej.: línea 60 o estación Lacroze">
@@ -205,6 +162,31 @@
                         </button>
                         <div id="search-results" class="search-results" role="listbox" aria-label="Sugerencias de búsqueda" hidden></div>
                         <p id="search-live" class="sr-only" aria-live="polite"></p>
+                    </div>
+                    <div class="live-layers-section">
+                        <p id="transport-filter-help" class="panel-section-description">Capas visibles en el mapa. Podés activar varias a la vez.</p>
+                        <div class="type-toggles" role="group" aria-label="Transportes visibles en el mapa" aria-describedby="transport-filter-help">
+                            <button type="button" onclick="toggleType('bus')" id="t-bus" aria-pressed="true" title="Activar o desactivar colectivos" class="btn-transport type-toggle active">
+                                <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="bus" class="w-4 h-4"></i></span>
+                                <span class="type-toggle-label">Colectivos</span>
+                                <span class="type-toggle-dot" aria-hidden="true"></span>
+                            </button>
+                            <button type="button" onclick="toggleType('subte')" id="t-subte" aria-pressed="false" title="Activar o desactivar subte" class="btn-transport type-toggle">
+                                <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="train-front" class="w-4 h-4"></i></span>
+                                <span class="type-toggle-label">Subte</span>
+                                <span class="type-toggle-dot" aria-hidden="true"></span>
+                            </button>
+                            <button type="button" onclick="toggleType('train')" id="t-train" aria-pressed="false" title="Activar o desactivar trenes" class="btn-transport type-toggle">
+                                <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="train-track" class="w-4 h-4"></i></span>
+                                <span class="type-toggle-label">Trenes</span>
+                                <span class="type-toggle-dot" aria-hidden="true"></span>
+                            </button>
+                            <button type="button" onclick="toggleType('bike')" id="t-bike" aria-pressed="false" title="Activar o desactivar Ecobici" class="btn-transport type-toggle">
+                                <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="bike" class="w-4 h-4"></i></span>
+                                <span class="type-toggle-label">Ecobici</span>
+                                <span class="type-toggle-dot" aria-hidden="true"></span>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </section>
