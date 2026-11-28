@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, expectStatus, openPanel, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
+import { bootApp, expectStatus, openPanel, openLivePanel, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
 
 const banner = (page, source) => page.locator(`#status-banners .status-banner[data-banner="${source}"]`);
 const busRequests = mock => mock.count(item => item.pathname.startsWith('/colectivos/vehiclePositions'));
@@ -54,7 +54,7 @@ test.describe('avisos de error con reintento', () => {
 
     test('subte: aviso propio; apagar la capa lo quita y Reintentar lo recupera', async ({ page }) => {
         const mock = await bootApp(page, { mocks: { subteMode: 'error' } });
-        await openPanel(page);
+        await openLivePanel(page);
         await page.locator('#t-subte').click();
         const subteBanner = banner(page, 'subte');
         await expect(subteBanner).toContainText('No pudimos actualizar el subte');
@@ -67,7 +67,7 @@ test.describe('avisos de error con reintento', () => {
         mock.options.subteMode = 'error';
         await page.evaluate(() => forceRefresh());
         await expect(subteBanner).toBeVisible({ timeout: 15_000 });
-        await openPanel(page);
+        await openLivePanel(page);
         await page.locator('#t-subte').click();
         await expect(subteBanner).toHaveCount(0);
     });

@@ -25,7 +25,7 @@ test.describe('service worker', () => {
         await context.setOffline(true);
         await page.reload();
         await expect(page.locator('#app-sheet')).toBeVisible();
-        await expect(page.locator('#t-bus')).toBeVisible();
+        await expect(page.locator('#action-directions')).toBeVisible();
         await expect(page.locator('#map.leaflet-container')).toBeVisible();
         expect(await page.evaluate(() => typeof L === 'object' && typeof busAnimGetStats === 'function')).toBe(true);
         expect(await page.evaluate(() => document.fonts.check('700 16px Outfit'))).toBe(true);

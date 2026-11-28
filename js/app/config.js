@@ -5,7 +5,8 @@
     const APP_CONFIG_DEFAULTS = {
         API: {
             backendBaseUrl: 'https://transporte-be.papamasro.workers.dev',
-            sofseBaseUrl: 'https://transporte-be.papamasro.workers.dev/trenes'
+            sofseBaseUrl: 'https://transporte-be.papamasro.workers.dev/trenes',
+            walkRouterBaseUrl: 'https://routing.openstreetmap.de/routed-foot/route/v1/foot'
         },
         PATHS: {
             kvGet: '/obtener-kv',
@@ -135,7 +136,7 @@
         // igual a CACHE_VERSION de sw.js.
         ERROR_REPORTING: {
             enabled: true,
-            appVersion: 'v9',
+            appVersion: 'v10',
             maxPerSession: 5,
             allowLocalhost: false
         },
@@ -151,14 +152,13 @@
             maxZoom: 19,
             // copyrightText del servicio (…/World_Street_Map/MapServer?f=json) + "Powered by Esri".
             attribution: 'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | Sources: Esri, HERE, Garmin, USGS, Intermap, INCREMENT P, NRCan, Esri Japan, METI, Esri China (Hong Kong), Esri Korea, Esri (Thailand), NGCC, &copy; OpenStreetMap contributors, and the GIS User Community',
-            // Tema oscuro: Esri Dark Gray Canvas (base + etiquetas en capa aparte), mismos términos de uso.
-            // En AMBA solo hay teselas hasta z16: más cerca se escalan (maxNativeZoom) en vez de
-            // mostrar "Map data not yet available".
-            darkTileUrl: 'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-            darkReferenceTileUrl: 'https://services.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-            darkMaxNativeZoom: 16,
-            // copyrightText de ambos servicios (…/World_Dark_Gray_Base/MapServer?f=json) + "Powered by Esri".
-            darkAttribution: 'Powered by <a href="https://www.esri.com" target="_blank" rel="noopener">Esri</a> | Esri, HERE, Garmin, &copy; OpenStreetMap contributors, and the GIS user community'
+            // Tema oscuro: sin darkTileUrl se reutiliza World_Street_Map con filtro CSS oscuro sobre
+            // .leaflet-tile-pane para conservar todos los nombres de calles y el detalle hasta z19
+            // (Esri Dark Gray Canvas solo etiqueta avenidas principales y llega hasta z16 en AMBA).
+            darkTileUrl: '',
+            darkReferenceTileUrl: '',
+            darkMaxNativeZoom: 19,
+            darkAttribution: ''
         }
     };
 

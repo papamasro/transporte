@@ -1,6 +1,7 @@
 // Tema del mapa base: Automático (sigue prefers-color-scheme), Claro (Esri World Street Map) u
-// Oscuro (Esri Dark Gray Canvas). La preferencia se guarda; el tema resuelto queda en
-// <html data-map-theme="light|dark"> para que el CSS ajuste controles y trazos sobre el mapa.
+// Oscuro (mismas teselas con filtro CSS oscuro, o capa oscura dedicada si se configura darkTileUrl).
+// La preferencia se guarda; el tema resuelto queda en <html data-map-theme="light|dark"> para que
+// el CSS ajuste controles, teselas y trazos sobre el mapa.
 
 const MAP_THEME_STORAGE_KEY = 'radaramba.map-theme-v1';
 const MAP_THEME_PREFERENCES = ['auto', 'light', 'dark'];
@@ -74,16 +75,21 @@ function syncMapThemeMenu() {
 
 function applyMapTheme() {
     const { map, layers } = mapThemeState;
-    // Sin configuración de mapa oscuro se queda en el claro.
-    const resolved = layers.dark.length > 0 ? resolveMapTheme() : 'light';
+    const hasDedicatedDarkLayers = layers.dark.length > 0;
+    const resolved = resolveMapTheme();
     document.documentElement.dataset.mapTheme = resolved;
+    if (resolved === 'dark' && !hasDedicatedDarkLayers) {
+        document.documentElement.dataset.mapDarkFilter = 'true';
+    } else {
+        delete document.documentElement.dataset.mapDarkFilter;
+    }
     syncMapThemeMenu();
     if (!map || mapThemeState.resolved === resolved) return;
     mapThemeState.resolved = resolved;
-    const hidden = resolved === 'dark' ? layers.light : layers.dark;
-    const shown = resolved === 'dark' ? layers.dark : layers.light;
-    hidden.forEach(layer => map.removeLayer(layer));
-    shown.forEach(layer => layer.addTo(map));
+    const hidden = hasDedicatedDarkLayers ? (resolved === 'dark' ? layers.light : layers.dark) : [];
+    const shown = hasDedicatedDarkLayers && resolved === 'dark' ? layers.dark : layers.light;
+    hidden.forEach(layer => { if (map.hasLayer(layer)) map.removeLayer(layer); });
+    shown.forEach(layer => { if (!map.hasLayer(layer)) layer.addTo(map); });
 }
 
 function getMapTheme() {

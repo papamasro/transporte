@@ -45,16 +45,40 @@ function getSearchElements() {
 
 // ─── Fuentes ─────────────────────────────────────────────────────────────────
 
-async function loadSearchStaticLines() {
-    if (searchState.staticLines || typeof areStaticRoutesAvailable !== 'function') return true;
-    if (!(await areStaticRoutesAvailable())) return true;
-    const result = await fetchStaticRouteResource('index.json');
-    const lines = result.ok && result.data?.lines && typeof result.data.lines === 'object' ? result.data.lines : null;
-    if (!lines) return false;
-    searchState.staticLines = Object.keys(lines)
-        .filter(label => label.length > 0 && label.length <= 12)
-        .slice(0, SEARCH_STATIC_LINES_MAX);
+const SEARCH_BUS_LINE_PATTERN = /^\d{1,4}[a-z]?$/i;
+// Las estaciones de Ecobici suelen venir con prefijo numérico ("060 - Plaza Italia"):
+// se ignora ese código al buscar para que escribir "60" muestre colectivos y no la estación 060.
+const BIKE_STATION_NUMBER_PREFIX = /^\s*\d+\s*[-–—:]\s*/;
+
+async function loadSearchFallbackBusLines() {
+    if (Array.isArray(globalThis.cache?.bus) && globalThis.cache.bus.length > 0) return true;
+    if (typeof fetchBusSnapshot !== 'function') return false;
+    const snapshot = await fetchBusSnapshot();
+    const vehicles = Array.isArray(snapshot?.current) ? snapshot.current : null;
+    if (!vehicles) return false;
+    const unique = new Set();
+    vehicles.forEach(vehicle => {
+        const label = getBusDisplayLine(vehicle);
+        if (label && label !== '??' && label.length <= 12) unique.add(label);
+    });
+    if (unique.size === 0) return false;
+    searchState.staticLines = [...unique].slice(0, SEARCH_STATIC_LINES_MAX);
     return true;
+}
+
+async function loadSearchStaticLines() {
+    if (searchState.staticLines) return true;
+    if (typeof areStaticRoutesAvailable === 'function' && await areStaticRoutesAvailable()) {
+        const result = await fetchStaticRouteResource('index.json');
+        const lines = result.ok && result.data?.lines && typeof result.data.lines === 'object' ? result.data.lines : null;
+        if (lines) {
+            searchState.staticLines = Object.keys(lines)
+                .filter(label => label.length > 0 && label.length <= 12)
+                .slice(0, SEARCH_STATIC_LINES_MAX);
+            return true;
+        }
+    }
+    return loadSearchFallbackBusLines();
 }
 
 function preloadSearchSources() {
@@ -114,6 +138,21 @@ function collectBusLineEntries(query) {
         const token = normalizeLineToken(label);
         if (token && !lines.has(token)) lines.set(token, { label, live: 0 });
     });
+
+    // Si todavía no cargó el catálogo ni los colectivos en vivo, igual permitimos elegir la línea.
+    if (lines.size === 0 && SEARCH_BUS_LINE_PATTERN.test(query.token)) {
+        const label = query.token.toUpperCase();
+        return [{
+            kind: 'line',
+            type: 'bus',
+            id: query.token,
+            label,
+            badge: label,
+            color: getColor('bus', label),
+            meta: 'Buscar colectivo',
+            score: 50
+        }];
+    }
 
     let matches = [...lines].map(([token, entry]) => ({ token, entry, score: scoreSearchLine(token, query.token) }))
         .filter(item => item.score > 0);
@@ -249,11 +288,15 @@ function makeBikeStationEntry(station) {
     };
 }
 
+function getBikeStationSearchName(name) {
+    return (name || '').toString().replace(BIKE_STATION_NUMBER_PREFIX, '').trim();
+}
+
 function collectBikeEntries(query) {
     if (!isTransportTypeEnabled('bike') || !isFeatureEnabled('bikeStations')) return [];
     const entries = [];
     getBikeStationSource().forEach(station => {
-        const score = scoreSearchName(station.name, query.text);
+        const score = scoreSearchName(getBikeStationSearchName(station.name), query.text);
         if (score === 0) return;
         const entry = makeBikeStationEntry(station);
         if (entry) entries.push({ ...entry, score });
@@ -402,6 +445,13 @@ function updateSearchSuggestions() {
     renderSearchSuggestions(buildSearchSuggestions(input.value), input.value);
 }
 
+function refreshOpenSearchSuggestions() {
+    const { input } = getSearchElements();
+    if (input && document.activeElement === input && input.value.trim()) {
+        updateSearchSuggestions();
+    }
+}
+
 function scheduleSearchSuggestions() {
     clearTimeout(searchState.debounceTimer);
     searchState.debounceTimer = setTimeout(updateSearchSuggestions, SEARCH_DEBOUNCE_MS);
@@ -410,6 +460,7 @@ function scheduleSearchSuggestions() {
 function syncSearchClearButton() {
     const { input, clear } = getSearchElements();
     if (clear && input) clear.hidden = input.value.length === 0;
+    if (typeof updateSearchSummary === 'function' && input) updateSearchSummary(input.value);
 }
 
 // ─── Selección ───────────────────────────────────────────────────────────────
@@ -692,3 +743,5 @@ globalThis.findSearchStationEntry = findSearchStationEntry;
 globalThis.applySearchQueryFromUrl = applySearchQueryFromUrl;
 globalThis.buildSearchSuggestions = buildSearchSuggestions;
 globalThis.parseSearchQuery = parseSearchQuery;
+globalThis.getBikeStationSearchName = getBikeStationSearchName;
+globalThis.refreshOpenSearchSuggestions = refreshOpenSearchSuggestions;

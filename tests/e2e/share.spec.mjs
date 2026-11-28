@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, openPanel, trackPageErrors, MAIN_BUS_CHIPS, BUS_CLUSTERS } from './helpers.mjs';
+import { bootApp, openLivePanel, openSearchPanel, trackPageErrors, MAIN_BUS_CHIPS, BUS_CLUSTERS } from './helpers.mjs';
 
 const searchParams = page => new URL(page.url()).searchParams;
 
@@ -15,7 +15,7 @@ test.describe('links compartibles', () => {
         await expect.poll(() => searchParams(page).get('@')).toMatch(/^-34\.\d{1,5},-58\.\d{1,5},15$/);
         expect(new URL(page.url()).pathname).toBe('/transporte/');
 
-        await openPanel(page);
+        await openLivePanel(page);
         await page.locator('#t-subte').click();
         await expect.poll(() => searchParams(page).get('capas')).toBe('colectivos,subte');
         await expect.poll(() => searchParams(page).get('capa')).toBeNull();
@@ -29,8 +29,9 @@ test.describe('links compartibles', () => {
         await page.locator('.leaflet-popup-close-button').click();
         await expect.poll(() => searchParams(page).get('est')).toBeNull();
 
-        await openPanel(page);
+        await openLivePanel(page);
         await page.locator('#t-bus').click();
+        await openSearchPanel(page);
         await page.locator('#search').fill('60');
         await page.locator('#search').press('Enter');
         await expect.poll(() => searchParams(page).get('q')).toBe('60');

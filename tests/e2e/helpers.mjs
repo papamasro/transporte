@@ -101,6 +101,32 @@ export async function closePanel(page) {
     if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click();
 }
 
+export async function openLivePanel(page) {
+    const panel = page.locator('#live-panel');
+    if (await panel.evaluate(el => el.classList.contains('is-open'))) return;
+    if (await page.locator('#view-main').evaluate(el => !el.classList.contains('is-open'))) {
+        await page.evaluate(() => toggleLivePanel());
+    } else {
+        await openPanel(page);
+        await page.locator('#action-live').click();
+    }
+    await expect(panel).toHaveClass(/is-open/);
+    await expect(panel).not.toHaveAttribute('inert', '');
+}
+
+export async function openSearchPanel(page) {
+    const panel = page.locator('#search-panel');
+    if (await panel.evaluate(el => el.classList.contains('is-open'))) return;
+    if (await page.locator('#view-main').evaluate(el => !el.classList.contains('is-open'))) {
+        await page.evaluate(() => toggleSearchPanel());
+    } else {
+        await openPanel(page);
+        await page.locator('#action-search').click();
+    }
+    await expect(panel).toHaveClass(/is-open/);
+    await expect(panel).not.toHaveAttribute('inert', '');
+}
+
 // Marca con data-test-target un colectivo de la capa principal visible y no tapado por el panel.
 export async function pickBusMarker(page, { line = null, id = null } = {}) {
     if (id) {

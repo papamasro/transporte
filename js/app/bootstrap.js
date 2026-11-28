@@ -238,6 +238,7 @@
                 globalThis.cache.bus = snapshot.current;
                 globalThis.cache.busFetchedAt = Date.now();
                 markDataUpdated();
+                if (typeof refreshOpenSearchSuggestions === 'function') refreshOpenSearchSuggestions();
             } else {
                 console.warn('Datos de colectivos inválidos o error de red. Se preserva el caché existente.');
             }
@@ -470,6 +471,7 @@
             if (!btn) return;
 
             btn.setAttribute('aria-pressed', String(!!isActive));
+            if (typeof updateLiveSummary === 'function') updateLiveSummary(activeTypes);
             if (type === 'bike') {
                 btn.classList.toggle('active-eco', isActive);
                 return;
@@ -585,9 +587,19 @@
             if (shouldBeActive) {
                 pendingTypeActivations.add(type);
                 renderMarkers({ force: true });
-                const activated = await activateType(type, isCurrentToggle);
-                if (!isCurrentToggle() || !activeTypes[type]) return;
-                pendingTypeActivations.delete(type);
+                let activated = false;
+                try {
+                    activated = await activateType(type, isCurrentToggle);
+                } catch {
+                    activated = false;
+                } finally {
+                    if (isCurrentToggle()) pendingTypeActivations.delete(type);
+                }
+                if (!isCurrentToggle() || !activeTypes[type]) {
+                    pendingTypeActivations.delete(type);
+                    setStatus(pendingTypeActivations.size ? 'CARGANDO' : 'LIVE');
+                    return;
+                }
                 onDemandHadError = !activated;
                 reportSourceResult(type, activated);
                 if (activated) markDataUpdated();

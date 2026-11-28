@@ -134,6 +134,9 @@
             if (willOpen && typeof closeNearbyPanel === 'function') {
                 closeNearbyPanel();
             }
+            if (willOpen && typeof closeDirectionsPanel === 'function') {
+                closeDirectionsPanel();
+            }
 
             isAlertsOpen = willOpen;
             if (typeof setDashboardActionActive === 'function') {

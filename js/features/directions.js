@@ -126,6 +126,8 @@
 
     function closeDirectionsPanel() {
         directionsState.isOpen = false;
+        directionsState.routingRequestId = (directionsState.routingRequestId || 0) + 1;
+        directionsState.isRouting = false;
         if (typeof setDashboardActionActive === 'function') {
             setDashboardActionActive('directions', false);
         }
@@ -261,6 +263,11 @@
             showToast(`Tocá el mapa para indicar el punto de ${label}`);
         }
 
+        // En mobile, contraer la hoja para dejar ver el mapa al elegir el punto.
+        if (globalThis.matchMedia?.('(max-width: 767px)')?.matches && typeof setSheetState === 'function') {
+            setSheetState('peek', { silent: true });
+        }
+
         const mapInstance = typeof map !== 'undefined' ? map : null;
         if (!mapInstance) return;
 
@@ -277,6 +284,10 @@
 
             renderDirectionsInputs();
             stopDirectionsMapPick();
+
+            if (globalThis.matchMedia?.('(max-width: 767px)')?.matches && typeof setSheetState === 'function') {
+                setSheetState('half', { silent: true });
+            }
 
             if (directionsState.origin && directionsState.destination) {
                 calculateDirectionsRoutes();
@@ -531,56 +542,81 @@
             return;
         }
 
+        const routingId = (directionsState.routingRequestId || 0) + 1;
+        directionsState.routingRequestId = routingId;
         directionsState.isRouting = true;
         renderDirectionsLoading();
 
-        // Asegurar datos estáticos y en tiempo real de subte, tren y ecobici cargados
-        const loadPromises = [];
-        if (!globalThis.cache?.subteStatic?.lines && typeof loadSubteStaticFromKV === 'function') {
-            loadPromises.push(loadSubteStaticFromKV().catch(() => {}));
-        }
-        if (!globalThis.cache?.trainStatic?.lines && typeof loadTrainStaticFromKV === 'function') {
-            loadPromises.push(loadTrainStaticFromKV().catch(() => {}));
-        }
-        // Cargar estaciones de Ecobici para que siempre pueda recomendar bici
-        if ((!globalThis.cache?.bike || globalThis.cache.bike.length === 0) && typeof refreshBikeNow === 'function') {
-            loadPromises.push(refreshBikeNow({ force: true }).catch(() => {}));
-        }
-        if (!globalThis.cache?.bikeRoutes && typeof refreshBikeRoutesNow === 'function') {
-            loadPromises.push(refreshBikeRoutesNow());
-        }
-        // Cargar horarios de subte en tiempo real
-        if (typeof refreshSubteNow === 'function') {
-            loadPromises.push(refreshSubteNow({ force: true }).catch(() => {}));
-        }
-        // Cargar arribos de trenes en tiempo real para las líneas del AMBA
-        if (typeof fetchAPI === 'function' && typeof getAppPath === 'function') {
-            const trainPath = getAppPath('trainLineArrivals', '/trenes/arribosLinea');
-            const linesToFetch = ['mitre', 'roca', 'sarmiento', 'san_martin', 'urquiza', 'belgrano_norte', 'belgrano_sur'];
-            loadPromises.push(Promise.all(linesToFetch.map(l => fetchAPI(`${trainPath}?linea=${encodeURIComponent(l)}`)))
-                .then(responses => {
-                    responses.forEach(res => {
-                        if (res?.success && typeof storeTrainLineArrivals === 'function') {
-                            storeTrainLineArrivals(res.data);
-                        }
-                    });
-                }).catch(() => {}));
-        }
-        if (loadPromises.length > 0) {
-            await Promise.all(loadPromises);
-        }
+        try {
+            // Asegurar datos estáticos y en tiempo real de subte, tren y ecobici cargados
+            const loadPromises = [];
+            if (!globalThis.cache?.subteStatic?.lines && typeof loadSubteStaticFromKV === 'function') {
+                loadPromises.push(loadSubteStaticFromKV().catch(() => {}));
+            }
+            if (!globalThis.cache?.trainStatic?.lines && typeof loadTrainStaticFromKV === 'function') {
+                loadPromises.push(loadTrainStaticFromKV().catch(() => {}));
+            }
+            // Cargar estaciones de Ecobici para que siempre pueda recomendar bici
+            if ((!globalThis.cache?.bike || globalThis.cache.bike.length === 0) && typeof refreshBikeNow === 'function') {
+                loadPromises.push(refreshBikeNow({ force: true }).catch(() => {}));
+            }
+            if (!globalThis.cache?.bikeRoutes && typeof refreshBikeRoutesNow === 'function') {
+                loadPromises.push(Promise.resolve(refreshBikeRoutesNow()).catch(() => {}));
+            }
+            // Cargar horarios de subte en tiempo real
+            if (typeof refreshSubteNow === 'function') {
+                loadPromises.push(refreshSubteNow({ force: true }).catch(() => {}));
+            }
+            // Cargar arribos de trenes en tiempo real para las líneas del AMBA
+            if (typeof fetchAPI === 'function' && typeof getAppPath === 'function') {
+                const trainPath = getAppPath('trainLineArrivals', '/trenes/arribosLinea');
+                const linesToFetch = ['mitre', 'roca', 'sarmiento', 'san_martin', 'urquiza', 'belgrano_norte', 'belgrano_sur'];
+                loadPromises.push(Promise.all(linesToFetch.map(l => fetchAPI(`${trainPath}?linea=${encodeURIComponent(l)}`)))
+                    .then(responses => {
+                        responses.forEach(res => {
+                            if (res?.success && typeof storeTrainLineArrivals === 'function') {
+                                storeTrainLineArrivals(res.data);
+                            }
+                        });
+                    }).catch(() => {}));
+            }
+            if (loadPromises.length > 0) {
+                await Promise.all(loadPromises);
+            }
+            if (directionsState.routingRequestId !== routingId) return;
 
-        const routes = await computeRoutes(origin, destination);
-        directionsState.routes = routes;
-        directionsState.selectedRouteIndex = 0;
-        directionsState.isRouting = false;
+            const routes = await computeRoutes(origin, destination);
+            if (directionsState.routingRequestId !== routingId) return;
 
-        renderDirectionsResults();
+            if (routes.length > 0) {
+                await enrichRouteWalkingLegs(routes[0]);
+                if (directionsState.routingRequestId !== routingId) return;
+            }
 
-        if (routes.length > 0) {
-            drawDirectionsRoute(routes[0]);
-        } else {
-            clearDirectionsMapOverlay();
+            directionsState.routes = routes;
+            directionsState.selectedRouteIndex = 0;
+            directionsState.isRouting = false;
+
+            renderDirectionsResults();
+
+            if (routes.length > 0) {
+                drawDirectionsRoute(routes[0]);
+            } else {
+                clearDirectionsMapOverlay();
+            }
+        } catch (err) {
+            console.warn('Directions routing error:', err);
+            if (directionsState.routingRequestId !== routingId) return;
+            directionsState.routes = [];
+            directionsState.isRouting = false;
+            const resultsEl = document.getElementById('directions-results');
+            if (resultsEl) {
+                resultsEl.innerHTML = '<p class="directions-empty">No pudimos calcular el recorrido. Probá de nuevo en unos segundos.</p>';
+            }
+        } finally {
+            if (directionsState.routingRequestId === routingId) {
+                directionsState.isRouting = false;
+            }
         }
     }
 
@@ -1889,8 +1925,130 @@
         });
     }
 
+    // ─── Ruteo peatonal por calles (OSRM foot / OpenStreetMap) ───────────────────
+
+    const WALK_ROUTER_DEFAULT_URL = 'https://routing.openstreetmap.de/routed-foot/route/v1/foot';
+    const WALK_ROUTE_TIMEOUT_MS = 4000;
+    const WALK_ROUTE_CACHE_MAX = 200;
+    const WALK_ROUTE_MIN_METERS = 15;
+    const walkRouteCache = new Map();
+    const walkRouteInflight = new Map();
+
+    function getWalkRouterBaseUrl() {
+        return (globalThis.APP_CONFIG?.API?.walkRouterBaseUrl || WALK_ROUTER_DEFAULT_URL).replace(/\/+$/, '');
+    }
+
+    function walkCacheKey(fromLat, fromLon, toLat, toLon) {
+        return `${fromLat.toFixed(5)},${fromLon.toFixed(5)}->${toLat.toFixed(5)},${toLon.toFixed(5)}`;
+    }
+
+    function setWalkCacheEntry(key, value) {
+        if (walkRouteCache.size >= WALK_ROUTE_CACHE_MAX) {
+            const oldestKey = walkRouteCache.keys().next().value;
+            if (oldestKey !== undefined) walkRouteCache.delete(oldestKey);
+        }
+        walkRouteCache.set(key, value);
+    }
+
+    function anchorWalkEndpoints(routedCoords, fromLat, fromLon, toLat, toLon) {
+        const result = routedCoords.slice();
+        const distFn = typeof haversineMeters === 'function' ? haversineMeters : null;
+        const first = result[0];
+        if (!distFn || distFn(fromLat, fromLon, first[0], first[1]) > 2) {
+            result.unshift([fromLat, fromLon]);
+        }
+        const last = result[result.length - 1];
+        if (!distFn || distFn(toLat, toLon, last[0], last[1]) > 2) {
+            result.push([toLat, toLon]);
+        }
+        return result;
+    }
+
+    async function fetchWalkingStreetPath(fromLat, fromLon, toLat, toLon) {
+        if (typeof fetch !== 'function') return null;
+        if (!Number.isFinite(fromLat) || !Number.isFinite(fromLon) ||
+            !Number.isFinite(toLat) || !Number.isFinite(toLon)) {
+            return null;
+        }
+        if (typeof haversineMeters === 'function' &&
+            haversineMeters(fromLat, fromLon, toLat, toLon) < WALK_ROUTE_MIN_METERS) {
+            return null;
+        }
+
+        const key = walkCacheKey(fromLat, fromLon, toLat, toLon);
+        if (walkRouteCache.has(key)) return walkRouteCache.get(key);
+        if (walkRouteInflight.has(key)) return walkRouteInflight.get(key);
+
+        const requestPromise = (async () => {
+            const controller = typeof AbortController === 'function' ? new AbortController() : null;
+            const timer = controller && typeof setTimeout === 'function'
+                ? setTimeout(() => controller.abort(), WALK_ROUTE_TIMEOUT_MS)
+                : null;
+            try {
+                const url = `${getWalkRouterBaseUrl()}/${fromLon},${fromLat};${toLon},${toLat}?overview=full&geometries=geojson&steps=false`;
+                const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
+                if (!response?.ok) return null;
+                const data = await response.json();
+                const route = data?.code === 'Ok' && Array.isArray(data.routes) ? data.routes[0] : null;
+                const rawCoords = route?.geometry?.coordinates;
+                if (!Array.isArray(rawCoords) || rawCoords.length < 2) return null;
+
+                const latLngs = rawCoords
+                    .map(pt => (Array.isArray(pt) && pt.length >= 2 ? [Number(pt[1]), Number(pt[0])] : null))
+                    .filter(pt => pt && Number.isFinite(pt[0]) && Number.isFinite(pt[1]));
+                if (latLngs.length < 2) return null;
+
+                const coords = anchorWalkEndpoints(latLngs, fromLat, fromLon, toLat, toLon);
+                const distanceMeters = Number.isFinite(Number(route.distance)) && Number(route.distance) > 0
+                    ? Math.round(Number(route.distance))
+                    : null;
+                const result = { coords, distanceMeters };
+                setWalkCacheEntry(key, result);
+                return result;
+            } catch {
+                return null;
+            } finally {
+                if (timer !== null && typeof clearTimeout === 'function') clearTimeout(timer);
+            }
+        })();
+
+        walkRouteInflight.set(key, requestPromise);
+        try {
+            return await requestPromise;
+        } finally {
+            walkRouteInflight.delete(key);
+        }
+    }
+
+    async function enrichRouteWalkingLegs(route) {
+        if (!route || !Array.isArray(route.legs)) return false;
+        const pendingLegs = route.legs.filter(leg =>
+            leg && leg.mode === 'walk' && !leg._walkRouted &&
+            Array.isArray(leg.coords) && leg.coords.length >= 2
+        );
+        if (pendingLegs.length === 0) return false;
+
+        let updated = false;
+        await Promise.all(pendingLegs.map(async leg => {
+            const start = leg.coords[0];
+            const end = leg.coords[leg.coords.length - 1];
+            if (!Array.isArray(start) || !Array.isArray(end)) return;
+            const routed = await fetchWalkingStreetPath(
+                Number(start[0]), Number(start[1]),
+                Number(end[0]), Number(end[1])
+            );
+            if (routed && Array.isArray(routed.coords) && routed.coords.length >= 2) {
+                leg.coords = routed.coords;
+                leg._walkRouted = true;
+                updated = true;
+            }
+        }));
+        return updated;
+    }
+
     function selectDirectionsRoute(index) {
-        if (!directionsState.routes[index]) return;
+        const route = directionsState.routes[index];
+        if (!route) return;
         directionsState.selectedRouteIndex = index;
 
         // Actualizar visual de tarjetas
@@ -1902,7 +2060,17 @@
         });
 
         // Dibujar en el mapa
-        drawDirectionsRoute(directionsState.routes[index]);
+        drawDirectionsRoute(route);
+
+        // Enriquecer tramos a pie por calles si aún no fueron ruteados
+        const routingId = directionsState.routingRequestId;
+        enrichRouteWalkingLegs(route).then(updated => {
+            if (!updated) return;
+            if (!directionsState.isOpen) return;
+            if (directionsState.routingRequestId !== routingId) return;
+            if (directionsState.routes[directionsState.selectedRouteIndex] !== route) return;
+            drawDirectionsRoute(route, { fitBounds: false });
+        }).catch(() => {});
     }
 
     // ─── Dibujo en el mapa con Leaflet ──────────────────────────────────────────
@@ -2017,7 +2185,7 @@
         `;
     }
 
-    function drawDirectionsRoute(route) {
+    function drawDirectionsRoute(route, { fitBounds = true } = {}) {
         const layer = getDirectionsLayer();
         if (!layer) return;
         layer.clearLayers();
@@ -2047,6 +2215,8 @@
                     color: '#64748b',
                     weight: 4,
                     dashArray: '6, 8',
+                    lineJoin: 'round',
+                    lineCap: 'round',
                     opacity: 0.9
                 }).addTo(layer);
             } else {
@@ -2139,7 +2309,7 @@
 
         // 4. Ajustar vista del mapa para encuadrar todo el trayecto
         const mapInstance = typeof map !== 'undefined' ? map : null;
-        if (mapInstance && allLatLngs.length > 0) {
+        if (fitBounds && mapInstance && allLatLngs.length > 0) {
             try {
                 const bounds = L.latLngBounds(allLatLngs);
                 mapInstance.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });

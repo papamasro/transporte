@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, openPanel, closePanel, dismissLocationPrompt, trackPageErrors } from './helpers.mjs';
+import { bootApp, openPanel, openSearchPanel, closePanel, dismissLocationPrompt, trackPageErrors } from './helpers.mjs';
 
 const FAVORITES_KEY = 'radaramba.favorites-v1';
 const slot = page => page.locator('#favorites-slot');
@@ -49,7 +49,7 @@ test.describe('favoritos', () => {
 
     test('la estrella de una línea desde sugerencias guarda y conserva el estado', async ({ page }) => {
         await bootApp(page);
-        await openPanel(page);
+        await openSearchPanel(page);
         await page.locator('#search').click();
         await page.locator('#search').pressSequentially('60', { delay: 40 });
         const option = page.locator('#search-results [role="option"]').first();
@@ -70,7 +70,7 @@ test.describe('favoritos', () => {
             ] }));
         }, FAVORITES_KEY);
         await bootApp(page);
-        await openPanel(page);
+        await openSearchPanel(page);
         await expect(slot(page)).toHaveCount(0);
         await page.locator('#search').fill('60');
         const star = page.locator('#search-results [role="option"] .fav-star').first();
@@ -118,6 +118,7 @@ test.describe('favoritos', () => {
         expect(errors).toEqual([]);
 
         // Con 30 guardados no se suma otro.
+        await openSearchPanel(page);
         await page.locator('#search').click();
         await page.locator('#search').pressSequentially('60', { delay: 40 });
         await page.locator('#search-results [role="option"]').first().locator('.fav-star').click();

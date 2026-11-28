@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, confirmLocationIfPrompted, openPanel, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
+import { bootApp, confirmLocationIfPrompted, openPanel, openLivePanel, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
 import { CENTER } from '../fixtures/data.mjs';
 
 const pressedTypes = page => page.evaluate(() => ['bus', 'subte', 'train', 'bike']
@@ -16,9 +16,10 @@ test.describe('cercanos', () => {
         if (await page.locator('#nearby-panel').evaluate(el => el.classList.contains('is-open'))) {
             await page.locator('#nearby-back').click();
         }
-        await openPanel(page);
+        await openLivePanel(page);
         await page.locator('#t-subte').click();
         await expect.poll(() => pressedTypes(page)).toEqual(['bus', 'subte']);
+        await page.locator('#live-back').click();
 
         await page.locator('#action-nearby').click();
         const panel = page.locator('#nearby-panel');

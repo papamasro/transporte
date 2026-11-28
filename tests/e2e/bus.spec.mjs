@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, expectStatus, openPanel, closePanel, pickBusMarker, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
+import { bootApp, expectStatus, openSearchPanel, closePanel, pickBusMarker, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
 
 // Tramos cortos para que la animación entre en el tiempo de un test (en producción ≈ 30 s).
 const FAST_ANIMATION = { BUS_ANIMATION: { minSegmentMs: 1500, maxSegmentMs: 2500, deadReckoningMs: 0 } };
@@ -179,7 +179,7 @@ test.describe('recorrido del colectivo', () => {
 
     test('escribir filtra sin pedir el recorrido; Enter lo confirma y pide uno solo', async ({ page }) => {
         const mock = await bootApp(page);
-        await openPanel(page);
+        await openSearchPanel(page);
         mock.reset();
         await page.locator('#search').pressSequentially('60', { delay: 60 });
         await expect.poll(async () => {
@@ -199,7 +199,7 @@ test.describe('recorrido del colectivo', () => {
 
     test('con búsqueda de línea: el recorrido queda hasta limpiar la búsqueda', async ({ page }) => {
         await bootApp(page);
-        await openPanel(page);
+        await openSearchPanel(page);
         await page.locator('#search').fill('60');
         await page.locator('#search').press('Enter');
         await expect.poll(() => routeLayerCount(page)).toBeGreaterThan(0);
@@ -212,7 +212,7 @@ test.describe('recorrido del colectivo', () => {
         await page.waitForTimeout(300);
         expect(await routeLayerCount(page)).toBeGreaterThan(0);
 
-        await openPanel(page);
+        await openSearchPanel(page);
         await page.locator('#search').fill('');
         await expect.poll(() => routeLayerCount(page)).toBe(0);
     });

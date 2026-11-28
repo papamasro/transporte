@@ -10,6 +10,8 @@ const SHEET_FLING_VELOCITY = 0.45;
 const MAP_STATUS_TICK_MS = 5000;
 
 const SHEET_VIEWS = [
+    { name: 'live', panelId: 'live-panel', openerId: 'action-live' },
+    { name: 'search', panelId: 'search-panel', openerId: 'action-search' },
     { name: 'nearby', panelId: 'nearby-panel', openerId: 'action-nearby' },
     { name: 'alerts', panelId: 'alerts-panel', openerId: 'action-alerts' },
     { name: 'directions', panelId: 'directions-panel', openerId: 'action-directions' }
@@ -191,6 +193,22 @@ function togglePanel() {
 
 function expandSheetIfCollapsed() {
     if (isSheetMode() && layoutState.sheetState === 'peek') setSheetState('half');
+    if (!isSheetMode() && layoutState.panelMinimized) {
+        layoutState.panelMinimized = false;
+        syncPanelMinimized();
+    }
+}
+
+function resetSheetDrag() {
+    const drag = layoutState.drag;
+    if (!drag) return;
+    layoutState.drag = null;
+    const { sheet, dragZone } = getSheetElements();
+    if (dragZone?.hasPointerCapture?.(drag.pointerId)) {
+        try { dragZone.releasePointerCapture(drag.pointerId); } catch {}
+    }
+    sheet?.classList.remove('is-dragging');
+    if (drag.moved) setSheetState(pickSheetSnap(layoutState.offset, 0), { silent: true });
 }
 
 // ─── Arrastre (pointer events) ───────────────────────────────────────────────
@@ -300,18 +318,30 @@ function isFocusLost(container) {
 
 function syncSheetViews() {
     const { mainView, body, sheet } = getSheetElements();
-    const openView = [...SHEET_VIEWS].reverse().find(view => document.getElementById(view.panelId)?.classList.contains('is-open'));
+    const openViews = SHEET_VIEWS.filter(view => document.getElementById(view.panelId)?.classList.contains('is-open'));
+    const openView = openViews.at(-1) || null;
     const nextView = openView ? openView.name : 'main';
+
+    // Nunca dejar dos vistas marcadas como abiertas al mismo tiempo (evita botones bloqueados o estados desincronizados).
+    if (openViews.length > 1) {
+        openViews.slice(0, -1).forEach(view => {
+            document.getElementById(view.panelId)?.classList.remove('is-open');
+        });
+    }
 
     SHEET_VIEWS.forEach(view => {
         const panel = document.getElementById(view.panelId);
         if (panel) panel.inert = view.name !== nextView;
+        if (typeof setDashboardActionActive === 'function' && (view.name === 'live' || view.name === 'search')) {
+            setDashboardActionActive(view.name, view.name === nextView);
+        }
     });
     if (nextView === layoutState.view) return;
 
     const previous = SHEET_VIEWS.find(view => view.name === layoutState.view);
     const previousPanel = previous ? document.getElementById(previous.panelId) : mainView;
     const focusWasInPrevious = isFocusLost(previousPanel);
+    const focusWasInOpener = !!openView?.openerId && document.activeElement?.id === openView.openerId;
     layoutState.view = nextView;
     if (sheet) sheet.dataset.view = nextView;
     if (mainView) {
@@ -328,9 +358,79 @@ function syncSheetViews() {
         }
     } else {
         expandSheetIfCollapsed();
-        if (focusWasInPrevious) document.querySelector(`#${openView.panelId} .back-btn`)?.focus({ preventScroll: true });
+        if ((focusWasInPrevious || focusWasInOpener) && openView.name !== 'search') {
+            document.querySelector(`#${openView.panelId} .back-btn`)?.focus({ preventScroll: true });
+        }
     }
     requestAnimationFrame(() => setSheetState(layoutState.sheetState, { silent: true }));
+}
+
+const LIVE_TYPE_LABELS = {
+    bus: 'Colectivos',
+    subte: 'Subte',
+    train: 'Trenes',
+    bike: 'Ecobici'
+};
+
+function updateLiveSummary(types) {
+    const el = document.getElementById('live-summary');
+    if (!el || !types) return;
+    const labels = Object.entries(LIVE_TYPE_LABELS)
+        .filter(([key]) => !!types[key])
+        .map(([, label]) => label);
+    el.textContent = labels.length > 0 ? labels.join(' · ') : 'Ninguno activo';
+}
+
+function updateSearchSummary(value) {
+    const el = document.getElementById('search-summary');
+    if (!el) return;
+    const trimmed = (value || '').toString().trim();
+    el.textContent = trimmed ? `Filtro activo: ${trimmed}` : 'Líneas, estaciones y trenes';
+}
+
+async function closeActiveSubViews(exceptName = '') {
+    if (exceptName !== 'live') {
+        document.getElementById('live-panel')?.classList.remove('is-open');
+        if (typeof setDashboardActionActive === 'function') setDashboardActionActive('live', false);
+    }
+    if (exceptName !== 'search') {
+        document.getElementById('search-panel')?.classList.remove('is-open');
+        if (typeof setDashboardActionActive === 'function') setDashboardActionActive('search', false);
+    }
+    if (exceptName !== 'directions' && typeof closeDirectionsPanel === 'function' && document.getElementById('directions-panel')?.classList.contains('is-open')) {
+        closeDirectionsPanel();
+    }
+    if (exceptName !== 'alerts' && typeof toggleAlertPanel === 'function' && document.getElementById('alerts-panel')?.classList.contains('is-open')) {
+        await toggleAlertPanel();
+    }
+    if (exceptName !== 'nearby' && typeof closeNearbyPanel === 'function' && document.getElementById('nearby-panel')?.classList.contains('is-open')) {
+        await closeNearbyPanel();
+    }
+}
+
+async function toggleLivePanel() {
+    const panel = document.getElementById('live-panel');
+    if (!panel) return;
+    const willOpen = !panel.classList.contains('is-open');
+    if (willOpen) await closeActiveSubViews('live');
+    panel.classList.toggle('is-open', willOpen);
+    if (typeof setDashboardActionActive === 'function') setDashboardActionActive('live', willOpen);
+}
+
+async function toggleSearchPanel() {
+    const panel = document.getElementById('search-panel');
+    if (!panel) return;
+    const willOpen = !panel.classList.contains('is-open');
+    if (willOpen) await closeActiveSubViews('search');
+    panel.classList.toggle('is-open', willOpen);
+    if (typeof setDashboardActionActive === 'function') setDashboardActionActive('search', willOpen);
+    if (willOpen) {
+        if (isSheetMode()) setSheetState('full', { silent: true });
+        requestAnimationFrame(() => {
+            const input = document.getElementById('search');
+            if (input && !panel.inert) input.focus({ preventScroll: true });
+        });
+    }
 }
 
 function setupSheetViews() {
@@ -338,6 +438,16 @@ function setupSheetViews() {
     SHEET_VIEWS.forEach(view => {
         const panel = document.getElementById(view.panelId);
         if (panel) observer.observe(panel, { attributes: true, attributeFilter: ['class'] });
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape' || event.defaultPrevented) return;
+        if (layoutState.view === 'live') {
+            event.preventDefault();
+            toggleLivePanel();
+        } else if (layoutState.view === 'search') {
+            event.preventDefault();
+            toggleSearchPanel();
+        }
     });
     syncSheetViews();
 }
@@ -585,6 +695,7 @@ function setupSheet() {
     document.addEventListener('pointermove', onSheetPointerMove, { passive: false });
     document.addEventListener('pointerup', onSheetPointerUp);
     document.addEventListener('pointercancel', onSheetPointerUp);
+    globalThis.addEventListener('blur', resetSheetDrag);
     handle.addEventListener('click', () => {
         if (!layoutState.suppressHandleClick) togglePanel();
     });
@@ -624,5 +735,9 @@ globalThis.getLastDataUpdateAt = getLastDataUpdateAt;
 globalThis.remeasureSheet = remeasureSheet;
 globalThis.closeAppMenu = closeAppMenu;
 globalThis.openAppMenu = openAppMenu;
+globalThis.toggleLivePanel = toggleLivePanel;
+globalThis.toggleSearchPanel = toggleSearchPanel;
+globalThis.updateLiveSummary = updateLiveSummary;
+globalThis.updateSearchSummary = updateSearchSummary;
 
 document.addEventListener('DOMContentLoaded', initLayout);

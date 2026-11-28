@@ -111,8 +111,11 @@ export async function installBackendMocks(target, overrides = {}) {
         }
     });
 
-    await target.route('https://server.arcgisonline.com/**', route => route.fulfill({ status: 200, contentType: 'image/png', body: EMPTY_TILE }));
-    // Mapa oscuro (Esri Dark Gray Canvas).
+    await target.route('https://server.arcgisonline.com/**', route => {
+        requests.push({ method: 'GET', pathname: new URL(route.request().url()).pathname, search: '', tile: true });
+        return route.fulfill({ status: 200, contentType: 'image/png', body: EMPTY_TILE });
+    });
+    // Capa oscura dedicada (si algún deploy configura darkTileUrl en services.arcgisonline.com).
     await target.route('https://services.arcgisonline.com/**', route => {
         requests.push({ method: 'GET', pathname: new URL(route.request().url()).pathname, search: '', tile: true });
         return route.fulfill({ status: 200, contentType: 'image/png', body: EMPTY_TILE });
@@ -120,6 +123,22 @@ export async function installBackendMocks(target, overrides = {}) {
     await target.route('https://www.googletagmanager.com/**', route => {
         requests.push({ method: 'GET', pathname: '/gtag', search: '', external: true });
         return route.fulfill({ status: 200, contentType: 'text/javascript', body: '/* gtag mock */' });
+    });
+    await target.route('https://routing.openstreetmap.de/**', route => {
+        const url = new URL(route.request().url());
+        requests.push({ method: 'GET', pathname: url.pathname, search: url.search, external: true });
+        const match = url.pathname.match(/\/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?);(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)$/);
+        const coords = match
+            ? [
+                [Number(match[1]), Number(match[2])],
+                [Number(match[1]), Number(match[4])],
+                [Number(match[3]), Number(match[4])]
+            ]
+            : [[-58.3816, -34.6037], [-58.3721, -34.6083]];
+        return json(route, {
+            code: 'Ok',
+            routes: [{ distance: 350, duration: 260, geometry: { type: 'LineString', coordinates: coords } }]
+        });
     });
 
     await target.route('**/transporte/data/routes/**', route => {

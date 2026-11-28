@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, openPanel, pickBusMarker, trackPageErrors, MAIN_BUS_CHIPS, BUS_CLUSTERS, CHIPS_ZOOM } from './helpers.mjs';
+import { bootApp, openLivePanel, openSearchPanel, pickBusMarker, trackPageErrors, MAIN_BUS_CHIPS, BUS_CLUSTERS, CHIPS_ZOOM } from './helpers.mjs';
 
 const setZoom = (page, zoom) => page.evaluate(value => {
     map.setZoom(value, { animate: false });
@@ -72,7 +72,7 @@ test.describe('agrupación de colectivos', () => {
         await bootApp(page, { zoom: 13, waitForBuses: false });
         await expect(page.locator(BUS_CLUSTERS).first()).toBeVisible();
         const unfilteredClusters = await page.locator(BUS_CLUSTERS).count();
-        await openPanel(page);
+        await openSearchPanel(page);
         await page.locator('#search').fill('60');
         await expect.poll(async () => {
             const labels = await page.locator(MAIN_BUS_CHIPS).allTextContents();
@@ -105,7 +105,7 @@ test.describe('agrupación de colectivos', () => {
 
     test('zoom lejano: estaciones como puntos; al acercar, íconos', async ({ page }) => {
         await bootApp(page);
-        await openPanel(page);
+        await openLivePanel(page);
         await page.locator('#t-subte').click();
         await expect(page.locator('.leaflet-marker-icon', { hasText: '🚇' }).first()).toBeVisible();
         await setZoom(page, 12);

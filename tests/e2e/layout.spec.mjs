@@ -31,14 +31,15 @@ test.describe('hoja inferior (mobile)', () => {
         await expect(handle).toHaveAttribute('aria-controls', 'panel-content');
         expect(await sheetState(page)).toBe('peek');
         await expect(page.locator('#panel-content')).toHaveAttribute('inert', '');
-        // Contraída se ven igual los tipos de transporte.
-        await expect(page.locator('#t-bus')).toBeInViewport();
+        // Contraída se ve la acción principal del menú.
+        await expect(page.locator('#action-directions')).toBeInViewport();
 
         await handle.click();
         await expect(handle).toHaveAttribute('aria-expanded', 'true');
         expect(await sheetState(page)).toBe('half');
         await expect(page.locator('#panel-content')).not.toHaveAttribute('inert', '');
-        await expect(page.locator('#search')).toBeInViewport();
+        await expect(page.locator('#action-live')).toBeInViewport();
+        await expect(page.locator('#action-search')).toBeInViewport();
 
         await handle.focus();
         await page.keyboard.press('ArrowUp');
@@ -148,7 +149,9 @@ test.describe('panel flotante (desktop)', () => {
         await expect(page.locator('#panel-minimize')).toBeVisible();
         await expect(page.locator('#panel-minimize')).toHaveAttribute('aria-expanded', 'true');
         await expect(page.locator('#panel-content')).not.toHaveAttribute('inert', '');
-        await expect(page.locator('#search')).toBeVisible();
+        await expect(page.locator('#action-directions')).toBeVisible();
+        await expect(page.locator('#action-live')).toBeVisible();
+        await expect(page.locator('#action-search')).toBeVisible();
         await expect(page.locator('#action-nearby')).toBeVisible();
     });
 
@@ -167,11 +170,18 @@ test.describe('panel flotante (desktop)', () => {
         expect((await sheet.boundingBox()).height).toBeLessThan(110);
         expect(await page.evaluate(() => map.getSize().x)).toBe(mapWidth);
 
+        // El menú "..." sigue visible y usable incluso con el panel minimizado.
+        await page.locator('#app-menu-btn').click();
+        await expect(page.locator('#app-menu')).toBeVisible();
+        const menuBox = await page.locator('#app-menu').boundingBox();
+        expect(menuBox.height).toBeGreaterThan(100);
+        await page.keyboard.press('Escape');
+
         await button.click();
         await expect(button).toHaveAttribute('aria-expanded', 'true');
         await expect(sheet).toHaveAttribute('data-panel-minimized', 'false');
         await expect(body).toBeVisible();
-        await expect(page.locator('#search')).toBeVisible();
+        await expect(page.locator('#action-search')).toBeVisible();
     });
 
     test('al cambiar entre móvil y escritorio el mapa conserva el ancho esperado', async ({ page }) => {
@@ -189,30 +199,41 @@ test.describe('panel flotante (desktop)', () => {
 
     test('si el panel supera el alto disponible, conserva el tamaño máximo y permite scroll', async ({ page }) => {
         await bootApp(page);
-        await page.setViewportSize({ width: 1024, height: 520 });
+        await page.setViewportSize({ width: 1024, height: 340 });
         const sheet = await rectOf(page, '#app-sheet');
         const body = await page.locator('#sheet-body').evaluate(element => ({
             scrollHeight: element.scrollHeight,
             clientHeight: element.clientHeight
         }));
         expect(sheet.top).toBe(16);
-        expect(sheet.bottom).toBeLessThanOrEqual(504);
+        expect(sheet.bottom).toBeLessThanOrEqual(324);
         expect(body.scrollHeight).toBeGreaterThan(body.clientHeight);
     });
 });
 
 test.describe('navegación principal', () => {
-    test('separa filtros, búsqueda y herramientas; abre el planificador', async ({ page }) => {
+    test('muestra 4 acciones claras y abre cada vista dedicada', async ({ page }) => {
         await bootApp(page);
         await openPanel(page);
 
-        await expect(page.getByRole('heading', { name: 'Ver transportes en tiempo real' })).toBeVisible();
-        await expect(page.getByRole('heading', { name: 'Buscar transporte' })).toBeVisible();
-        await expect(page.getByRole('heading', { name: 'Accesos rápidos' })).toBeVisible();
-        await expect(page.locator('#action-nearby')).toContainText('Paradas, estaciones y bicis');
-        await expect(page.locator('#action-alerts')).toContainText('Demoras y cambios');
+        await expect(page.locator('#action-directions')).toContainText('Ir a un destino');
+        await expect(page.locator('#action-live')).toContainText('Ver transporte en vivo');
+        await expect(page.locator('#action-live')).toContainText('Colectivos');
+        await expect(page.locator('#action-search')).toContainText('Buscar transporte');
+        await expect(page.locator('#action-nearby')).toContainText('Cerca tuyo');
+        await expect(page.locator('#action-alerts')).toHaveAttribute('aria-label', 'Alertas del servicio');
         await expect(page.locator('#map-locate-fab')).toHaveAttribute('aria-label', 'Ir a mi ubicación');
         await expect(page.locator('#map-relocate-fab')).toHaveAttribute('aria-label', 'Marcar mi ubicación en el mapa');
+
+        await page.locator('#action-live').click();
+        await expect(page.locator('#live-panel')).toHaveClass(/is-open/);
+        await page.locator('#live-back').click();
+        await expect(page.locator('#view-main')).toHaveClass(/is-open/);
+
+        await page.locator('#action-search').click();
+        await expect(page.locator('#search-panel')).toHaveClass(/is-open/);
+        await page.locator('#search-back').click();
+        await expect(page.locator('#view-main')).toHaveClass(/is-open/);
 
         await page.locator('#action-directions').click();
         await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);

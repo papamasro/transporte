@@ -1895,6 +1895,9 @@ async function openNearbyPanel(options = {}) {
     if (isAlertsOpen && typeof toggleAlertPanel === 'function') {
         await toggleAlertPanel();
     }
+    if (typeof closeDirectionsPanel === 'function') {
+        closeDirectionsPanel();
+    }
 
     isNearbyPanelOpen = true;
     if (typeof setDashboardActionActive === 'function') {

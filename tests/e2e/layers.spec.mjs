@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, expectStatus, openPanel, pickBusMarker, trackPageErrors, MAIN_BUS_CHIPS, BUS_CLUSTERS } from './helpers.mjs';
+import { bootApp, expectStatus, openPanel, openLivePanel, openSearchPanel, pickBusMarker, trackPageErrors, MAIN_BUS_CHIPS, BUS_CLUSTERS } from './helpers.mjs';
 import { XSS_HEADSIGN } from '../fixtures/data.mjs';
 
 const pressedTypes = page => page.evaluate(() => ['bus', 'subte', 'train', 'bike']
@@ -10,7 +10,7 @@ const showWholeBikeArea = page => page.evaluate(() => map.setZoom(14, { animate:
 
 test('filtros de transporte: combina capas y permite apagarlas por separado', async ({ page }) => {
     const mock = await bootApp(page);
-    await openPanel(page);
+    await openLivePanel(page);
 
     await page.locator('#t-subte').click();
     await expect(page.locator('.leaflet-marker-icon', { hasText: '🚇' }).first()).toBeVisible();
@@ -33,7 +33,7 @@ test('filtros de transporte: combina capas y permite apagarlas por separado', as
 test('toggles rápidos: conserva varias capas activas sin mezclarlas al apagarlas', async ({ page }) => {
     const errors = trackPageErrors(page);
     await bootApp(page);
-    await openPanel(page);
+    await openLivePanel(page);
 
     for (const type of ['subte', 'train', 'bike']) {
         await page.locator(`#t-${type}`).click({ delay: 0 });
@@ -54,7 +54,7 @@ test('toggles rápidos: conserva varias capas activas sin mezclarlas al apagarla
 
 test('buscar "60" muestra 60 y 60A pero no 160 ni 601', async ({ page }) => {
     await bootApp(page);
-    await openPanel(page);
+    await openSearchPanel(page);
     await page.locator('#search').fill('60');
     await expect.poll(async () => {
         const labels = await page.locator(MAIN_BUS_CHIPS).allTextContents();
@@ -127,11 +127,12 @@ test.describe('feature flags', () => {
             flags: { subteLayer: false, trainLayer: false, alertsPanel: false, nearbyPanel: false, busAnimation: false, bikeRoutes: false }
         });
         await openPanel(page);
+        await expect(page.locator('#action-alerts')).toBeHidden();
+        await expect(page.locator('#action-nearby')).toBeHidden();
+        await openLivePanel(page);
         await expect(page.locator('#t-subte')).toBeHidden();
         await expect(page.locator('#t-train')).toBeHidden();
         await expect(page.locator('#t-bike')).toBeVisible();
-        await expect(page.locator('#action-alerts')).toBeHidden();
-        await expect(page.locator('#action-nearby')).toBeHidden();
 
         await page.evaluate(() => { toggleType('subte'); toggleAlertPanel(); toggleNearbyPanel(); });
         await page.locator('#t-bike').click();
@@ -152,7 +153,7 @@ test.describe('feature flags', () => {
 
     test('subteRealtime apagado: estaciones sin pedir el pronóstico', async ({ page }) => {
         const mock = await bootApp(page, { flags: { subteRealtime: false } });
-        await openPanel(page);
+        await openLivePanel(page);
         await page.locator('#t-subte').click();
         await expect(page.locator('.leaflet-marker-icon', { hasText: '🚇' }).first()).toBeVisible();
         await expectStatus(page, 'LIVE');
@@ -162,7 +163,7 @@ test.describe('feature flags', () => {
     test('colectivos apagados: arranca sin capa y sin pedir posiciones', async ({ page }) => {
         const mock = await bootApp(page, { flags: { busLayer: false }, waitForBuses: false });
         await page.waitForTimeout(800);
-        await openPanel(page);
+        await openLivePanel(page);
         await expect(page.locator('#t-bus')).toBeHidden();
         await expect(page.locator(MAIN_BUS_CHIPS)).toHaveCount(0);
         expect(mock.count(item => item.pathname.startsWith('/colectivos/vehiclePositions'))).toBe(0);

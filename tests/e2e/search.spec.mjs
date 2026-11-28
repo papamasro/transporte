@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, openPanel, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
+import { bootApp, openLivePanel, openSearchPanel, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
 
 const search = page => page.locator('#search');
 const listbox = page => page.locator('#search-results');
@@ -8,7 +8,7 @@ const routeLayerCount = page => page.evaluate(() => layers.busRoute.getLayers().
 
 // Enfoca el campo y espera a que terminen de cargar las fuentes de sugerencias (se piden una vez al enfocar).
 async function focusSearch(page) {
-    await openPanel(page);
+    await openSearchPanel(page);
     await search(page).click();
     await page.waitForFunction(() => !!globalThis.cache.subteStatic?.lines && !!globalThis.cache.trainStatic?.lines);
 }
@@ -127,5 +127,23 @@ test.describe('búsqueda con sugerencias', () => {
         await options(page).first().tap();
         await expect(page.locator('#app-sheet')).toHaveAttribute('data-sheet-state', 'peek');
         await expect(search(page)).toHaveValue('60');
+    });
+
+    test('colectivos aparecen al buscar "60" incluso sin data/routes y con la capa apagada, sin mezclar código Ecobici', async ({ page }) => {
+        await bootApp(page, { mocks: { staticRoutes: 'missing' } });
+        await openLivePanel(page);
+        await page.locator('#t-bus').click();
+        await expect(page.locator('#t-bus')).toHaveAttribute('aria-pressed', 'false');
+
+        await openSearchPanel(page);
+        await search(page).click();
+        await search(page).pressSequentially('60', { delay: 40 });
+        await expect(listbox(page)).toBeVisible();
+        await expect(listbox(page).getByRole('group', { name: 'Colectivos' }).getByRole('option')).toHaveText([/^\s*60\s/, /^\s*60A\s/]);
+        await expect(listbox(page).getByRole('group', { name: 'Ecobici' })).toHaveCount(0);
+
+        await search(page).fill('');
+        await search(page).pressSequentially('002', { delay: 40 });
+        await expect(listbox(page).getByRole('group', { name: 'Ecobici' })).toHaveCount(0);
     });
 });

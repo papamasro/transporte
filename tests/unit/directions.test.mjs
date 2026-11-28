@@ -545,3 +545,165 @@ test('Ecobici filtra estaciones por cercanía a los extremos o al recorrido', ()
     assert.equal(app.isBikeStationRelevantToDirections({ station_id: 'chosen' }, -34.62, -58.43, activeTransit), true);
     assert.equal(app.isBikeStationRelevantToDirections({ station_id: 'far-away' }, -34.61, -58.43, activeTransit), false);
 });
+
+test('calculateDirectionsRoutes rutea tramos a pie por calles y cachea segmentos repetidos', async () => {
+    const requestedUrls = [];
+    const { app } = createDirectionsApp({
+        subteStatic: { lines: {}, stations: {} },
+        trainStatic: { lines: {}, stations: {} },
+        bike: []
+    }, {
+        fetch: async url => {
+            requestedUrls.push(String(url));
+            return {
+                ok: true,
+                json: async () => ({
+                    code: 'Ok',
+                    routes: [{
+                        distance: 620,
+                        duration: 460,
+                        geometry: {
+                            type: 'LineString',
+                            coordinates: [
+                                [-58.3816, -34.6037],
+                                [-58.3816, -34.6060],
+                                [-58.3721, -34.6060],
+                                [-58.3721, -34.6083]
+                            ]
+                        }
+                    }]
+                })
+            };
+        },
+        AbortController,
+        setTimeout,
+        clearTimeout
+    });
+
+    app.directionsState.origin = { lat: -34.6037, lon: -58.3816, label: 'Obelisco' };
+    app.directionsState.destination = { lat: -34.6083, lon: -58.3721, label: 'Plaza de Mayo' };
+
+    await app.calculateDirectionsRoutes();
+    const walkRoute = app.directionsState.routes[0];
+    assert.equal(walkRoute.type, 'walk');
+    assert.equal(requestedUrls.length, 1);
+    assert.match(requestedUrls[0], /^https:\/\/routing\.openstreetmap\.de\/routed-foot\/route\/v1\/foot\/-58\.3816,-34\.6037;-58\.3721,-34\.6083\?overview=full&geometries=geojson&steps=false$/);
+    assert.deepEqual(Array.from(walkRoute.legs[0].coords, pt => Array.from(pt)), [
+        [-34.6037, -58.3816],
+        [-34.606, -58.3816],
+        [-34.606, -58.3721],
+        [-34.6083, -58.3721]
+    ]);
+
+    // Repetir el mismo cálculo debe reutilizar la caché sin volver a llamar a la red
+    await app.calculateDirectionsRoutes();
+    assert.equal(requestedUrls.length, 1);
+});
+
+test('selectDirectionsRoute enriquece tramos a pie de otra opción y redibuja sin mover el encuadre', async () => {
+    const drawnPolylines = [];
+    let fitBoundsCalls = 0;
+    const mockLayer = {
+        clearLayers() { drawnPolylines.length = 0; },
+        addLayer() {}
+    };
+    const mockL = {
+        polyline(coords, opts) {
+            return {
+                addTo() {
+                    drawnPolylines.push({ coords, opts });
+                    return this;
+                }
+            };
+        },
+        marker() {
+            return { addTo() { return this; }, bindTooltip() { return this; } };
+        },
+        circleMarker() {
+            return { addTo() { return this; }, bindTooltip() { return this; } };
+        },
+        divIcon: () => ({}),
+        latLngBounds: pts => pts
+    };
+    const { app } = createDirectionsApp({
+        subteStatic: { lines: {}, stations: {} },
+        trainStatic: { lines: {}, stations: {} },
+        bike: []
+    }, {
+        L: mockL,
+        layers: { directionsRoute: mockLayer },
+        map: { fitBounds() { fitBoundsCalls += 1; } },
+        fetch: async () => ({
+            ok: true,
+            json: async () => ({
+                code: 'Ok',
+                routes: [{
+                    distance: 280,
+                    geometry: {
+                        type: 'LineString',
+                        coordinates: [
+                            [-58.3816, -34.6037],
+                            [-58.3816, -34.6010],
+                            [-58.3800, -34.6010]
+                        ]
+                    }
+                }]
+            })
+        }),
+        AbortController,
+        setTimeout,
+        clearTimeout
+    });
+
+    app.directionsState.isOpen = true;
+    app.directionsState.routingRequestId = 1;
+    app.directionsState.origin = { lat: -34.6037, lon: -58.3816, label: 'Origen' };
+    app.directionsState.destination = { lat: -34.5900, lon: -58.3700, label: 'Destino' };
+    app.directionsState.routes = [
+        { id: 'r0', type: 'walk', legs: [], steps: [], summaryPills: [] },
+        {
+            id: 'r1',
+            type: 'bus',
+            legs: [
+                { mode: 'walk', coords: [[-34.6037, -58.3816], [-34.6010, -58.3800]] },
+                { mode: 'bus', color: '#4f46e5', coords: [[-34.6010, -58.3800], [-34.5900, -58.3700]], stops: [] }
+            ],
+            steps: [],
+            summaryPills: []
+        }
+    ];
+
+    app.selectDirectionsRoute(1);
+    assert.equal(fitBoundsCalls, 1);
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    assert.equal(fitBoundsCalls, 1, 'No debe volver a mover el zoom al actualizar los tramos a pie');
+    const walkPolyline = drawnPolylines.find(p => p.opts?.dashArray);
+    assert.ok(walkPolyline);
+    assert.equal(walkPolyline.coords.length, 3);
+    assert.deepEqual(Array.from(walkPolyline.coords[1]), [-34.601, -58.3816]);
+});
+
+test('calculateDirectionsRoutes mantiene la línea directa como fallback si falla el ruteador peatonal', async () => {
+    const { app } = createDirectionsApp({
+        subteStatic: { lines: {}, stations: {} },
+        trainStatic: { lines: {}, stations: {} },
+        bike: []
+    }, {
+        fetch: async () => { throw new Error('sin red'); },
+        AbortController,
+        setTimeout,
+        clearTimeout
+    });
+
+    app.directionsState.origin = { lat: -34.6037, lon: -58.3816, label: 'Obelisco' };
+    app.directionsState.destination = { lat: -34.6083, lon: -58.3721, label: 'Plaza de Mayo' };
+
+    await app.calculateDirectionsRoutes();
+    const walkRoute = app.directionsState.routes[0];
+    assert.equal(walkRoute.type, 'walk');
+    assert.deepEqual(Array.from(walkRoute.legs[0].coords, pt => Array.from(pt)), [
+        [-34.6037, -58.3816],
+        [-34.6083, -58.3721]
+    ]);
+});
