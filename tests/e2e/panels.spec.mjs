@@ -90,14 +90,6 @@ test.describe('cercanos', () => {
         await expect.poll(refreshes).toBe(2);
         await expect(container.locator('.nearby-section').first()).toBeVisible({ timeout: 15_000 });
 
-        const sort = page.locator('#nearby-sort-group');
-        await expect(sort.getByRole('radio', { name: 'Distancia' })).toHaveAttribute('aria-checked', 'true');
-        await sort.getByRole('radio', { name: 'Llegada' }).click();
-        await expect(sort.getByRole('radio', { name: 'Llegada' })).toHaveAttribute('aria-checked', 'true');
-        await page.waitForTimeout(300);
-        expect(await refreshes()).toBe(2);
-        await expect(container.locator('.nearby-section').first()).toBeVisible();
-
         // Secciones plegables con su cantidad; el estado se mantiene al re-renderizar.
         const section = container.locator('.nearby-section').first();
         const key = await section.getAttribute('data-section');
@@ -105,7 +97,7 @@ test.describe('cercanos', () => {
         const wasOpen = await section.evaluate(el => el.open);
         await section.locator('summary').click();
         await expect.poll(() => section.evaluate(el => el.open)).toBe(!wasOpen);
-        await sort.getByRole('radio', { name: 'Distancia' }).click();
+        await radius.getByRole('radio', { name: '2 km' }).click();
         await expect.poll(() => container.locator(`.nearby-section[data-section="${key}"]`).evaluate(el => el.open)).toBe(!wasOpen);
         expect(errors).toEqual([]);
     });

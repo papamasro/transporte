@@ -1226,30 +1226,51 @@ function buildNearbySections(results, sortMode) {
 
     const sections = [];
     if (isNearbySliceEnabled('busVehicles') || isNearbySliceEnabled('busStops')) {
-        const vehicleItems = sortedBusVehicles.slice(0, 5).map(item => ({
-            badge: item.line || '?',
-            badgeColor: getColor('bus', item.line),
-            title: item.vehicle?.trip_headsign ? `Hacia ${item.vehicle.trip_headsign}` : 'Sin destino',
-            meta: 'En circulación',
-            value: formatDistance(item.distance),
-            valueTone: 'distance',
-            fav: typeof getBusLineFavoriteTarget === 'function' ? getBusLineFavoriteTarget(item.line) : null
-        }));
-        const stopItems = sortedBusStops.slice(0, 4).map(stop => ({
-            badge: '🚏',
-            badgeIcon: true,
-            title: stop.name || 'Parada',
-            meta: Array.isArray(stop.lines) && stop.lines.length > 0 ? `Líneas ${stop.lines.slice(0, 4).join(', ')}` : 'Parada',
-            value: formatDistance(stop.distance),
-            valueTone: 'distance',
-            fav: favTarget('stop', stop)
-        }));
+        const busLines = new Map();
+        const touchLine = (rawLabel, distance, kind) => {
+            const label = (rawLabel || '').toString().trim();
+            if (!label || label === '?' || label === '??') return;
+            const key = typeof normalizeLineToken === 'function' ? normalizeLineToken(label) : label.toLowerCase();
+            if (!key) return;
+            const dist = Number.isFinite(Number(distance)) ? Number(distance) : Number.POSITIVE_INFINITY;
+            let entry = busLines.get(key);
+            if (!entry) {
+                entry = { label, liveCount: 0, stopCount: 0, distance: dist };
+                busLines.set(key, entry);
+            }
+            if (kind === 'live') entry.liveCount += 1;
+            else if (kind === 'stop') entry.stopCount += 1;
+            if (dist < entry.distance) entry.distance = dist;
+        };
+
+        sortedBusVehicles.forEach(item => touchLine(item.line, item.distance, 'live'));
+        sortedBusStops.forEach(stop => {
+            (Array.isArray(stop.lines) ? stop.lines : []).forEach(line => touchLine(line, stop.distance, 'stop'));
+        });
+
+        const busItems = [...busLines.values()]
+            .sort((a, b) => (a.distance - b.distance) || a.label.localeCompare(b.label, 'es', { numeric: true }))
+            .map(entry => {
+                let meta = 'Parada cercana';
+                if (entry.liveCount > 0 && entry.stopCount > 0) meta = `${entry.liveCount} en vivo · parada cerca`;
+                else if (entry.liveCount > 0) meta = `${entry.liveCount} en vivo`;
+                return {
+                    badge: entry.label,
+                    badgeColor: getColor('bus', entry.label),
+                    title: `Línea ${entry.label}`,
+                    meta,
+                    value: Number.isFinite(entry.distance) ? formatDistance(entry.distance) : '',
+                    valueTone: 'distance',
+                    fav: typeof getBusLineFavoriteTarget === 'function' ? getBusLineFavoriteTarget(entry.label) : null
+                };
+            });
+
         sections.push({
             key: 'bus',
             icon: '🚌',
             title: 'Colectivos',
-            total: sortedBusVehicles.length + sortedBusStops.length,
-            items: [...vehicleItems, ...stopItems]
+            total: busItems.length,
+            items: busItems
         });
     }
 
@@ -1326,9 +1347,8 @@ function renderNearbyDetails(results) {
     if (totalMatches === 0) {
         bodyHtml = isLoading ? buildNearbySkeletonHtml(3) : buildNearbyEmptyHtml(radiusMeters);
     } else {
-        const sortLabel = sortMode === 'eta' ? 'por llegada' : 'por distancia';
         bodyHtml = `
-            <p class="nearby-summary">${nearbySummaryText} · ${sortLabel}</p>
+            <p class="nearby-summary">${nearbySummaryText}</p>
             <div class="nearby-sections">${sections.map(section => buildNearbySectionHtml(section)).join('')}</div>`;
     }
 
