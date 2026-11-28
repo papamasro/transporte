@@ -49,11 +49,11 @@ test('buscar "60" devuelve colectivos y no estaciones de Ecobici por su número'
         ['bus:60', 'bus:60A']
     );
 
-    // Buscar por el nombre de la estación sí la sigue encontrando.
+    // Buscar por el nombre de la estación sí la sigue encontrando (sin el prefijo numérico).
     const bikeResults = ctx.buildSearchSuggestions('plaza italia');
     assert.deepEqual(
         Array.from(bikeResults, item => `${item.type}:${item.label}`),
-        ['bike:060 - Plaza Italia']
+        ['bike:Plaza Italia']
     );
 });
 

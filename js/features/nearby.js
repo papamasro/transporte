@@ -177,6 +177,16 @@ function handleNearbyContainerClick(event) {
         nearbySectionOpen.set(details.dataset.section, !details.open);
         return;
     }
+    if (event.target.closest('[data-fav-toggle]')) return;
+    const openBtn = event.target.closest('[data-nearby-open]');
+    if (openBtn) {
+        const target = nearbyTargetsByKey.get(openBtn.dataset.nearbyOpen);
+        if (target && typeof openSearchTarget === 'function') {
+            closeNearbyPanel({ restoreFilters: false });
+            openSearchTarget(target);
+        }
+        return;
+    }
     const action = event.target.closest('[data-nearby-action]');
     if (!action) return;
     if (action.dataset.nearbyAction === 'expand') {
@@ -189,6 +199,8 @@ function handleNearbyContainerClick(event) {
         refreshNearbyTransport({ keepAreaCenter: true }).catch(() => {});
     }
 }
+
+let nearbyTargetsByKey = new Map();
 
 function initNearbyControls() {
     renderNearbyRadiusChips();
@@ -1112,8 +1124,8 @@ function formatNearbyEta(minutes) {
     return `${Math.round(minutes)} min`;
 }
 
-// item: { badge, badgeColor?, badgeIcon?, title, meta?, value?, valueTone?, distance?, fav? }. Todo dato de API se escapa.
-function buildNearbyItemHtml(item) {
+// item: { badge, badgeColor?, badgeIcon?, title, meta?, value?, valueTone?, distance?, fav?, target? }. Todo dato de API se escapa.
+function buildNearbyItemHtml(item, targetKey = '') {
     const star = item.fav && typeof buildFavoriteStarHtml === 'function' ? buildFavoriteStarHtml(item.fav) : '';
     const badgeStyle = item.badgeColor ? ` style="background:${safeCssColor(item.badgeColor)}"` : '';
     let badgeClass = item.badgeIcon ? 'line-badge is-icon' : 'line-badge';
@@ -1124,15 +1136,22 @@ function buildNearbyItemHtml(item) {
         ? `<span class="nearby-item-value${item.valueTone ? ` is-${item.valueTone}` : ''}">${escapeHtml(item.value)}</span>`
         : '<span class="nearby-item-value is-muted">Sin ETA</span>';
     const distance = item.distance ? `<span class="nearby-item-distance">${escapeHtml(item.distance)}</span>` : '';
-    return `
-        <li class="nearby-item">
+    const content = `
             <span class="${badgeClass}"${badgeStyle}${badgeA11y}>${escapeHtml(item.badge)}</span>
             <span class="nearby-item-main">
                 <span class="nearby-item-title">${escapeHtml(item.title || '-')}</span>
                 ${meta}
             </span>
-            <span class="nearby-item-side">${value}${distance}</span>
+            <span class="nearby-item-side">${value}${distance}</span>`;
+    if (targetKey) {
+        return `
+        <li class="nearby-item is-clickable">
+            <button type="button" class="nearby-item-btn" data-nearby-open="${escapeHtml(targetKey)}">${content}</button>
             ${star}
+        </li>`;
+    }
+    return `
+        <li class="nearby-item">${content}${star}
         </li>`;
 }
 
@@ -1142,7 +1161,15 @@ function isNearbySectionOpen(section) {
 
 function buildNearbySectionHtml(section) {
     const listHtml = section.items.length > 0
-        ? `<ul class="nearby-list">${section.items.map(item => buildNearbyItemHtml(item)).join('')}</ul>`
+        ? `<ul class="nearby-list">${section.items.map((item, idx) => {
+            const target = item.target || item.fav || null;
+            let key = '';
+            if (target) {
+                key = `${section.key}:${idx}`;
+                nearbyTargetsByKey.set(key, target);
+            }
+            return buildNearbyItemHtml(item, key);
+        }).join('')}</ul>`
         : '<p class="nearby-empty">Nada en este radio.</p>';
     const hidden = section.total - section.items.length;
     const moreHtml = hidden > 0 ? `<p class="nearby-more">y ${hidden} más en el mapa</p>` : '';
@@ -1302,11 +1329,12 @@ function buildNearbySections(results, sortMode) {
             total: sortedBikeStations.length,
             items: sortedBikeStations.slice(0, 6).map(st => {
                 const bikes = Math.max(0, Number(st.bikesAvailable || 0));
+                const cleanName = (typeof getBikeStationSearchName === 'function' ? getBikeStationSearchName(st.name) : st.name) || st.name || 'Estación';
                 return {
                     badge: '🚲',
                     badgeIcon: true,
                     badgeColor: '#10b981',
-                    title: st.name || 'Estación',
+                    title: cleanName,
                     value: `${bikes} ${bikes === 1 ? 'bici' : 'bicis'}`,
                     valueTone: 'bike',
                     distance: formatDistance(st.distance),
@@ -1324,6 +1352,7 @@ function renderNearbyDetails(results) {
     if (!container) return;
 
     const sortMode = getNearbySortMode();
+    nearbyTargetsByKey = new Map();
     const sections = buildNearbySections(results, sortMode);
     if (sections.length === 0) {
         container.innerHTML = '<p class="nearby-empty">No hay funcionalidades de cercanos habilitadas.</p>';

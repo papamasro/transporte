@@ -135,6 +135,22 @@ test.describe('cercanos', () => {
         await expect.poll(() => pressedTypes(page)).toEqual(['bus']);
         await expect(page.locator(MAIN_BUS_CHIPS).first()).toBeVisible();
     });
+
+    test('tocar un colectivo en Cercano a vos cierra el panel y muestra la línea en el mapa', async ({ page }) => {
+        await bootApp(page, { dismissLocation: false });
+        await confirmLocationIfPrompted(page);
+        await openPanel(page);
+        if (!(await page.locator('#nearby-panel').evaluate(el => el.classList.contains('is-open')))) {
+            await page.locator('#action-nearby').click();
+        }
+        const busItem = page.locator('#nearby-container .nearby-section-bus .nearby-item-btn', { hasText: 'Línea 60' }).first();
+        await expect(busItem).toBeVisible({ timeout: 15_000 });
+        await busItem.click();
+
+        await expect(page.locator('#nearby-panel')).not.toHaveClass(/is-open/);
+        await expect(page.locator('#search')).toHaveValue('60');
+        await expect.poll(() => pressedTypes(page)).toContain('bus');
+    });
 });
 
 test.describe('alertas', () => {

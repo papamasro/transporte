@@ -1086,6 +1086,40 @@ body, html {
     border-top: 1px solid var(--line-soft);
 }
 
+.nearby-item.is-clickable {
+    padding: 3px 4px;
+    gap: 4px;
+}
+
+.nearby-item-btn {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 4px 6px;
+    border: 0;
+    border-radius: 10px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 0.14s ease;
+}
+
+.nearby-item-btn:hover,
+.nearby-item-btn:focus-visible {
+    background: rgba(99, 102, 241, 0.16);
+    outline: none;
+}
+
+.nearby-item-btn:active {
+    background: rgba(99, 102, 241, 0.24);
+}
+
 .line-badge {
     flex: none;
     min-width: 38px;

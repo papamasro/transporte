@@ -291,8 +291,9 @@ function makeBikeStationEntry(station) {
     const lon = Number(station?.lon);
     const id = (station?.station_id ?? '').toString();
     if (!id || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    const label = getBikeStationSearchName(station.name) || (station.name || 'Estación Ecobici').toString();
     return {
-        kind: 'station', type: 'bike', id, label: (station.name || 'Estación Ecobici').toString(),
+        kind: 'station', type: 'bike', id, label,
         badge: '🚲', color: '#10b981', meta: 'Ecobici', lat, lon
     };
 }

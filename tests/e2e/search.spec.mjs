@@ -77,7 +77,8 @@ test.describe('búsqueda con sugerencias', () => {
         await focusSearch(page);
         await search(page).pressSequentially('retiro', { delay: 40 });
         await expect(listbox(page).getByRole('group', { name: 'Trenes' }).getByRole('option')).toContainText(['Retiro']);
-        await expect(listbox(page).getByRole('group', { name: 'Ecobici' }).getByRole('option')).toContainText(['002 - Retiro I']);
+        await expect(listbox(page).getByRole('group', { name: 'Ecobici' }).getByRole('option')).toContainText(['Retiro I']);
+        await expect(listbox(page).getByRole('group', { name: 'Ecobici' }).getByRole('option')).not.toContainText(['002 -']);
 
         await search(page).fill('');
         await search(page).pressSequentially('peru', { delay: 40 });
