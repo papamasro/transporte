@@ -1,3 +1,4 @@
+
 import { test, expect } from '@playwright/test';
 import { bootApp, confirmLocationIfPrompted, openPanel, openLivePanel, trackPageErrors, MAIN_BUS_CHIPS } from './helpers.mjs';
 import { CENTER } from '../fixtures/data.mjs';
@@ -67,8 +68,8 @@ test.describe('cercanos', () => {
         await expect(container.locator('.nearby-section').first()).toBeVisible({ timeout: 15_000 });
 
         const radius = page.locator('#nearby-radius-group');
-        await expect(radius.getByRole('radio')).toHaveText(['500 m', '1 km', '2 km']);
-        await expect(radius.getByRole('radio', { name: '1 km' })).toHaveAttribute('aria-checked', 'true');
+        await expect(radius.getByRole('radio')).toHaveText(['300 m', '500 m', '1 km']);
+        await expect(radius.getByRole('radio', { name: '500 m' })).toHaveAttribute('aria-checked', 'true');
         await page.evaluate(() => {
             globalThis.__nearbyRefreshes = [];
             const original = globalThis.refreshNearbyTransport;
@@ -79,14 +80,14 @@ test.describe('cercanos', () => {
         });
         const refreshes = () => page.evaluate(() => globalThis.__nearbyRefreshes.length);
 
-        await radius.getByRole('radio', { name: '2 km' }).click();
-        await expect(radius.getByRole('radio', { name: '2 km' })).toHaveAttribute('aria-checked', 'true');
-        await expect(radius.getByRole('radio', { name: '1 km' })).toHaveAttribute('aria-checked', 'false');
+        await radius.getByRole('radio', { name: '1 km' }).click();
+        await expect(radius.getByRole('radio', { name: '1 km' })).toHaveAttribute('aria-checked', 'true');
+        await expect(radius.getByRole('radio', { name: '500 m' })).toHaveAttribute('aria-checked', 'false');
         await expect.poll(refreshes).toBe(1);
         // Flechas del radiogroup: mueven la selección y vuelven a buscar.
         await page.keyboard.press('ArrowLeft');
-        await expect(radius.getByRole('radio', { name: '1 km' })).toHaveAttribute('aria-checked', 'true');
-        await expect(radius.getByRole('radio', { name: '1 km' })).toBeFocused();
+        await expect(radius.getByRole('radio', { name: '500 m' })).toHaveAttribute('aria-checked', 'true');
+        await expect(radius.getByRole('radio', { name: '500 m' })).toBeFocused();
         await expect.poll(refreshes).toBe(2);
         await expect(container.locator('.nearby-section').first()).toBeVisible({ timeout: 15_000 });
 
@@ -97,7 +98,7 @@ test.describe('cercanos', () => {
         const wasOpen = await section.evaluate(el => el.open);
         await section.locator('summary').click();
         await expect.poll(() => section.evaluate(el => el.open)).toBe(!wasOpen);
-        await radius.getByRole('radio', { name: '2 km' }).click();
+        await radius.getByRole('radio', { name: '1 km' }).click();
         await expect.poll(() => container.locator(`.nearby-section[data-section="${key}"]`).evaluate(el => el.open)).toBe(!wasOpen);
         expect(errors).toEqual([]);
     });

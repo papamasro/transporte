@@ -332,23 +332,32 @@ function renderBusRouteInfo(routeInfo) {
         }).addTo(layers.busRoute);
     }
 
+    const routeLineLabel = routeInfo?.linea || routeInfo?.lineShortName || routeInfo?.route_short_name || '';
     const rawStops = Array.isArray(routeInfo?.stops) ? routeInfo.stops : [];
     rawStops.forEach(stop => {
         const parsedStop = parseLatLon(stop);
         if (!parsedStop) return;
 
+        const stopPayload = {
+            name: stop?.name || stop?.nombre || 'Parada',
+            lines: routeLineLabel ? [routeLineLabel] : []
+        };
+        const tooltipHtml = typeof buildBusStopCardHtml === 'function'
+            ? buildBusStopCardHtml(stopPayload, { interactive: false })
+            : `<div class="tooltip-dark bus-stop-card"><div class="bus-stop-card-title">${escapeHtml(stopPayload.name)}</div></div>`;
+
         L.circleMarker([parsedStop.lat, parsedStop.lon], {
-            radius: 4,
+            radius: 4.5,
             color: '#1d4ed8',
             fillColor: '#60a5fa',
             fillOpacity: 0.95,
-            weight: 1
+            weight: 1.5
         })
-            .bindTooltip(escapeHtml(stop?.name || stop?.nombre || 'Parada'), {
+            .bindTooltip(tooltipHtml, {
                 className: 'custom-tooltip',
                 direction: 'top',
-                offset: [0, -6],
-                opacity: 0.95
+                offset: [0, -8],
+                opacity: 1
             })
             .addTo(layers.busStops);
     });
@@ -760,6 +769,7 @@ function renderLineSearchOverlay(lineSearchData) {
             lineJoin: 'round'
         }).addTo(layers.busRoute);
 
+        const lineLabel = recorrido?.linea || recorrido?.route_short_name || lineSearchData?.linea || '';
         const stops = Array.isArray(recorrido?.stops) 
             ? recorrido.stops 
             : (Array.isArray(recorrido?.paradas) ? recorrido.paradas : []);
@@ -772,18 +782,26 @@ function renderLineSearchOverlay(lineSearchData) {
             if (renderedStopKeys.has(stopKey)) return;
             renderedStopKeys.add(stopKey);
 
+            const stopPayload = {
+                name: stop?.name || stop?.nombre || 'Parada',
+                lines: lineLabel ? [lineLabel] : []
+            };
+            const tooltipHtml = typeof buildBusStopCardHtml === 'function'
+                ? buildBusStopCardHtml(stopPayload, { interactive: false })
+                : `<div class="tooltip-dark bus-stop-card"><div class="bus-stop-card-title">${escapeHtml(stopPayload.name)}</div></div>`;
+
             L.circleMarker([parsedStop.lat, parsedStop.lon], {
-                radius: 4,
+                radius: 4.5,
                 color: '#1d4ed8',
                 fillColor: '#60a5fa',
                 fillOpacity: 0.95,
-                weight: 1
+                weight: 1.5
             })
-                .bindTooltip(escapeHtml(stop?.name || stop?.nombre || 'Parada'), {
+                .bindTooltip(tooltipHtml, {
                     className: 'custom-tooltip',
                     direction: 'top',
-                    offset: [0, -6],
-                    opacity: 0.95
+                    offset: [0, -8],
+                    opacity: 1
                 })
                 .addTo(layers.busStops);
         });

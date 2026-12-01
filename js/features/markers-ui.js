@@ -49,6 +49,59 @@ function buildMarkerHtml(type, label, color, stationIconSize, stationFontSize, b
     return `<div class="marker-container marker-kind-subte"><div style="width:${subteIconSize}px;height:${subteIconSize}px;border-radius:8px;background:white;border:2.5px solid ${color};display:flex;align-items:center;justify-content:center;box-shadow:0 2px 6px rgba(0,0,0,0.3);font-size:${subteFontSize}px;">🚇</div><div class="vehicle-label">${escapeHtml(label)}</div></div>`;
 }
 
+function normalizeBusStopBaseLines(rawLines) {
+    if (!Array.isArray(rawLines)) return [];
+    const byKey = new Map();
+    rawLines.forEach(raw => {
+        const label = (raw || '').toString().trim();
+        if (!label || label === '-' || label === '?' || label === '??') return;
+        const match = label.match(/^(\d+)\s*([a-zA-Z][a-zA-Z0-9]{0,4})?$/);
+        const base = match ? match[1] : label.toUpperCase();
+        const key = typeof normalizeLineToken === 'function' ? normalizeLineToken(base) : base.toLowerCase();
+        if (!key || byKey.has(key)) return;
+        byKey.set(key, base);
+    });
+    return [...byKey.values()].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+}
+
+function buildBusStopCardHtml(stop, options = {}) {
+    const { interactive = false } = options;
+    const stopName = (stop?.name || stop?.nombre || 'Parada de colectivo').toString().trim() || 'Parada de colectivo';
+    const lines = normalizeBusStopBaseLines(stop?.lines);
+    const distanceText = Number.isFinite(Number(stop?.distance)) && typeof formatDistance === 'function'
+        ? ` · ${formatDistance(stop.distance)}`
+        : '';
+    const subtitle = `Parada de colectivo${distanceText}`;
+
+    let linesHtml = '';
+    if (lines.length > 0) {
+        const chips = lines.map(line => {
+            const color = safeCssColor(typeof getColor === 'function' ? getColor('bus', line) : '#2563eb', '#2563eb');
+            if (interactive) {
+                return `<button type="button" class="bus-stop-chip is-interactive" data-stop-line="${escapeHtml(line)}" style="background:${color}" title="Ver línea ${escapeHtml(line)} en el mapa">${escapeHtml(line)}</button>`;
+            }
+            return `<span class="bus-stop-chip" style="background:${color}">${escapeHtml(line)}</span>`;
+        }).join('');
+        linesHtml = `
+            <div class="bus-stop-lines-row">
+                <span class="bus-stop-lines-icon" aria-hidden="true">🚌</span>
+                <div class="bus-stop-chips">${chips}</div>
+            </div>`;
+    }
+
+    const hintHtml = !interactive && lines.length > 0
+        ? '<div class="bus-stop-hint">Tocá la parada para elegir una línea</div>'
+        : (interactive && lines.length > 0 ? '<div class="bus-stop-hint">Tocá una línea para ver su recorrido</div>' : '');
+
+    return `
+        <div class="tooltip-dark bus-stop-card${interactive ? ' is-popup' : ''}">
+            <div class="bus-stop-card-title">${escapeHtml(stopName)}</div>
+            <div class="bus-stop-card-sub">${escapeHtml(subtitle)}</div>
+            ${linesHtml}
+            ${hintHtml}
+        </div>`;
+}
+
 function buildBusTooltip(data, color, label) {
     const speed = Math.max(0, Math.round((Number(data.speed) || 0) * 3.6));
     const shortName = escapeHtml((getVehicleShortName(data) || label || '-').toString());
@@ -117,8 +170,24 @@ function buildBikeTooltip(data, color) {
         </div>`;
 }
 
+function formatRoundedArrivalClock(arrivalTime) {
+    if (!arrivalTime || arrivalTime <= 0) return '--:--';
+    const roundedTs = Math.round(arrivalTime / 60) * 60;
+    return formatTimestamp(roundedTs);
+}
+
+function getSubteEtaBadgeClass(etaMinutes) {
+    if (etaMinutes <= 2) return 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300';
+    if (etaMinutes <= 6) return 'bg-indigo-500/20 border-indigo-400/40 text-indigo-300';
+    return 'bg-slate-700/60 border-slate-500/40 text-slate-300';
+}
+
 function buildSubteTooltip(data, color) {
     const nowTs = Math.floor(Date.now() / 1000);
+    const feedTs = Number(globalThis.cache.subteTimestamp) || 0;
+    const feedAgeSec = feedTs > 0 ? Math.max(0, nowTs - feedTs) : 0;
+    const feedIsStale = feedTs > 0 && feedAgeSec > 300;
+
     const stationForecast = getSubteStationForecast(data)
         .filter(r => r.arrivalTime > 0)
         .filter(r => r.arrivalTime >= (nowTs - 60) && r.arrivalTime <= (nowTs + 7200))
@@ -135,23 +204,30 @@ function buildSubteTooltip(data, color) {
         .map(([key, items]) => {
             const [routeShort, destination] = key.split('|');
             const nextItems = items.slice(0, 2);
-            const etaParts = nextItems.map(r => {
-                const etaText = formatEtaMinutes(r.arrivalTime, nowTs);
-                return `Llega ${formatTimestamp(r.arrivalTime)} (${etaText})`;
+            const first = nextItems[0];
+            const firstEtaMin = Math.max(0, Math.round((first.arrivalTime - nowTs) / 60));
+            const firstBadgeText = firstEtaMin <= 0 ? 'Llegando' : `En ${firstEtaMin} min`;
+            const badgeClass = getSubteEtaBadgeClass(firstEtaMin);
+
+            const detailParts = nextItems.map((r, idx) => {
+                const etaMin = Math.max(0, Math.round((r.arrivalTime - nowTs) / 60));
+                if (etaMin <= 0) {
+                    return r.isAtPlatform ? 'En andén ahora' : 'Llegando ahora';
+                }
+                const clock = formatRoundedArrivalClock(r.arrivalTime);
+                if (idx === 0) return `Llega ${clock}`;
+                return `Sig. ${clock} (en ${etaMin} min)`;
             }).join(' · ');
-            const maxDelay = Math.max(...nextItems.map(r => r.delay || 0));
-            const tone = getDelayTone(maxDelay);
 
             return {
-                firstArrival: nextItems[0]?.arrivalTime || Number.MAX_SAFE_INTEGER,
+                firstArrival: first?.arrivalTime || Number.MAX_SAFE_INTEGER,
                 html: `
-                    <div class="py-1 border-b border-slate-600/30 last:border-b-0">
+                    <div class="py-1.5 border-b border-slate-600/30 last:border-b-0">
                         <div class="flex items-center justify-between gap-2">
-                            <span class="text-[9px] font-black text-slate-200">Línea ${escapeHtml(routeShort)}</span>
-                            <span class="text-[8px] font-bold border rounded-md px-1.5 py-0.5 ${tone.badgeClass}">${formatDelay(maxDelay)}</span>
+                            <span class="text-[9px] font-black text-indigo-300 leading-tight truncate">Hacia ${escapeHtml(destination)}</span>
+                            <span class="text-[8px] font-black border rounded-md px-1.5 py-0.5 whitespace-nowrap ${badgeClass}">${firstBadgeText}</span>
                         </div>
-                        <div class="text-[9px] font-bold text-indigo-400 leading-tight">Hacia ${escapeHtml(destination)}</div>
-                        <div class="text-[8px] font-mono text-slate-400">${etaParts}</div>
+                        <div class="text-[8px] font-mono text-slate-300 mt-0.5">Línea ${escapeHtml(routeShort)} · ${detailParts}</div>
                     </div>`
             };
         })
@@ -160,17 +236,20 @@ function buildSubteTooltip(data, color) {
         .map(item => item.html)
         .join('');
 
-    const noData = '<div class="text-[9px] font-medium text-slate-400 py-1">Sin pronóstico para esta estación.</div>';
+    const noData = feedIsStale
+        ? `<div class="text-[9px] font-medium text-amber-300 py-1">GCBA no actualiza los arribos desde las ${formatTimestamp(feedTs)}.</div>`
+        : '<div class="text-[9px] font-medium text-slate-400 py-1">Sin pronóstico para esta estación.</div>';
     const hasDynamic = stationForecast.length > 0;
-    const stationWorstDelay = hasDynamic ? Math.max(...stationForecast.map(r => r.delay || 0)) : 0;
-    const stationTone = getDelayTone(stationWorstDelay);
-    const popupBorderColor = hasDynamic ? stationTone.borderColor : 'rgba(100,116,139,0.4)';
-    const lastUpdateText = globalThis.cache.subteTimestamp
-        ? new Date(globalThis.cache.subteTimestamp * 1000).toLocaleTimeString('es-AR', { hour12: false })
+    const popupBorderColor = hasDynamic ? safeCssColor(color, 'rgba(100,116,139,0.5)') : 'rgba(100,116,139,0.4)';
+    const lastUpdateText = feedTs
+        ? new Date(feedTs * 1000).toLocaleTimeString('es-AR', {
+            timeZone: 'America/Argentina/Buenos_Aires',
+            hour12: false
+        })
         : '--:--:--';
 
     return `
-        <div class="tooltip-dark p-3 rounded-2xl shadow-xl min-w-[220px]" style="border-color: ${popupBorderColor}; border-width: 2px;">
+        <div class="tooltip-dark p-3 rounded-2xl shadow-xl min-w-[225px]" style="border-color: ${popupBorderColor}; border-width: 2px;">
             <div class="flex items-center gap-2 mb-2">
                 <div class="w-7 h-7 rounded-lg flex items-center justify-center text-white" style="background: ${color}">
                     <i data-lucide="train-front" class="w-4 h-4"></i>
@@ -185,7 +264,7 @@ function buildSubteTooltip(data, color) {
                 ${rows || noData}
             </div>
             <div class="mt-2 pt-2 border-t border-slate-600/40 text-[8px]">
-                <div class="font-bold text-slate-400">Última actualización: ${lastUpdateText}</div>
+                <div class="font-bold text-slate-400">Última actualización GCBA: ${lastUpdateText}</div>
             </div>
         </div>`;
 }
@@ -504,7 +583,10 @@ function updateMarker(marker, lat, lng, label, color, data = null, options = {})
     state.color = safeColor;
     state.data = data;
 
-    const animated = !!options.animate && busAnimMoveMarker(marker, lat, lng);
+    const vehicleKey = (state.type === 'bus' && data && typeof getVehicleUniqueKey === 'function')
+        ? getVehicleUniqueKey(data)
+        : null;
+    const animated = !!options.animate && busAnimMoveMarker(marker, lat, lng, vehicleKey);
     const current = marker.getLatLng();
     if (!animated && (current.lat !== lat || current.lng !== lng)) {
         withoutPopupAutoPan(marker, () => marker.setLatLng([lat, lng]));

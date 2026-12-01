@@ -1205,6 +1205,28 @@ body, html {
     color: var(--text-muted);
 }
 
+.nearby-expand-btn {
+    display: block;
+    width: calc(100% - 16px);
+    margin: 4px 8px 8px;
+    padding: 7px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--surface-2, rgba(255, 255, 255, 0.04));
+    color: var(--text-2);
+    font-size: 12px;
+    font-weight: 700;
+    text-align: center;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.nearby-expand-btn:hover {
+    background: var(--surface-3, rgba(255, 255, 255, 0.08));
+    border-color: var(--border-strong, var(--border));
+    color: var(--text-1);
+}
+
 .nearby-empty {
     margin: 0;
     font-size: 13px;
@@ -1568,16 +1590,125 @@ html[data-map-theme="dark"] .map-fab-relocate { color: #818cf8; }
 }
 
 .nearby-bus-stop-icon {
+    position: relative;
     width: 26px;
     height: 26px;
     border-radius: 8px;
     display: flex;
     align-items: center;
     justify-content: center;
-    font-size: 17px;
-    background: rgba(30, 64, 175, 0.18);
-    border: 1px solid rgba(147, 197, 253, 0.7);
-    box-shadow: 0 4px 10px rgba(15, 23, 42, 0.26);
+    background: #1d4ed8;
+    color: #ffffff;
+    border: 2px solid rgba(255, 255, 255, 0.92);
+    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.55);
+    cursor: pointer;
+    transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.nearby-bus-stop-icon:hover {
+    transform: scale(1.1);
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.65);
+}
+
+.nearby-bus-stop-count {
+    position: absolute;
+    top: -6px;
+    right: -6px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    border-radius: 9999px;
+    background: #0f172a;
+    color: #f8fafc;
+    border: 1.5px solid rgba(255, 255, 255, 0.9);
+    font-size: 9px;
+    font-weight: 900;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-variant-numeric: tabular-nums;
+}
+
+/* Tarjeta estilo Google Maps para paradas de colectivos (tooltip y popup) */
+.bus-stop-card {
+    padding: 10px 12px;
+    border-radius: 14px;
+    min-width: 180px;
+    max-width: 255px;
+    white-space: normal;
+}
+
+.bus-stop-card.is-popup {
+    padding-right: 28px;
+}
+
+.bus-stop-card-title {
+    font-size: 12px;
+    font-weight: 800;
+    color: #f8fafc;
+    line-height: 1.25;
+}
+
+.bus-stop-card-sub {
+    font-size: 10px;
+    font-weight: 600;
+    color: #94a3b8;
+    margin-top: 2px;
+}
+
+.bus-stop-lines-row {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.bus-stop-lines-icon {
+    font-size: 12px;
+    line-height: 20px;
+    flex: none;
+}
+
+.bus-stop-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.bus-stop-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 26px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 6px;
+    color: #ffffff;
+    font-size: 10px;
+    font-weight: 900;
+    line-height: 1;
+    letter-spacing: 0.01em;
+    border: 1px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    font-variant-numeric: tabular-nums;
+}
+
+.bus-stop-chip.is-interactive {
+    cursor: pointer;
+    transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.bus-stop-chip.is-interactive:hover {
+    transform: translateY(-1px);
+    filter: brightness(1.12);
+}
+
+.bus-stop-hint {
+    font-size: 9px;
+    font-weight: 600;
+    color: #818cf8;
+    margin-top: 7px;
 }
 
 .user-location-icon {
@@ -1617,21 +1748,80 @@ html[data-map-theme="dark"] .map-fab-relocate { color: #818cf8; }
     100% { transform: scale(1.25); opacity: 0; }
 }
 
+.train-vehicle-marker {
+    background: transparent;
+    border: none;
+}
+
+.train-vehicle-wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.train-dir-arrow {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 0;
+    height: 0;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-bottom: 7px solid #38bdf8;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.7));
+    pointer-events: none;
+}
+
 .train-moving-badge {
-    background: #18181b;
+    background: rgba(15, 23, 42, 0.94);
+    border: 2px solid #0284c7;
     border-radius: 9999px;
-    padding: 2px 7px;
+    padding: 2px 7px 2px 5px;
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+    gap: 4px;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
     white-space: nowrap;
     cursor: pointer;
-    transition: transform 0.2s ease;
+    transition: transform 0.2s ease, box-shadow 0.2s ease;
 }
 
 .train-moving-badge:hover {
-    transform: scale(1.1);
+    transform: scale(1.08);
+    box-shadow: 0 6px 16px rgba(0, 0, 0, 0.6);
+}
+
+.train-mini-svg {
+    display: block;
+    flex: none;
+}
+
+.train-badge-text {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    line-height: 1;
+    color: #f8fafc;
+}
+
+.train-badge-dest {
+    font-weight: 700;
+    color: #e2e8f0;
+}
+
+.train-badge-sep {
+    color: #64748b;
+    font-weight: 700;
+}
+
+.train-badge-eta {
+    font-weight: 900;
+    color: #38bdf8;
+    font-variant-numeric: tabular-nums;
 }
 
 /* ─── Tooltips y popups ───────────────────────────────────────────────────────────────── */

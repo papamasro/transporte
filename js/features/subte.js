@@ -15,6 +15,16 @@
                 const destination = (linea.Estaciones || []).slice(-1)[0]?.stop_name || '-';
 
                 (linea.Estaciones || []).forEach(est => {
+                    const delay = Number(est.arrival?.delay) || 0;
+                    const departureDelay = Number(est.departure?.delay) || 0;
+                    let arrivalTime = Number(est.arrival?.time) || 0;
+                    // En forecastGTFS de GCBA `arrival.delay` son los segundos hasta el próximo tren
+                    // (y normalmente `arrival.time === headerTs + delay`). Si algún registro trae el
+                    // tiempo base sin sumar el offset, se suma acá para evitar mostrar la hora actual.
+                    if (headerTs > 0 && delay > 0 && (arrivalTime === 0 || arrivalTime === headerTs)) {
+                        arrivalTime = headerTs + delay;
+                    }
+
                     const row = {
                         routeId,
                         routeShort,
@@ -23,8 +33,10 @@
                         destination,
                         stopId: est.stop_id,
                         stopName: est.stop_name,
-                        arrivalTime: est.arrival?.time || 0,
-                        delay: est.arrival?.delay || 0
+                        arrivalTime,
+                        delay,
+                        headerTs,
+                        isAtPlatform: delay === 0 && departureDelay > 0
                     };
 
                     const baseStopId = getBaseStopId(row.stopId);

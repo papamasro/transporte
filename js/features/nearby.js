@@ -4,6 +4,8 @@ let nearbySortMode = 'distance';
 let nearbySummaryText = '';
 // Secciones que el usuario abrió/cerró a mano (clave -> abierta); el resto se abre si tiene resultados.
 const nearbySectionOpen = new Map();
+const NEARBY_BUS_COLLAPSED_LIMIT = 5;
+let nearbyBusExpanded = false;
 let nearbyRefreshRequestId = 0;
 let nearbyNextGeolocationAttemptAt = 0;
 let nearbySavedActiveTypes = null;
@@ -33,7 +35,7 @@ if (!globalThis.nearbyState) {
     globalThis.nearbyState = {
         active: false,
         lastCenter: null,
-        lastRadius: 1500,
+        lastRadius: 500,
         lastResults: null,
         loading: false,
         loadingRequestId: 0,
@@ -51,12 +53,12 @@ if (!Number.isFinite(Number(globalThis.nearbyState.loadingRequestId))) {
 
 function getNearbyFeatureConfig() {
     const featureCfg = globalThis.APP_CONFIG?.FEATURES || {};
-    const defaultRadius = Number(featureCfg.nearbyStopsRadiusMeters ?? 1500);
+    const defaultRadius = Number(featureCfg.nearbyStopsRadiusMeters ?? 500);
     const maxRouteFetch = Number(featureCfg.nearbyBusRouteFetchMax ?? 8);
     const maxTrainRealtime = Number(featureCfg.nearbyTrainRealtimeStations ?? 4);
 
     return {
-        defaultRadius: Number.isFinite(defaultRadius) ? Math.min(5000, Math.max(200, defaultRadius)) : 1500,
+        defaultRadius: Number.isFinite(defaultRadius) ? Math.min(5000, Math.max(200, defaultRadius)) : 500,
         maxRouteFetch: Number.isFinite(maxRouteFetch) ? Math.min(20, Math.max(1, maxRouteFetch)) : 8,
         maxTrainRealtime: Number.isFinite(maxTrainRealtime) ? Math.min(10, Math.max(1, maxTrainRealtime)) : 4
     };
@@ -74,6 +76,7 @@ function clearNearbyMapOverlay() {
     nearbyRenderedBikeRoutes = null;
     nearbyAutoTooltipMarker = null;
     nearbyPrunePending = false;
+    nearbyBusExpanded = false;
 }
 
 function deactivateMainTransportFilters() {
@@ -118,7 +121,7 @@ function getNearbyRadius() {
 // Opciones de FEATURES.nearbyRadiusOptions + el radio inicial configurado + uno custom (setNearbyRadius).
 function getNearbyRadiusOptions() {
     const raw = globalThis.APP_CONFIG?.FEATURES?.nearbyRadiusOptions;
-    const values = (Array.isArray(raw) && raw.length > 0 ? raw : [500, 1000, 2000])
+    const values = (Array.isArray(raw) && raw.length > 0 ? raw : [300, 500, 1000])
         .map(clampNearbyRadius)
         .filter(Number.isFinite);
     values.push(getNearbyFeatureConfig().defaultRadius, getNearbyRadius());
@@ -156,6 +159,7 @@ function setNearbyRadius(value) {
     if (!Number.isFinite(radius)) return;
     const changed = radius !== getNearbyRadius();
     nearbyRadiusMeters = radius;
+    if (changed) nearbyBusExpanded = false;
     renderNearbyRadiusChips();
     if (changed && isNearbyPanelOpen) {
         refreshNearbyTransport({ keepAreaCenter: true, allowLocatePrompt: false }).catch(() => {});
@@ -191,6 +195,10 @@ function handleNearbyContainerClick(event) {
     if (!action) return;
     if (action.dataset.nearbyAction === 'expand') {
         setNearbyRadius(Number(action.dataset.radius));
+    } else if (action.dataset.nearbyAction === 'toggle-bus-expand') {
+        nearbyBusExpanded = !nearbyBusExpanded;
+        const lastResults = globalThis.nearbyState?.lastResults;
+        if (lastResults) renderNearbyDetails(lastResults);
     } else if (action.dataset.nearbyAction === 'locate') {
         // Acción explícita: se reintenta el GPS aunque esté en el período de espera.
         nearbyNextGeolocationAttemptAt = 0;
@@ -554,11 +562,54 @@ function collectNearbyBikeStations(center, radiusMeters) {
     return items;
 }
 
+const NEARBY_STOP_MERGE_RADIUS_METERS = 45;
+
 function normalizeNearbyStopKey(stop) {
     const lat = Number(stop.lat);
     const lon = Number(stop.lon);
-    const name = normalizeText(stop.name || stop.nombre || 'parada');
-    return `${lat.toFixed(5)}|${lon.toFixed(5)}|${name}`;
+    return `${lat.toFixed(4)}|${lon.toFixed(4)}`;
+}
+
+function pickBetterStopName(currentName, candidateName) {
+    const cur = (currentName || '').toString().trim();
+    const cand = (candidateName || '').toString().trim();
+    if (!cand || normalizeText(cand) === 'parada') return cur || 'Parada';
+    if (!cur || normalizeText(cur) === 'parada') return cand;
+    return cand.length > cur.length ? cand : cur;
+}
+
+// Agrupa paradas de distintas líneas en la misma esquina/cuadra (<= 45 m) en una sola parada con todos sus chips.
+function groupNearbyBusStops(rawStops, mergeRadiusMeters = NEARBY_STOP_MERGE_RADIUS_METERS) {
+    if (!Array.isArray(rawStops) || rawStops.length === 0) return [];
+    const sorted = [...rawStops].sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+    const groups = [];
+
+    sorted.forEach(stop => {
+        const lat = Number(stop?.lat);
+        const lon = Number(stop?.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        const lines = Array.isArray(stop?.lines) ? stop.lines : [];
+
+        const match = groups.find(group => haversineMeters(group.lat, group.lon, lat, lon) <= mergeRadiusMeters);
+        if (!match) {
+            groups.push({
+                name: (stop?.name || stop?.nombre || 'Parada').toString().trim() || 'Parada',
+                lat,
+                lon,
+                distance: Number.isFinite(Number(stop?.distance)) ? Number(stop.distance) : 0,
+                lines: Array.from(new Set(lines))
+            });
+            return;
+        }
+
+        match.name = pickBetterStopName(match.name, stop?.name || stop?.nombre);
+        match.lines = Array.from(new Set([...match.lines, ...lines]));
+        if (Number.isFinite(Number(stop?.distance)) && Number(stop.distance) < match.distance) {
+            match.distance = Number(stop.distance);
+        }
+    });
+
+    return groups.sort((a, b) => a.distance - b.distance);
 }
 
 const NEARBY_BUS_STOPS_CONCURRENCY = 3;
@@ -613,7 +664,6 @@ async function collectNearbyBusStops(center, radiusMeters, nearbyVehicles) {
     });
 
     const selectedRoutes = routeFetchQueue.slice(0, cfg.maxRouteFetch);
-    const stopMap = new Map();
 
     const routeResults = await mapWithConcurrency(selectedRoutes, NEARBY_BUS_STOPS_CONCURRENCY, async route => {
         const routeRequestBudget = { remaining: 2 };
@@ -636,6 +686,8 @@ async function collectNearbyBusStops(center, radiusMeters, nearbyVehicles) {
         return { route, stops };
     });
 
+    const rawStops = [];
+
     routeResults.forEach(({ route, stops }) => {
         stops.forEach(stop => {
             const parsed = parseLatLon(stop);
@@ -644,29 +696,17 @@ async function collectNearbyBusStops(center, radiusMeters, nearbyVehicles) {
             const distance = haversineMeters(center.lat, center.lon, parsed.lat, parsed.lon);
             if (distance > radiusMeters) return;
 
-            const normalizedStop = {
+            rawStops.push({
                 name: (stop?.name || stop?.nombre || 'Parada').toString(),
                 lat: parsed.lat,
                 lon: parsed.lon,
                 distance,
                 lines: [route.lineShortName || route.routeId || '-']
-            };
-
-            const key = normalizeNearbyStopKey(normalizedStop);
-            const existing = stopMap.get(key);
-            if (!existing) {
-                stopMap.set(key, normalizedStop);
-                return;
-            }
-
-            existing.lines = Array.from(new Set([...existing.lines, ...normalizedStop.lines]));
-            if (normalizedStop.distance < existing.distance) {
-                existing.distance = normalizedStop.distance;
-            }
+            });
         });
     });
 
-    return Array.from(stopMap.values()).sort((a, b) => a.distance - b.distance);
+    return groupNearbyBusStops(rawStops);
 }
 
 function isNearbyLayerOverlayOpen(layer) {
@@ -708,6 +748,7 @@ function updateNearbyLiveBusMarkers(busVehicles) {
         } else {
             marker = createMarker(item.lat, item.lon, label, color, 'bus', item.vehicle, { iconClassName: 'nearby-live-bus-icon' });
             store.set(key, marker);
+            if (typeof busAnimPlaceNewMarker === 'function') busAnimPlaceNewMarker(marker, key, item.lat, item.lon);
         }
         if (!layers.nearbyVehicles.hasLayer(marker)) marker.addTo(layers.nearbyVehicles);
     });
@@ -806,47 +847,7 @@ function renderNearbyTransitLines(results) {
         }
     }
 
-    if (isNearbySliceEnabled('train')) {
-        const trainStations = Array.isArray(results?.trainStations) ? results.trainStations : [];
-        if (trainStations.length > 0) {
-            const trainStatic = globalThis.cache.trainStatic || {};
-            const trainLines = trainStatic.lines || {};
-            const allTrainStations = trainStatic.stations || {};
-
-            const nearbyLineIds = new Set();
-            trainStations.forEach(st => {
-                if (st.lineId) nearbyLineIds.add(st.lineId);
-            });
-
-            nearbyLineIds.forEach(lineId => {
-                const line = trainLines[lineId];
-                if (!line || !Array.isArray(line.stations)) return;
-
-                const coords = line.stations
-                    .map(stopId => {
-                        const st = allTrainStations[stopId];
-                        if (!st) return null;
-                        const lat = Number(st.lat);
-                        const lon = Number(st.lon);
-                        return Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null;
-                    })
-                    .filter(Boolean);
-
-                if (coords.length >= 2) {
-                    const key = `train:${lineId}`;
-                    seenKeys.add(key);
-                    upsertNearbyTransitPolyline(layerGroup, store, key, coords, {
-                        color: safeCssColor(line.color, '#0ea5e9'),
-                        weight: 4,
-                        opacity: 0.85,
-                        lineCap: 'round',
-                        lineJoin: 'round'
-                    });
-                }
-            });
-        }
-    }
-
+    // En "Cercano a vos" no dibujamos trayectos de trenes (solo sus estaciones) para no saturar el mapa.
     pruneNearbyKeyedLayers(layerGroup, store, seenKeys);
 }
 
@@ -859,7 +860,8 @@ function renderNearbyMapOverlay(center, radiusMeters, results, options = {}) {
     if (showRadiusCircle) renderNearbyRadiusCircle(center, radiusMeters);
     else getNearbyCircleLayer()?.clearLayers();
 
-    renderNearbyBikeRoutes(results.bikeRoutes);
+    layers.nearbyRadius.clearLayers();
+    nearbyRenderedBikeRoutes = null;
     renderNearbyTransitLines(results);
     renderNearbyStopsLayer(results);
     updateNearbyLiveBusMarkers(results.busVehicles);
@@ -920,8 +922,48 @@ function upsertNearbyApproachRing(store, seenKeys, key, station, fallbackColor) 
 }
 
 function buildNearbyBusStopTooltip(stop) {
+    if (typeof buildBusStopCardHtml === 'function') {
+        return buildBusStopCardHtml(stop, { interactive: false });
+    }
     const stopLines = Array.isArray(stop?.lines) ? stop.lines.join(', ') : '-';
-    return `${escapeHtml(stop?.name)} · Líneas: ${escapeHtml(stopLines)}`;
+    return `<div class="tooltip-dark bus-stop-card"><div class="bus-stop-card-title">${escapeHtml(stop?.name)}</div><div class="bus-stop-card-sub">Líneas: ${escapeHtml(stopLines)}</div></div>`;
+}
+
+function buildNearbyBusStopPopup(stop) {
+    if (typeof buildBusStopCardHtml === 'function') {
+        return buildBusStopCardHtml(stop, { interactive: true });
+    }
+    return buildNearbyBusStopTooltip(stop);
+}
+
+function buildNearbyBusStopIcon(stop) {
+    const lineCount = typeof normalizeBusStopBaseLines === 'function'
+        ? normalizeBusStopBaseLines(stop?.lines).length
+        : (Array.isArray(stop?.lines) ? stop.lines.length : 0);
+    const badgeHtml = lineCount > 1 ? `<span class="nearby-bus-stop-count">${lineCount}</span>` : '';
+    return L.divIcon({
+        className: 'nearby-bus-stop-icon-wrapper',
+        html: `
+            <div class="nearby-bus-stop-icon" title="Parada de colectivo">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z"/>
+                    <path d="M4 11h16"/>
+                    <path d="M8 18v2M16 18v2"/>
+                    <circle cx="8" cy="14.5" r="0.8" fill="currentColor"/>
+                    <circle cx="16" cy="14.5" r="0.8" fill="currentColor"/>
+                </svg>
+                ${badgeHtml}
+            </div>`,
+        iconSize: [26, 26],
+        iconAnchor: [13, 13]
+    });
+}
+
+function openBusLineFromStopChip(line) {
+    const target = typeof getBusLineFavoriteTarget === 'function' ? getBusLineFavoriteTarget(line) : null;
+    if (!target || typeof openSearchTarget !== 'function') return;
+    closeNearbyPanel({ restoreFilters: false });
+    openSearchTarget(target);
 }
 
 function upsertNearbyBusStopMarker(store, seenKeys, stop) {
@@ -929,25 +971,55 @@ function upsertNearbyBusStopMarker(store, seenKeys, stop) {
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
 
+    const lineCount = typeof normalizeBusStopBaseLines === 'function'
+        ? normalizeBusStopBaseLines(stop?.lines).length
+        : (Array.isArray(stop?.lines) ? stop.lines.length : 0);
+
     let marker = store.get(key);
     if (marker) {
         marker._nearbyStop = stop;
+        if (marker._nearbyStopCount !== lineCount) {
+            marker._nearbyStopCount = lineCount;
+            marker.setIcon(buildNearbyBusStopIcon(stop));
+        }
         if (isLayerTooltipOpen(marker)) marker.getTooltip().update();
+        if (marker.isPopupOpen?.()) withoutPopupAutoPan(marker, () => marker.getPopup().update());
     } else {
         marker = L.marker([stop.lat, stop.lon], {
-            icon: L.divIcon({
-                className: 'nearby-bus-stop-icon-wrapper',
-                html: '<div class="nearby-bus-stop-icon" title="Parada de bondi">🚏</div>',
-                iconSize: [26, 26],
-                iconAnchor: [13, 13]
-            })
+            icon: buildNearbyBusStopIcon(stop)
         });
         marker._nearbyStop = stop;
+        marker._nearbyStopCount = lineCount;
         marker.bindTooltip(layer => buildNearbyBusStopTooltip(layer._nearbyStop), {
             className: 'custom-tooltip',
             direction: 'top',
-            offset: [0, -8],
-            opacity: 0.95
+            offset: [0, -10],
+            opacity: 1
+        });
+        marker.bindPopup(layer => buildNearbyBusStopPopup(layer._nearbyStop), {
+            className: 'custom-popup',
+            closeButton: true,
+            autoClose: true,
+            closeOnClick: false,
+            maxWidth: 280,
+            offset: [0, -10]
+        });
+        marker.on('click', event => {
+            L.DomEvent.stopPropagation(event);
+            marker.closeTooltip();
+            marker.openPopup();
+        });
+        marker.on('popupopen', event => {
+            const el = event.popup?.getElement?.();
+            if (!el || el.dataset.stopClickBound === 'true') return;
+            el.dataset.stopClickBound = 'true';
+            el.addEventListener('click', clickEvent => {
+                const chip = clickEvent.target.closest('[data-stop-line]');
+                if (!chip) return;
+                clickEvent.preventDefault();
+                clickEvent.stopPropagation();
+                openBusLineFromStopChip(chip.dataset.stopLine);
+            });
         });
         store.set(key, marker);
     }
@@ -1172,7 +1244,15 @@ function buildNearbySectionHtml(section) {
         }).join('')}</ul>`
         : '<p class="nearby-empty">Nada en este radio.</p>';
     const hidden = section.total - section.items.length;
-    const moreHtml = hidden > 0 ? `<p class="nearby-more">y ${hidden} más en el mapa</p>` : '';
+    let moreHtml = '';
+    if (section.expandable) {
+        const label = hidden > 0
+            ? `Ver ${hidden === 1 ? '1 línea más' : `las ${hidden} restantes`}`
+            : 'Ver menos';
+        moreHtml = `<button type="button" class="nearby-expand-btn" data-nearby-action="toggle-bus-expand">${label}</button>`;
+    } else if (hidden > 0) {
+        moreHtml = `<p class="nearby-more">y ${hidden} más en el mapa</p>`;
+    }
 
     return `
         <details class="nearby-section nearby-section-${section.key}" data-section="${section.key}"${isNearbySectionOpen(section) ? ' open' : ''}>
@@ -1229,6 +1309,29 @@ function buildNearbySkeletonHtml(rows = 4) {
     return `<div class="skeleton-list" aria-hidden="true">${row.repeat(rows)}</div>`;
 }
 
+function parseNearbyBusLine(rawLabel) {
+    const label = (rawLabel || '').toString().trim();
+    const match = label.match(/^(\d+)\s*([a-zA-Z][a-zA-Z0-9]{0,4})$/);
+    if (match) {
+        return { baseLabel: match[1], branch: match[2].toUpperCase() };
+    }
+    return { baseLabel: label, branch: '' };
+}
+
+function formatNearbyBusMeta(entry) {
+    const branches = [...entry.branches].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
+    let branchPart = '';
+    if (branches.length === 1) branchPart = `Ramal ${branches[0]}`;
+    else if (branches.length > 1 && branches.length <= 3) branchPart = `Ramales ${branches.join(', ')}`;
+    else if (branches.length > 3) branchPart = `Ramales ${branches.slice(0, 3).join(', ')} +${branches.length - 3}`;
+
+    let statusPart = 'Parada cercana';
+    if (entry.liveCount > 0 && entry.stopCount > 0) statusPart = `${entry.liveCount} en vivo · parada cerca`;
+    else if (entry.liveCount > 0) statusPart = `${entry.liveCount} en vivo`;
+
+    return branchPart ? `${branchPart} · ${statusPart}` : statusPart;
+}
+
 function buildNearbySections(results, sortMode) {
     const sortedSubteStations = sortNearbyItems(results.subteStations, sortMode, getNearbyItemEtaMinutes);
     const sortedTrainStations = sortNearbyItems(results.trainStations, sortMode, getNearbyItemEtaMinutes);
@@ -1252,54 +1355,6 @@ function buildNearbySections(results, sortMode) {
     };
 
     const sections = [];
-    if (isNearbySliceEnabled('busVehicles') || isNearbySliceEnabled('busStops')) {
-        const busLines = new Map();
-        const touchLine = (rawLabel, distance, kind) => {
-            const label = (rawLabel || '').toString().trim();
-            if (!label || label === '?' || label === '??') return;
-            const key = typeof normalizeLineToken === 'function' ? normalizeLineToken(label) : label.toLowerCase();
-            if (!key) return;
-            const dist = Number.isFinite(Number(distance)) ? Number(distance) : Number.POSITIVE_INFINITY;
-            let entry = busLines.get(key);
-            if (!entry) {
-                entry = { label, liveCount: 0, stopCount: 0, distance: dist };
-                busLines.set(key, entry);
-            }
-            if (kind === 'live') entry.liveCount += 1;
-            else if (kind === 'stop') entry.stopCount += 1;
-            if (dist < entry.distance) entry.distance = dist;
-        };
-
-        sortedBusVehicles.forEach(item => touchLine(item.line, item.distance, 'live'));
-        sortedBusStops.forEach(stop => {
-            (Array.isArray(stop.lines) ? stop.lines : []).forEach(line => touchLine(line, stop.distance, 'stop'));
-        });
-
-        const busItems = [...busLines.values()]
-            .sort((a, b) => (a.distance - b.distance) || a.label.localeCompare(b.label, 'es', { numeric: true }))
-            .map(entry => {
-                let meta = 'Parada cercana';
-                if (entry.liveCount > 0 && entry.stopCount > 0) meta = `${entry.liveCount} en vivo · parada cerca`;
-                else if (entry.liveCount > 0) meta = `${entry.liveCount} en vivo`;
-                return {
-                    badge: entry.label,
-                    badgeColor: getColor('bus', entry.label),
-                    title: `Línea ${entry.label}`,
-                    meta,
-                    value: Number.isFinite(entry.distance) ? formatDistance(entry.distance) : '',
-                    valueTone: 'distance',
-                    fav: typeof getBusLineFavoriteTarget === 'function' ? getBusLineFavoriteTarget(entry.label) : null
-                };
-            });
-
-        sections.push({
-            key: 'bus',
-            icon: '🚌',
-            title: 'Colectivos',
-            total: busItems.length,
-            items: busItems
-        });
-    }
 
     if (isNearbySliceEnabled('subte')) {
         sections.push({
@@ -1318,6 +1373,54 @@ function buildNearbySections(results, sortMode) {
             title: 'Trenes',
             total: sortedTrainStations.length,
             items: sortedTrainStations.slice(0, 5).map(st => stationItem(st, '#0ea5e9', st.lineName || (st.lineShort ? `Línea ${st.lineShort}` : 'Tren')))
+        });
+    }
+
+    if (isNearbySliceEnabled('busVehicles') || isNearbySliceEnabled('busStops')) {
+        const busLines = new Map();
+        const touchLine = (rawLabel, distance, kind) => {
+            const label = (rawLabel || '').toString().trim();
+            if (!label || label === '?' || label === '??') return;
+            const { baseLabel, branch } = parseNearbyBusLine(label);
+            const key = typeof normalizeLineToken === 'function' ? normalizeLineToken(baseLabel) : baseLabel.toLowerCase();
+            if (!key) return;
+            const dist = Number.isFinite(Number(distance)) ? Number(distance) : Number.POSITIVE_INFINITY;
+            let entry = busLines.get(key);
+            if (!entry) {
+                entry = { label: baseLabel, branches: new Set(), liveCount: 0, stopCount: 0, distance: dist };
+                busLines.set(key, entry);
+            }
+            if (branch) entry.branches.add(branch);
+            if (kind === 'live') entry.liveCount += 1;
+            else if (kind === 'stop') entry.stopCount += 1;
+            if (dist < entry.distance) entry.distance = dist;
+        };
+
+        sortedBusVehicles.forEach(item => touchLine(item.line, item.distance, 'live'));
+        sortedBusStops.forEach(stop => {
+            (Array.isArray(stop.lines) ? stop.lines : []).forEach(line => touchLine(line, stop.distance, 'stop'));
+        });
+
+        const busItems = [...busLines.values()]
+            .sort((a, b) => (a.distance - b.distance) || a.label.localeCompare(b.label, 'es', { numeric: true }))
+            .map(entry => ({
+                badge: entry.label,
+                badgeColor: getColor('bus', entry.label),
+                title: `Línea ${entry.label}`,
+                meta: formatNearbyBusMeta(entry),
+                value: Number.isFinite(entry.distance) ? formatDistance(entry.distance) : '',
+                valueTone: 'distance',
+                fav: typeof getBusLineFavoriteTarget === 'function' ? getBusLineFavoriteTarget(entry.label) : null
+            }));
+
+        const hasOverflow = busItems.length > NEARBY_BUS_COLLAPSED_LIMIT;
+        sections.push({
+            key: 'bus',
+            icon: '🚌',
+            title: 'Colectivos',
+            total: busItems.length,
+            expandable: hasOverflow,
+            items: hasOverflow && !nearbyBusExpanded ? busItems.slice(0, NEARBY_BUS_COLLAPSED_LIMIT) : busItems
         });
     }
 
@@ -1458,14 +1561,11 @@ async function ensureNearbyBusDataReady() {
 }
 
 async function ensureNearbyBikeDataReady() {
-    if (!isNearbySliceEnabled('bike')) return;
+    if (!isNearbySliceEnabled('bikeStations')) return;
 
     const bikeAgeMs = Date.now() - Number(globalThis.cache.bikeFetchedAt || 0);
-    const stationsStale = isNearbySliceEnabled('bikeStations') && bikeAgeMs >= NEARBY_BIKE_MAX_AGE_MS;
-    const [stationsOk] = await Promise.all([
-        stationsStale ? refreshBikeNow({ force: true }) : true,
-        isNearbySliceEnabled('bikeRoutes') ? refreshBikeRoutesNow() : null
-    ]);
+    const stationsStale = bikeAgeMs >= NEARBY_BIKE_MAX_AGE_MS;
+    const stationsOk = stationsStale ? await refreshBikeNow({ force: true }) : true;
 
     if (!stationsOk && !Array.isArray(globalThis.cache.bike)) globalThis.cache.bike = [];
 }
@@ -1655,7 +1755,7 @@ function buildNearbyProgressiveContext(
         trainStations: stableTrainStations,
         busVehicles: stableBusVehicles,
         bikeStations: collectNearbyBikeStations(center, radiusMeters),
-        bikeRoutes: clipBikeRoutesByNearbyRadius(center, radiusMeters),
+        bikeRoutes: null,
         busStops: shouldReuseBusStops ? previousBusStops : []
     };
 
@@ -1768,10 +1868,6 @@ async function runNearbyBikeProgressiveTask(context) {
     if (!isCurrentNearbyRefresh(context.requestId)) return;
 
     context.results.bikeStations = collectNearbyBikeStations(context.center, context.radiusMeters);
-    // En la primera apertura las bicisendas recién se descargan acá (el contexto se armó sin ellas).
-    if (!context.results.bikeRoutes?.features?.length) {
-        context.results.bikeRoutes = clipBikeRoutesByNearbyRadius(context.center, context.radiusMeters);
-    }
     renderNearbyProgressiveUpdate(context);
 }
 

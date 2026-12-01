@@ -67,12 +67,13 @@
         BUS_ANIMATION: {
             // Además del flag busAnimation; con prefers-reduced-motion nunca se anima.
             enabled: true,
-            // Duración de cada tramo (posición mostrada -> nueva) = intervalo medido entre snapshots, acotado.
+            // Duración de cada tramo (posición mostrada -> nueva) = delta real de timestamp del coche (GCBA ≈ 45 s), acotado.
+            defaultSegmentMs: 45000,
             minSegmentMs: 8000,
-            maxSegmentMs: 45000,
-            // Si el próximo snapshot se demora, se sigue proyectando el último rumbo/velocidad un rato corto.
-            deadReckoningMs: 6000,
-            deadReckoningMaxMeters: 40,
+            maxSegmentMs: 70000,
+            // Si el próximo reporte de GCBA se demora, se proyecta el último rumbo/velocidad desacelerando suavemente.
+            deadReckoningMs: 15000,
+            deadReckoningMaxMeters: 120,
             // Saltos más largos (GPS erróneo, otro recorrido) no se animan.
             maxAnimatedJumpMeters: 2500,
             frameBudgetMs: 3,
@@ -126,8 +127,8 @@
             // Líneas que SOFSE no informa (operadores privados): sin arribos en vivo, no se consultan.
             trainLinesWithoutRealtime: ['URQUIZA1', 'BELGRANO NORTE'],
             // Radio inicial del panel de cercanos; si no está en nearbyRadiusOptions se agrega como opción.
-            nearbyStopsRadiusMeters: 1000,
-            nearbyRadiusOptions: [500, 1000, 2000],
+            nearbyStopsRadiusMeters: 500,
+            nearbyRadiusOptions: [300, 500, 1000],
             nearbyBusRouteFetchMax: 8,
             nearbyTrainRealtimeStations: 4,
             nearbyBusCacheMaxAgeMs: 45000
@@ -136,7 +137,7 @@
         // igual a CACHE_VERSION de sw.js.
         ERROR_REPORTING: {
             enabled: true,
-            appVersion: 'v14',
+            appVersion: 'v15',
             maxPerSession: 5,
             allowLocalhost: false
         },

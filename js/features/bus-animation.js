@@ -21,6 +21,7 @@ const busAnimState = {
     segmentMs: null,
     lastPositions: new Map(),
     spawnFrom: new Map(),
+    vehicleDurations: new Map(),
     stats: { frames: 0, totalMs: 0, maxMs: 0, updates: 0, samples: [] }
 };
 
@@ -29,6 +30,13 @@ const BUS_ANIM_MIN_BEARING_METERS = 12;
 const BUS_ANIM_MIN_DR_SPEED_M_PER_MS = 0.0015;
 const BUS_ANIM_STATS_SAMPLES = 600;
 
+function readVehicleTimestampMs(vehicle) {
+    const raw = Number(vehicle?.timestamp ?? vehicle?.vehicle?.timestamp);
+    if (!Number.isFinite(raw) || raw <= 0) return null;
+    // GCBA devuelve epoch en segundos (~1.7e9); si ya viene en ms (> 1e12) se conserva.
+    return raw < 1e12 ? raw * 1000 : raw;
+}
+
 function getBusAnimConfig() {
     if (busAnimState.config) return busAnimState.config;
     const cfg = globalThis.APP_CONFIG?.BUS_ANIMATION || {};
@@ -36,12 +44,12 @@ function getBusAnimConfig() {
     busAnimState.config = {
         enabled: cfg.enabled !== false,
         minSegmentMs: Math.max(1000, num(cfg.minSegmentMs, 8000)),
-        maxSegmentMs: Math.max(1000, num(cfg.maxSegmentMs, 45000)),
-        deadReckoningMs: Math.max(0, num(cfg.deadReckoningMs, 6000)),
-        deadReckoningMaxMeters: Math.max(0, num(cfg.deadReckoningMaxMeters, 40)),
+        maxSegmentMs: Math.max(1000, num(cfg.maxSegmentMs, 70000)),
+        deadReckoningMs: Math.max(0, num(cfg.deadReckoningMs, 15000)),
+        deadReckoningMaxMeters: Math.max(0, num(cfg.deadReckoningMaxMeters, 120)),
         maxAnimatedJumpMeters: Math.max(0, num(cfg.maxAnimatedJumpMeters, 2500)),
         frameBudgetMs: Math.max(0.5, num(cfg.frameBudgetMs, 3)),
-        defaultSegmentMs: Math.max(1000, num(globalThis.APP_CONFIG?.POLLING?.busIntervalMs, 30000))
+        defaultSegmentMs: Math.max(1000, num(cfg.defaultSegmentMs, num(globalThis.APP_CONFIG?.POLLING?.busIntervalMs, 45000)))
     };
     return busAnimState.config;
 }
@@ -77,6 +85,79 @@ function busAnimIngestSnapshot(vehicles, prevVehicles = null, meta = {}) {
     const cfg = getBusAnimConfig();
     const now = performance.now();
 
+    const useServerPrev = busAnimState.lastPositions.size === 0 && Array.isArray(prevVehicles);
+    let previous = busAnimState.lastPositions;
+    if (useServerPrev) {
+        previous = new Map();
+        prevVehicles.forEach(vehicle => {
+            const key = getVehicleUniqueKey(vehicle);
+            const coords = getVehicleCoordinates(vehicle);
+            if (key && coords) {
+                previous.set(key, {
+                    lat: coords.lat,
+                    lon: coords.lon,
+                    bearing: null,
+                    tsMs: readVehicleTimestampMs(vehicle),
+                    segmentMs: null
+                });
+            }
+        });
+    }
+
+    const next = new Map();
+    const nextSpawnFrom = new Map();
+    const nextDurations = new Map();
+    let hasTimestamps = false;
+    let anyVehicleChanged = false;
+
+    vehicles.forEach(vehicle => {
+        const key = getVehicleUniqueKey(vehicle);
+        const coords = getVehicleCoordinates(vehicle);
+        if (!key || !coords) return;
+
+        const tsMs = readVehicleTimestampMs(vehicle);
+        if (tsMs !== null) hasTimestamps = true;
+
+        const before = previous.get(key);
+        let bearing = before?.bearing ?? null;
+        let vehicleSegmentMs = before?.segmentMs ?? null;
+
+        if (before) {
+            const distance = haversineMeters(before.lat, before.lon, coords.lat, coords.lon);
+            const tsDelta = (tsMs !== null && before.tsMs !== null && tsMs > before.tsMs) ? (tsMs - before.tsMs) : null;
+            if (distance > 1 || tsDelta !== null) anyVehicleChanged = true;
+
+            if (tsDelta !== null && tsDelta >= 1000) {
+                vehicleSegmentMs = busAnimClamp(tsDelta, cfg.minSegmentMs, cfg.maxSegmentMs);
+            }
+            if (distance >= BUS_ANIM_MIN_BEARING_METERS && distance <= cfg.maxAnimatedJumpMeters) {
+                // Cuantizado a 5° para no regenerar iconos por cambios mínimos.
+                bearing = (Math.round(busAnimComputeBearing(before, coords) / 5) * 5) % 360;
+            }
+            if (distance > 1 && distance <= cfg.maxAnimatedJumpMeters) {
+                nextSpawnFrom.set(key, { lat: before.lat, lon: before.lon, at: now });
+            }
+        } else {
+            anyVehicleChanged = true;
+        }
+
+        if (vehicleSegmentMs !== null) nextDurations.set(key, vehicleSegmentMs);
+        if (bearing !== null && getVehicleBearing(vehicle) === null) vehicle._derivedBearing = bearing;
+        next.set(key, {
+            lat: coords.lat,
+            lon: coords.lon,
+            bearing,
+            tsMs: tsMs ?? before?.tsMs ?? null,
+            segmentMs: vehicleSegmentMs
+        });
+    });
+
+    // Si el snapshot entero es una copia idéntica (mismos timestamps y posiciones), no reiniciar el reloj
+    // ni borrar spawnFrom: cada coche sigue completando suavemente su tramo en curso.
+    if (!useServerPrev && previous.size > 0 && hasTimestamps && !anyVehicleChanged) {
+        return;
+    }
+
     let observedMs = null;
     if (busAnimState.lastSnapshotAt) {
         observedMs = now - busAnimState.lastSnapshotAt;
@@ -95,41 +176,9 @@ function busAnimIngestSnapshot(vehicles, prevVehicles = null, meta = {}) {
         }
     }
     busAnimState.lastSnapshotAt = now;
-
-    const useServerPrev = busAnimState.lastPositions.size === 0 && Array.isArray(prevVehicles);
-    let previous = busAnimState.lastPositions;
-    if (useServerPrev) {
-        previous = new Map();
-        prevVehicles.forEach(vehicle => {
-            const key = getVehicleUniqueKey(vehicle);
-            const coords = getVehicleCoordinates(vehicle);
-            if (key && coords) previous.set(key, { lat: coords.lat, lon: coords.lon, bearing: null });
-        });
-    }
-
-    busAnimState.spawnFrom.clear();
-    const next = new Map();
-    vehicles.forEach(vehicle => {
-        const key = getVehicleUniqueKey(vehicle);
-        const coords = getVehicleCoordinates(vehicle);
-        if (!key || !coords) return;
-
-        const before = previous.get(key);
-        let bearing = before?.bearing ?? null;
-        if (before) {
-            const distance = haversineMeters(before.lat, before.lon, coords.lat, coords.lon);
-            if (distance >= BUS_ANIM_MIN_BEARING_METERS && distance <= cfg.maxAnimatedJumpMeters) {
-                // Cuantizado a 5° para no regenerar iconos por cambios mínimos.
-                bearing = (Math.round(busAnimComputeBearing(before, coords) / 5) * 5) % 360;
-            }
-            if (useServerPrev && distance > 1 && distance <= cfg.maxAnimatedJumpMeters) {
-                busAnimState.spawnFrom.set(key, { lat: before.lat, lon: before.lon });
-            }
-        }
-        if (bearing !== null && getVehicleBearing(vehicle) === null) vehicle._derivedBearing = bearing;
-        next.set(key, { lat: coords.lat, lon: coords.lon, bearing });
-    });
     busAnimState.lastPositions = next;
+    busAnimState.spawnFrom = nextSpawnFrom;
+    busAnimState.vehicleDurations = nextDurations;
 }
 
 // ─── Tramos ──────────────────────────────────────────────────────────────────
@@ -174,18 +223,19 @@ function busAnimDeactivate(marker) {
 }
 
 // Devuelve false si el tramo no se anima (el llamador ubica el marker directo en el destino).
-function busAnimStartSegment(marker, from, toLat, toLng) {
+function busAnimStartSegment(marker, from, toLat, toLng, key = null) {
     const cfg = getBusAnimConfig();
     const distance = haversineMeters(from.lat, from.lng, toLat, toLng);
     if (distance < 0.5 || distance > cfg.maxAnimatedJumpMeters) return false;
 
+    const vehicleDuration = key ? busAnimState.vehicleDurations.get(key) : null;
     const anim = {
         fromLat: from.lat,
         fromLng: from.lng,
         toLat,
         toLng,
         start: performance.now(),
-        duration: busAnimClamp(busAnimState.segmentMs ?? cfg.defaultSegmentMs, cfg.minSegmentMs, cfg.maxSegmentMs),
+        duration: busAnimClamp(vehicleDuration ?? busAnimState.segmentMs ?? cfg.defaultSegmentMs, cfg.minSegmentMs, cfg.maxSegmentMs),
         drMs: 0,
         drExtra: 0,
         done: false
@@ -209,7 +259,7 @@ function busAnimStartSegment(marker, from, toLat, toLng) {
 }
 
 // Desde updateMarker (markers-ui.js): true = la posición la maneja la animación.
-function busAnimMoveMarker(marker, lat, lng) {
+function busAnimMoveMarker(marker, lat, lng, key = null) {
     const anim = marker._busAnim;
     if (!isBusAnimationActive()) {
         if (anim) {
@@ -224,7 +274,7 @@ function busAnimMoveMarker(marker, lat, lng) {
     const current = marker.getLatLng();
     if (!anim && current.lat === lat && current.lng === lng) return true;
 
-    if (!busAnimStartSegment(marker, current, lat, lng)) {
+    if (!busAnimStartSegment(marker, current, lat, lng, key)) {
         marker._busAnim = null;
         busAnimDeactivate(marker);
         setBusMarkerLatLng(marker, lat, lng);
@@ -232,18 +282,19 @@ function busAnimMoveMarker(marker, lat, lng) {
     return true;
 }
 
-// Marker recién creado en (lat, lng): si el snapshot previo del servidor lo tenía en otro lado,
+// Marker recién creado en (lat, lng): si el snapshot previo lo tenía en otro lado y el dato es reciente,
 // arranca ahí y se desliza hasta la posición actual.
 function busAnimPlaceNewMarker(marker, key, lat, lng) {
     const from = busAnimState.spawnFrom.get(key);
     if (!from) return;
     busAnimState.spawnFrom.delete(key);
     if (!isBusAnimationActive()) return;
+    if (Number.isFinite(from.at) && (performance.now() - from.at) > 10000) return;
     busAnimEnsureSetup();
 
     const start = { lat: from.lat, lng: from.lon };
     marker.setLatLng([start.lat, start.lng]);
-    if (!busAnimStartSegment(marker, start, lat, lng)) marker.setLatLng([lat, lng]);
+    if (!busAnimStartSegment(marker, start, lat, lng, key)) marker.setLatLng([lat, lng]);
 }
 
 // ─── Loop ────────────────────────────────────────────────────────────────────

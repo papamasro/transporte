@@ -94,3 +94,47 @@ test('con busAnimation apagado no hace nada', () => {
     assert.equal(app.busAnimGetStats().segmentMs, null);
     assert.equal(vehicles[0]._derivedBearing, undefined);
 });
+
+test('usa el delta real de timestamp del coche (45 s) e ignora snapshots duplicados', () => {
+    let now = 1000;
+    const app = loadScripts([
+        'js/shared/utils.js',
+        'js/app/feature-flags.js',
+        'js/features/markers-bus-overlay.js',
+        'js/features/bus-animation.js'
+    ], {
+        APP_CONFIG: { BUS_ANIMATION: { minSegmentMs: 8000, maxSegmentMs: 70_000 }, POLLING: { busIntervalMs: 30_000 } },
+        performance: { now: () => now },
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        document: { hidden: false, getElementById: () => null, addEventListener() {} },
+        map: {
+            on() {},
+            containerPointToLayerPoint: () => ({ x: 0, y: 0 }),
+            getSize: () => ({ x: 1000, y: 1000 }),
+            latLngToLayerPoint: ([lat, lon]) => ({ x: (lon + 58.4) * 10_000 + 500, y: (lat + 34.6) * 10_000 + 500 })
+        }
+    });
+
+    app.busAnimIngestSnapshot([bus('1', -34.602, -58.4, { timestamp: 1_793_750_000 })]);
+
+    // Fetch a los 30 s pero GCBA devuelve exactamente el mismo timestamp/posición: no altera el reloj.
+    now += 30_000;
+    app.busAnimIngestSnapshot([bus('1', -34.602, -58.4, { timestamp: 1_793_750_000 })]);
+    assert.equal(app.busAnimGetStats().segmentMs, null);
+
+    // A los 60 s llega el reporte de GCBA de +45 s: un marker nuevo arranca en la posición previa con duración de 45 s.
+    now += 30_000;
+    app.busAnimIngestSnapshot([bus('1', -34.600, -58.4, { timestamp: 1_793_750_045 })]);
+
+    let latLng = { lat: -34.600, lng: -58.4 };
+    const marker = {
+        getLatLng: () => latLng,
+        setLatLng: ([lat, lng]) => { latLng = { lat, lng }; },
+        isPopupOpen: () => false
+    };
+    app.busAnimPlaceNewMarker(marker, 'id:1', -34.600, -58.4);
+    assert.equal(latLng.lat, -34.602);
+    assert.equal(marker._busAnim?.duration, 45_000);
+});

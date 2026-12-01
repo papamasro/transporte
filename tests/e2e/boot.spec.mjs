@@ -31,13 +31,17 @@ test('no pide fuentes ni scripts a terceros salvo tiles', async ({ page }) => {
 });
 
 test.describe('consentimiento de estadísticas', () => {
-    test('aceptar carga GA y no vuelve a mostrar el banner', async ({ page }) => {
+    test('no muestra el banner al arrancar y permite aceptar desde el menú', async ({ page }) => {
         const mock = await bootApp(page, { consent: null, dismissLocation: false, waitForBuses: false });
         const banner = page.locator('#consent-banner');
-        await expect(banner).toBeVisible();
+        await expect(banner).toBeHidden();
         expect(mock.count('/gtag')).toBe(0);
 
         await dismissLocationPrompt(page);
+        await page.locator('#app-menu-btn').click();
+        await page.locator('#consent-settings-btn').click();
+        await expect(banner).toBeVisible();
+
         await page.locator('#consent-accept').click();
         await expect(banner).toBeHidden();
         await expect.poll(() => mock.count('/gtag')).toBe(1);
@@ -48,9 +52,11 @@ test.describe('consentimiento de estadísticas', () => {
         await expect(page.locator('#consent-banner')).toBeHidden();
     });
 
-    test('rechazar no carga GA', async ({ page }) => {
+    test('rechazar desde el menú no carga GA', async ({ page }) => {
         const mock = await bootApp(page, { consent: null, dismissLocation: false, waitForBuses: false });
         await dismissLocationPrompt(page);
+        await page.locator('#app-menu-btn').click();
+        await page.locator('#consent-settings-btn').click();
         await page.locator('#consent-reject').click();
         await expect(page.locator('#consent-banner')).toBeHidden();
         await page.waitForTimeout(300);

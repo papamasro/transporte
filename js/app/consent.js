@@ -114,7 +114,6 @@
         }
         const consent = readConsent();
         if (consent === 'granted') loadAnalytics();
-        else if (consent === null) showBanner();
     }
 
     globalThis.setAnalyticsConsent = setAnalyticsConsent;

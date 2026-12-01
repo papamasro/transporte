@@ -41,7 +41,8 @@ const BUS_FINAL_WALK_MAX_METERS = 500;
 // Tiempos en segundos. ttl = fresco; swr = se sirve vencido mientras se refresca en segundo
 // plano; sie = se sirve vencido si el upstream falla.
 const POLICY = {
-    bus: { ttl: 20, swr: 40, sie: 600, timeoutMs: 30_000 },
+    // Sin SWR en colectivos: cada polling de 30 s recibe datos frescos de GCBA en vez de un snapshot repetido.
+    bus: { ttl: 15, swr: 0, sie: 600, timeoutMs: 30_000 },
     realtime: { ttl: 20, swr: 20, sie: 300, timeoutMs: 10_000 },
     bikeStatus: { ttl: 30, swr: 30, sie: 600, timeoutMs: 10_000 },
     bikeInfo: { ttl: 3600, swr: 3600, sie: 86_400, timeoutMs: 10_000 },
