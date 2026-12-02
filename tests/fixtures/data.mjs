@@ -212,3 +212,12 @@ export const LINE_SEARCH_60 = {
         { route_id: 1278, route_short_name: '60A', trip_headsign: 'Barrancas', shape: ROUTE_60_SHAPE.map(p => ({ lat: p.lat, lon: p.lon + 0.004 })) }
     ]
 };
+
+export function makeNearbyBusStops(lat = CENTER.lat, lon = CENTER.lon) {
+    return {
+        stops: [
+            { id: 's1', name: 'Parada Norte', lat: Number((lat + 0.0012).toFixed(6)), lon: Number(lon.toFixed(6)), distance: 133, lines: ['60', '60A'] },
+            { id: 's2', name: 'Parada Sur', lat: Number((lat - 0.0018).toFixed(6)), lon: Number((lon + 0.0006).toFixed(6)), distance: 207, lines: ['39', '152'] }
+        ]
+    };
+}

@@ -373,6 +373,7 @@ body, html {
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+    scroll-padding-top: 64px;
     padding: 0 14px calc(var(--sheet-hidden, 0px) + var(--safe-bottom) + 16px);
     scrollbar-width: thin;
     scrollbar-color: rgba(148, 163, 184, 0.45) transparent;

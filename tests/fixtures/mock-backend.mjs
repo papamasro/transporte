@@ -101,6 +101,14 @@ export async function installBackendMocks(target, overrides = {}) {
                 return json(route, fx.LINE_SEARCH_60);
             case '/info-trayecto':
                 return json(route, fx.TRAYECTO_60);
+            case '/paradas-cercanas': {
+                const lat = Number(searchParams.get('lat'));
+                const lon = Number(searchParams.get('lon'));
+                return json(route, fx.makeNearbyBusStops(
+                    Number.isFinite(lat) ? lat : undefined,
+                    Number.isFinite(lon) ? lon : undefined
+                ));
+            }
             case '/client-errors':
                 return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } });
             default:
