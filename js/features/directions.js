@@ -15,8 +15,55 @@
         searchDebounceTimer: null,
         searchAbortController: null,
         searchRequestId: 0,
-        isRouting: false
+        isRouting: false,
+        walkBlocks: 10 // cuadras máximas a caminar en total (origen + destino)
     };
+
+    // ─── Máximo a caminar en total (en cuadras) ───────────────────────────────────
+    // Una cuadra ≈ 100 m en línea recta. El límite es la suma de todos los tramos a pie
+    // del viaje (ej. 30 cuadras pueden ser 20 para tomar el colectivo + 10 al bajar).
+    const WALK_BLOCK_OPTIONS = [5, 10, 15, 20, 25, 30];
+    const WALK_BLOCK_DEFAULT = 10;
+    const WALK_BLOCK_METERS = 100;
+    const WALK_DETOUR_FACTOR = 1.25;
+    const WALK_BLOCKS_STORAGE_KEY = 'radaramba.walk-blocks-v1';
+
+    function normalizeWalkBlocks(value) {
+        const blocks = Number(value);
+        return WALK_BLOCK_OPTIONS.includes(blocks) ? blocks : WALK_BLOCK_DEFAULT;
+    }
+
+    function readStoredWalkBlocks() {
+        try {
+            return normalizeWalkBlocks(globalThis.localStorage?.getItem(WALK_BLOCKS_STORAGE_KEY));
+        } catch {
+            return WALK_BLOCK_DEFAULT;
+        }
+    }
+
+    function writeStoredWalkBlocks(blocks) {
+        try {
+            globalThis.localStorage?.setItem(WALK_BLOCKS_STORAGE_KEY, String(blocks));
+        } catch {
+            // sin storage la elección dura solo esta sesión
+        }
+    }
+
+    // Presupuesto total en línea recta (m) sumando acceso desde origen + egreso hasta destino.
+    function getMaxWalkRadiusMeters() {
+        return normalizeWalkBlocks(directionsState.walkBlocks) * WALK_BLOCK_METERS;
+    }
+
+    // Distancia caminada total estimada (m, con rodeo de calles) para el mismo límite.
+    function getMaxWalkPathMeters() {
+        return Math.round(getMaxWalkRadiusMeters() * WALK_DETOUR_FACTOR);
+    }
+
+    function getRouteTotalWalkMeters(route) {
+        return (route?.legs || [])
+            .filter(leg => leg.mode === 'walk')
+            .reduce((total, leg) => total + Math.max(0, Number(leg.distanceMeters) || 0), 0);
+    }
 
     const SUBTE_FALLBACK_COLORS = {
         LineaA: '#0072ce',
@@ -630,7 +677,9 @@
         }).join('+');
     }
 
-    const BUS_FINAL_WALK_MAX_METERS = 500;
+    function getBusFinalWalkMaxMeters() {
+        return getMaxWalkPathMeters();
+    }
 
     function getBusLegColor(leg) {
         const lineName = (leg?.lineName || '').replace(/^Línea\s*/i, '').trim();
@@ -684,7 +733,9 @@
         const firstBusIndex = route.legs.findIndex(leg => leg.mode === 'bus');
         const firstBusLeg = route.legs[firstBusIndex];
         const egressDistance = getBusEgressWalkDistance(firstBusLeg, destination);
-        if (egressDistance > BUS_FINAL_WALK_MAX_METERS) return null;
+        const prefixLegs = route.legs.slice(0, firstBusIndex).filter(leg => leg.mode === 'walk');
+        const prefixWalkDistance = prefixLegs.reduce((sum, leg) => sum + (Number(leg.distanceMeters) || 0), 0);
+        if (prefixWalkDistance + egressDistance > getBusFinalWalkMaxMeters()) return null;
         if (busLegs.length === 1) return route;
 
         const endpoint = getBusLegEndpoint(firstBusLeg);
@@ -693,7 +744,6 @@
             [...(firstBusLeg.stops || [])].reverse().find(stop => stop.role === 'alight')?.name ||
             'Parada de bajada';
         const walkDuration = egressDistance > 0 ? Math.max(1, Math.round(egressDistance / 80)) : 0;
-        const prefixLegs = route.legs.slice(0, firstBusIndex).filter(leg => leg.mode === 'walk');
         const finalWalk = egressDistance >= 30 ? {
             mode: 'walk',
             distanceMeters: egressDistance,
@@ -794,8 +844,11 @@
         if (bikeRoute) routes.push(bikeRoute);
 
         // 6. Opción Colectivo (con recorridos reales del GTFS si están disponibles)
-        if (distDirect > 1200) {
-            const busRoutes = (await findBusRouteOptions(origin, destination)).map(colorBusLegs);
+        if (distDirect > Math.min(1200, getMaxWalkRadiusMeters())) {
+            const maxTotalWalkPath = getMaxWalkPathMeters();
+            const busRoutes = (await findBusRouteOptions(origin, destination))
+                .map(colorBusLegs)
+                .filter(route => getRouteTotalWalkMeters(route) <= maxTotalWalkPath);
             const nearbySingleBusRoutes = busRoutes
                 .map(route => getNearbySingleBusRoute(route, destination))
                 .filter(Boolean)
@@ -864,10 +917,10 @@
                 return { id, idx, name: st.name, lat: st.lat, lon: st.lon, dO, dD };
             }).filter(Boolean);
 
-            // Estación de subida a menos de 1300 m del origen
-            const nearOrigin = stationsWithDist.filter(s => s.dO <= 1300).sort((a, b) => a.dO - b.dO);
-            // Estación de bajada a menos de 1300 m del destino
-            const nearDest = stationsWithDist.filter(s => s.dD <= 1300).sort((a, b) => a.dD - b.dD);
+            // Estación de subida/bajada cuya caminata total (origen + destino) no supere las cuadras elegidas
+            const maxWalkRadius = getMaxWalkRadiusMeters();
+            const nearOrigin = stationsWithDist.filter(s => s.dO <= maxWalkRadius).sort((a, b) => a.dO - b.dO);
+            const nearDest = stationsWithDist.filter(s => s.dD <= maxWalkRadius).sort((a, b) => a.dD - b.dD);
 
             if (nearOrigin.length === 0 || nearDest.length === 0) continue;
 
@@ -875,6 +928,7 @@
             const destSt = nearDest[0];
 
             if (origSt.id === destSt.id) continue;
+            if (origSt.dO + destSt.dD > maxWalkRadius) continue;
 
             const stationsCount = Math.abs(destSt.idx - origSt.idx);
             if (stationsCount === 0) continue;
@@ -1002,6 +1056,7 @@
         if (!lines || Object.keys(lines).length === 0) return [];
 
         const routes = [];
+        const maxWalkRadius = getMaxWalkRadiusMeters();
         const getNearestStations = (stationIds, point) => stationIds
             .map(id => {
                 const station = stations[id];
@@ -1012,7 +1067,7 @@
                     distance: haversineMeters(point.lat, point.lon, station.lat, station.lon)
                 };
             })
-            .filter(station => station && station.distance <= 1200)
+            .filter(station => station && station.distance <= maxWalkRadius)
             .sort((a, b) => a.distance - b.distance);
 
         // Buscar estación 1 cerca de origen y estación 2 cerca de destino en diferentes líneas
@@ -1028,6 +1083,7 @@
                 const near2 = getNearestStations(stIds2, destination);
                 if (near2.length === 0) continue;
                 const endSt = near2[0];
+                if (startSt.distance + endSt.distance > maxWalkRadius) continue;
 
                 // Buscar un nodo de combinación común
                 for (const hub of SUBTE_TRANSFER_HUBS) {
@@ -1151,13 +1207,15 @@
                 return { id, idx, name: s.name, lat: s.lat, lon: s.lon, dO, dD };
             }).filter(Boolean);
 
-            const nearO = stWithDist.filter(s => s.dO <= 2000).sort((a, b) => a.dO - b.dO);
-            const nearD = stWithDist.filter(s => s.dD <= 2000).sort((a, b) => a.dD - b.dD);
+            const maxWalkRadius = getMaxWalkRadiusMeters();
+            const nearO = stWithDist.filter(s => s.dO <= maxWalkRadius).sort((a, b) => a.dO - b.dO);
+            const nearD = stWithDist.filter(s => s.dD <= maxWalkRadius).sort((a, b) => a.dD - b.dD);
 
             if (nearO.length === 0 || nearD.length === 0) continue;
             const origSt = nearO[0];
             const destSt = nearD[0];
             if (origSt.id === destSt.id) continue;
+            if (origSt.dO + destSt.dD > maxWalkRadius) continue;
 
             const stationsCount = Math.abs(destSt.idx - origSt.idx);
             if (stationsCount === 0) continue;
@@ -1447,16 +1505,16 @@
         const bikes = Array.isArray(globalThis.cache?.bike) ? globalThis.cache.bike : [];
         if (bikes.length === 0) return null;
 
-        // Estación origen: buscar estaciones en un radio de hasta 1500m
+        // Estaciones dentro del máximo de cuadras elegido (alrededor del origen y del destino)
+        const maxWalkRadius = getMaxWalkRadiusMeters();
         const nearOrigin = bikes
             .map(b => ({ ...b, d: haversineMeters(origin.lat, origin.lon, b.lat, b.lon) }))
-            .filter(b => b.d <= 1500)
+            .filter(b => b.d <= maxWalkRadius)
             .sort((a, b) => a.d - b.d);
 
-        // Estación destino: buscar estaciones en un radio de hasta 1500m
         const nearDest = bikes
             .map(b => ({ ...b, d: haversineMeters(destination.lat, destination.lon, b.lat, b.lon) }))
-            .filter(b => b.d <= 1500)
+            .filter(b => b.d <= maxWalkRadius)
             .sort((a, b) => a.d - b.d);
 
         if (nearOrigin.length === 0 || nearDest.length === 0) return null;
@@ -1470,6 +1528,7 @@
         const stD = destWithDocks.length > 0 ? destWithDocks[0] : nearDest[0];
 
         if (stO.station_id === stD.station_id) return null;
+        if (stO.d + stD.d > maxWalkRadius) return null;
 
         const walk1Dist = Math.round(stO.d * 1.25);
         const walk1Min = Math.max(1, Math.round(walk1Dist / 80));
@@ -1541,8 +1600,6 @@
     // Usa loadStaticRouteFile y decodeStaticPolyline de markers-bus-overlay.js.
     // Fallback a estimación si los archivos estáticos no están disponibles.
 
-    // Radio máximo en metros para considerar que un shape "pasa cerca" de un punto.
-    const BUS_STOP_RADIUS_M = 400;
     // Mínima fracción del recorrido (0-1) que debe haber entre el punto de subida y bajada.
     // Evita rutas donde origen y destino están en el mismo segmento extremo del recorrido.
     const BUS_MIN_COVERAGE = 0.05;
@@ -1644,13 +1701,15 @@
                 const shape = variant._decodedShape;
                 if (!shape || shape.length < 4) continue;
 
-                // Buscar punto del shape más cercano al origen
-                const nearO = findNearestShapePoint(shape, origin.lat, origin.lon, BUS_STOP_RADIUS_M);
+                // Buscar punto del shape más cercano al origen (dentro del máximo de cuadras elegido)
+                const busStopRadius = getMaxWalkRadiusMeters();
+                const nearO = findNearestShapePoint(shape, origin.lat, origin.lon, busStopRadius);
                 if (nearO.idx === -1) continue;
 
                 // Buscar punto del shape más cercano al destino
-                const nearD = findNearestShapePoint(shape, destination.lat, destination.lon, BUS_STOP_RADIUS_M);
+                const nearD = findNearestShapePoint(shape, destination.lat, destination.lon, busStopRadius);
                 if (nearD.idx === -1) continue;
+                if (nearO.dist + nearD.dist > busStopRadius) continue;
 
                 // El colectivo debe recorrer el trayecto en la dirección correcta
                 // (el índice de bajada debe ser mayor que el de subida)
@@ -1796,7 +1855,8 @@
 
         const path = globalThis.APP_CONFIG?.PATHS?.busRoutePlan || '/planificar-colectivo';
         const endpoint = `${path}?origin_lat=${encodeURIComponent(origin.lat)}&origin_lon=${encodeURIComponent(origin.lon)}`
-            + `&destination_lat=${encodeURIComponent(destination.lat)}&destination_lon=${encodeURIComponent(destination.lon)}`;
+            + `&destination_lat=${encodeURIComponent(destination.lat)}&destination_lon=${encodeURIComponent(destination.lon)}`
+            + `&max_walk=${getMaxWalkRadiusMeters()}`;
         const response = await fetchAPI(endpoint);
         if (!response?.success) return useStaticFallback();
         if (!Array.isArray(response.data?.routes)) {
@@ -2319,7 +2379,47 @@
 
     // ─── Setup Inicial ───────────────────────────────────────────────────────────
 
+    function renderWalkBlocksControl() {
+        const group = document.getElementById('directions-walk-group');
+        if (!group) return;
+        if (group.dataset && group.dataset.options !== 'ready') {
+            group.dataset.options = 'ready';
+            group.innerHTML = WALK_BLOCK_OPTIONS
+                .map(value => `<button type="button" role="radio" class="chip chip-small" data-blocks="${value}" aria-label="${value} cuadras">${value}</button>`)
+                .join('');
+        }
+        if (typeof setRadioGroupValue === 'function') {
+            setRadioGroupValue(group, option => Number(option.dataset.blocks) === directionsState.walkBlocks);
+        }
+        const hint = document.getElementById('directions-walk-hint');
+        if (hint) {
+            const meters = getMaxWalkRadiusMeters();
+            hint.textContent = `hasta ${directionsState.walkBlocks} cuadras (${meters >= 1000 ? `${(meters / 1000).toLocaleString('es-AR')} km` : `${meters} m`})`;
+        }
+    }
+
+    function setWalkBlocks(value) {
+        const blocks = normalizeWalkBlocks(value);
+        const changed = blocks !== directionsState.walkBlocks;
+        directionsState.walkBlocks = blocks;
+        writeStoredWalkBlocks(blocks);
+        renderWalkBlocksControl();
+        if (changed && directionsState.origin && directionsState.destination) {
+            calculateDirectionsRoutes();
+        }
+    }
+
+    function initWalkBlocksControl() {
+        directionsState.walkBlocks = readStoredWalkBlocks();
+        renderWalkBlocksControl();
+        const group = document.getElementById('directions-walk-group');
+        if (group && typeof setupRadioGroupKeyboard === 'function') {
+            setupRadioGroupKeyboard(group, option => setWalkBlocks(Number(option.dataset.blocks)));
+        }
+    }
+
     function initDirectionsEvents() {
+        initWalkBlocksControl();
         const originInput = document.getElementById('directions-origin');
         const destInput = document.getElementById('directions-dest');
 
@@ -2378,4 +2478,5 @@
     globalThis.calculateDirectionsRoutes = calculateDirectionsRoutes;
     globalThis.computeDirectionsRoutes = computeRoutes;
     globalThis.directionsState = directionsState;
+    globalThis.setDirectionsWalkBlocks = setWalkBlocks;
 })();

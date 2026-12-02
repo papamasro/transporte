@@ -16,6 +16,7 @@
             busInfoTrayecto: '/info-trayecto',
             busSearchLine: '/buscar-linea',
             busRoutePlan: '/planificar-colectivo',
+            busNearbyStops: '/paradas-cercanas',
             // Relativo al sitio (no al backend): JSON generados por scripts/build-static-routes.py.
             busStaticRoutes: './data/routes/',
             busServiceAlerts: '/colectivos/serviceAlerts',
@@ -137,7 +138,7 @@
         // igual a CACHE_VERSION de sw.js.
         ERROR_REPORTING: {
             enabled: true,
-            appVersion: 'v15',
+            appVersion: 'v16',
             maxPerSession: 5,
             allowLocalhost: false
         },

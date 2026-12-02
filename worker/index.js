@@ -128,6 +128,7 @@ async function route(request, url, env, ctx, cors) {
     if (pathname === '/buscar-linea') return handleBuscarLinea(request, url, env, ctx, cors);
     if (pathname === '/info-trayecto') return handleInfoTrayecto(request, url, env, ctx, cors);
     if (pathname === '/planificar-colectivo') return handlePlanificarColectivo(request, url, env, ctx, cors);
+    if (pathname === '/paradas-cercanas') return handleParadasCercanas(request, url, env, ctx, cors);
     if (pathname === '/obtener-kv') return handleObtenerKV(request, url, env, ctx, cors);
     if (pathname === '/obtener-bicisenda') return handleBicisenda(request, env, ctx, cors);
     if (pathname === '/colectivos/vehiclePositionsKV') return handleBusSnapshots(request, url, env, ctx, cors);
@@ -889,6 +890,95 @@ async function handleInfoTrayecto(request, url, env, ctx, cors) {
     });
 }
 
+async function handleParadasCercanas(request, url, env, ctx, cors) {
+    const db = getDb(env);
+    if (!db) return errorResponse(500, 'Falta el binding MY_FEED en el worker.', cors);
+
+    const rawLat = url.searchParams.get('lat');
+    const rawLon = url.searchParams.get('lon');
+    const lat = rawLat !== null && rawLat.trim() !== '' ? Number(rawLat) : Number.NaN;
+    const lon = rawLon !== null && rawLon.trim() !== '' ? Number(rawLon) : Number.NaN;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+        return errorResponse(400, 'Faltan coordenadas válidas (lat, lon).', cors);
+    }
+
+    const rawRadius = Number(url.searchParams.get('radius'));
+    const radiusMeters = Number.isFinite(rawRadius)
+        ? Math.min(1500, Math.max(200, Math.round(rawRadius / 100) * 100))
+        : 500;
+    const keyLat = (Math.round(lat * 1000) / 1000).toFixed(3);
+    const keyLon = (Math.round(lon * 1000) / 1000).toFixed(3);
+    const version = gtfsVersion(env);
+
+    return serveCached(request, ctx, cors, {
+        key: `gtfs:${version}:nearby-stops-v1:${keyLat},${keyLon}:${radiusMeters}`,
+        policy: POLICY.gtfs,
+        load: () => loadNearbyBusStops(db, { lat, lon }, radiusMeters),
+    });
+}
+
+async function loadNearbyBusStops(db, center, radiusMeters) {
+    const stats = { rowsRead: 0 };
+    const latDelta = radiusMeters / 111_320;
+    const lonDelta = radiusMeters / (111_320 * Math.max(Math.cos(center.lat * Math.PI / 180), 0.2));
+
+    const stopsRes = await runD1(stats, db.prepare(`
+        SELECT stop_id, stop_name, stop_lat AS lat, stop_lon AS lon
+        FROM stops
+        WHERE stop_lat BETWEEN ?1 AND ?2 AND stop_lon BETWEEN ?3 AND ?4
+        LIMIT 180
+    `).bind(
+        center.lat - latDelta,
+        center.lat + latDelta,
+        center.lon - lonDelta,
+        center.lon + lonDelta
+    ));
+
+    const inRadius = (stopsRes.results || [])
+        .map(stop => ({
+            id: String(stop.stop_id),
+            name: fixMojibake(stop.stop_name || 'Parada'),
+            lat: Number(stop.lat),
+            lon: Number(stop.lon),
+            distance: Math.round(distanceMeters(center, stop)),
+        }))
+        .filter(stop => Number.isFinite(stop.lat) && Number.isFinite(stop.lon) && stop.distance <= radiusMeters)
+        .sort((a, b) => a.distance - b.distance)
+        .slice(0, D1_MAX_PARAMS);
+
+    if (inRadius.length === 0) {
+        return jsonEntry({ stops: [] }, 200, stats);
+    }
+
+    const stopIds = inRadius.map(stop => stop.id);
+    const placeholders = stopIds.map((_, index) => `?${index + 1}`).join(', ');
+    const linesRes = await runD1(stats, db.prepare(`
+        SELECT DISTINCT st.stop_id, r.route_short_name
+        FROM stop_times st
+        JOIN trips t ON t.trip_id = st.trip_id
+        JOIN routes r ON r.route_id = t.route_id
+        WHERE st.stop_id IN (${placeholders})
+    `).bind(...stopIds));
+
+    const linesByStopId = new Map();
+    for (const row of linesRes.results || []) {
+        const stopId = String(row.stop_id);
+        const shortName = fixMojibake(String(row.route_short_name || '').trim());
+        if (!shortName) continue;
+        if (!linesByStopId.has(stopId)) linesByStopId.set(stopId, new Set());
+        linesByStopId.get(stopId).add(shortName);
+    }
+
+    const stops = inRadius
+        .map(stop => ({
+            ...stop,
+            lines: [...(linesByStopId.get(stop.id) || [])],
+        }))
+        .filter(stop => stop.lines.length > 0);
+
+    return jsonEntry({ stops }, 200, stats);
+}
+
 async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     const db = getDb(env);
     if (!db) return errorResponse(500, 'Falta el binding MY_FEED en el worker.', cors);
@@ -899,6 +989,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
         return errorResponse(400, 'Faltan coordenadas válidas de origen o destino.', cors);
     }
 
+    const maxWalkMeters = readMaxWalkMeters(url.searchParams);
     const rounded = point => ({
         lat: Math.round(point.lat * 100_000) / 100_000,
         lon: Math.round(point.lon * 100_000) / 100_000,
@@ -908,10 +999,20 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     const version = gtfsVersion(env);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v3:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}`,
+        key: `gtfs:${version}:bus-route-v4:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
-        load: () => loadBusRouteOptions(db, origin, destination),
+        load: () => loadBusRouteOptions(db, origin, destination, maxWalkMeters),
     });
+}
+
+function readMaxWalkMeters(searchParams) {
+    const raw = searchParams.get('max_walk');
+    if (raw === null || raw.trim() === '') return 1000;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed)) return 1000;
+    // Acotado a múltiplos de 500 m entre 5 y 30 cuadras para maximizar cache hits.
+    const clamped = Math.min(3000, Math.max(500, Math.round(parsed / 500) * 500));
+    return clamped;
 }
 
 function readCoordinates(searchParams, prefix) {
@@ -924,9 +1025,9 @@ function readCoordinates(searchParams, prefix) {
     return { lat, lon };
 }
 
-async function loadBusRouteOptions(db, origin, destination) {
+async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000) {
     const stats = { rowsRead: 0 };
-    const [originStops, destinationStops] = await findNearbyBusStopsForRoute(db, stats, origin, destination);
+    const [originStops, destinationStops] = await findNearbyBusStopsForRoute(db, stats, origin, destination, maxWalkMeters);
 
     if (!originStops.length || !destinationStops.length) {
         return jsonEntry({ routes: [], estimated: true }, 200, stats);
@@ -981,6 +1082,7 @@ async function loadBusRouteOptions(db, origin, destination) {
 
             const accessDistance = distanceMeters(origin, boardStop);
             const egressDistance = distanceMeters(alightStop, destination);
+            if (accessDistance + egressDistance > maxWalkMeters) continue;
             const estimatedBusDistance = Math.max(
                 distanceMeters(boardStop, alightStop) * 1.3,
                 300
@@ -1022,7 +1124,7 @@ async function loadBusRouteOptions(db, origin, destination) {
 
     if (uniqueDirectRoutes.length < 6) {
         const transferRoutes = await loadBusTransferOptions(
-            db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById
+            db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById, maxWalkMeters
         );
         uniqueDirectRoutes.push(...transferRoutes);
     }
@@ -1052,7 +1154,7 @@ function getFinalBusWalkDistance(route) {
     return Math.max(0, Number(finalWalk?.distanceMeters) || 0);
 }
 
-async function loadBusTransferOptions(db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById) {
+async function loadBusTransferOptions(db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById, maxWalkMeters = 1000) {
     const destinationStopIds = new Set(destinationStops.map(stop => String(stop.stop_id)));
     const primaryBoardings = [];
     const seenBoardings = new Set();
@@ -1132,6 +1234,9 @@ async function loadBusTransferOptions(db, stats, origin, destination, originStop
                 .slice(0, 2);
 
             for (const alightStop of alightCandidates) {
+                const accessDistance = distanceMeters(origin, choice.boardStop);
+                const egressDistance = distanceMeters(alightStop, destination);
+                if (accessDistance + egressDistance > maxWalkMeters) continue;
                 const optionKey = [
                     firstLine, secondLine, choice.boardStop.stop_id, choice.transferStop.stop_id, alightStop.stop_id,
                 ].join('|');
@@ -1142,11 +1247,11 @@ async function loadBusTransferOptions(db, stats, origin, destination, originStop
                     secondBoarding,
                     secondStops,
                     alightStop,
-                    estimatedDuration: Math.ceil(distanceMeters(origin, choice.boardStop) * 1.25 / 80)
+                    estimatedDuration: Math.ceil(accessDistance * 1.25 / 80)
                         + Math.ceil(distanceMeters(choice.boardStop, choice.transferStop) * 1.3 / 220)
                         + 10
                         + Math.ceil(distanceMeters(choice.transferStop, alightStop) * 1.3 / 220)
-                        + Math.ceil(distanceMeters(alightStop, destination) * 1.25 / 80),
+                        + Math.ceil(egressDistance * 1.25 / 80),
                 });
             }
         }
@@ -1262,8 +1367,8 @@ function buildBusTransferRouteOption(option, shapes, origin, destination) {
     };
 }
 
-async function findNearbyBusStopsForRoute(db, stats, origin, destination) {
-    const radiusMeters = 1000;
+async function findNearbyBusStopsForRoute(db, stats, origin, destination, maxWalkMeters = 1000) {
+    const radiusMeters = Math.min(3000, Math.max(500, Number(maxWalkMeters) || 1000));
     const bounds = point => {
         const latDelta = radiusMeters / 111_320;
         const lonDelta = radiusMeters / (111_320 * Math.max(Math.cos(point.lat * Math.PI / 180), 0.2));

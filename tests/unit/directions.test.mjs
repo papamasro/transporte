@@ -707,3 +707,36 @@ test('calculateDirectionsRoutes mantiene la línea directa como fallback si fall
         [-34.6083, -58.3721]
     ]);
 });
+
+test('setDirectionsWalkBlocks limita el total caminado (origen + destino) y envía max_walk al Worker', async () => {
+    const requestedUrls = [];
+    const { app } = createDirectionsApp({}, {
+        APP_CONFIG: { PATHS: { busRoutePlan: '/planificar-colectivo' } },
+        fetchAPI: async (url) => {
+            requestedUrls.push(url);
+            return { success: true, data: { routes: [] } };
+        }
+    });
+
+    assert.equal(app.directionsState.walkBlocks, 10);
+
+    // Origen a ~20 cuadras (~2000 m) al sur de Catedral (D1: -34.6076, -58.3742)
+    // y destino a ~9 cuadras (~900 m) al norte de Facultad de Medicina (D5: -34.5985, -58.3989)
+    // Total en línea recta ≈ 2900 m (29 cuadras): NO entra con 25, SÍ entra con 30.
+    const origin = { lat: -34.6256, lon: -58.3742, label: 'Constitución Sur' };
+    const destination = { lat: -34.5904, lon: -58.3989, label: 'Recoleta Norte' };
+
+    app.setDirectionsWalkBlocks(25);
+    const routes25 = await app.computeDirectionsRoutes(origin, destination);
+    assert.equal(routes25.some(r => r.type === 'subte'), false, '20 + 9 cuadras excede el tope total de 25 cuadras');
+    assert.match(requestedUrls.at(-1), /max_walk=2500\b/);
+
+    app.setDirectionsWalkBlocks(30);
+    const routes30 = await app.computeDirectionsRoutes(origin, destination);
+    assert.ok(routes30.some(r => r.type === 'subte'), '20 + 9 cuadras entra dentro del tope total de 30 cuadras');
+    assert.match(requestedUrls.at(-1), /max_walk=3000\b/);
+
+    // Valor inválido vuelve al defecto (10)
+    app.setDirectionsWalkBlocks(99);
+    assert.equal(app.directionsState.walkBlocks, 10);
+});

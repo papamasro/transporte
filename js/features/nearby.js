@@ -641,8 +641,42 @@ async function mapWithConcurrency(items, limit, mapper) {
     return results;
 }
 
+let nearbyBusStopsEndpointUnsupported = false;
+
+async function fetchNearbyBusStopsFromWorker(center, radiusMeters) {
+    if (nearbyBusStopsEndpointUnsupported || typeof fetchAPI !== 'function') return null;
+    const path = globalThis.APP_CONFIG?.PATHS?.busNearbyStops || '/paradas-cercanas';
+    const query = `lat=${encodeURIComponent(center.lat)}&lon=${encodeURIComponent(center.lon)}&radius=${encodeURIComponent(Math.round(radiusMeters))}`;
+    const res = await fetchAPI(`${path}?${query}`);
+    if (res?.status === 404) {
+        nearbyBusStopsEndpointUnsupported = true;
+        return null;
+    }
+    if (!res?.success || !Array.isArray(res.data?.stops)) return null;
+    return res.data.stops.map(stop => ({
+        name: (stop?.name || 'Parada').toString(),
+        lat: Number(stop.lat),
+        lon: Number(stop.lon),
+        distance: Number.isFinite(Number(stop.distance))
+            ? Number(stop.distance)
+            : haversineMeters(center.lat, center.lon, Number(stop.lat), Number(stop.lon)),
+        lines: Array.isArray(stop.lines) ? stop.lines : []
+    }));
+}
+
 async function collectNearbyBusStops(center, radiusMeters, nearbyVehicles) {
     if (!isNearbySliceEnabled('busStops')) return [];
+
+    // Consulta directa a la base GTFS (D1) del Worker: trae TODAS las paradas físicas del radio
+    // con todas sus líneas, sin depender de qué colectivos justo pasen en vivo en ese segundo.
+    try {
+        const directStops = await fetchNearbyBusStopsFromWorker(center, radiusMeters);
+        if (Array.isArray(directStops)) {
+            return groupNearbyBusStops(directStops);
+        }
+    } catch {
+        // fallback al método por vehículos en vivo
+    }
 
     const cfg = getNearbyFeatureConfig();
     const routeMap = new Map();
