@@ -3002,6 +3002,225 @@ html[data-map-theme="dark"] .directions-swap-btn:hover {
     .sheet-body { padding-left: 20px; padding-right: 20px; }
 }
 
+/* Modal guiado de instalación PWA */
+.install-guide-overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 2100;
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    padding: calc(var(--safe-top) + 16px) 12px calc(var(--safe-bottom) + 12px);
+    background: rgba(2, 6, 23, 0.62);
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.2s ease, visibility 0s linear 0s;
+}
+
+.install-guide-overlay.hidden {
+    display: flex;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 0.18s ease, visibility 0s linear 0.18s;
+}
+
+.install-guide-overlay.hidden,
+.install-guide-overlay.hidden * {
+    pointer-events: none !important;
+}
+
+.install-guide-modal {
+    position: relative;
+    width: 100%;
+    max-width: 440px;
+    max-height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 32px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    box-sizing: border-box;
+    padding: 16px;
+    border-radius: 22px;
+    color: var(--text);
+    background: rgba(24, 24, 27, 0.97);
+    border: 1px solid rgba(161, 161, 170, 0.24);
+    box-shadow: 0 20px 44px -8px rgba(2, 6, 23, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.05) inset;
+    transform: translateY(0);
+    transition: transform 0.24s var(--sheet-ease);
+    outline: none;
+}
+
+.install-guide-overlay.hidden .install-guide-modal {
+    transform: translateY(16px);
+}
+
+.install-guide-modal [hidden] { display: none !important; }
+
+.ig-header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+
+.ig-badge {
+    flex-shrink: 0;
+    width: 42px;
+    height: 42px;
+    display: grid;
+    place-items: center;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid rgba(129, 140, 248, 0.35);
+    background: rgba(79, 70, 229, 0.2);
+}
+
+.ig-app-icon {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+
+.ig-heading {
+    flex: 1;
+    min-width: 0;
+}
+
+.ig-title {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 800;
+    line-height: 1.2;
+    color: #fff;
+}
+
+.ig-subtitle {
+    margin: 3px 0 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.ig-callout {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 13px;
+    font-size: 12.5px;
+    line-height: 1.4;
+    font-weight: 600;
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.14);
+    border: 1px solid rgba(251, 191, 36, 0.32);
+}
+
+.ig-callout[data-tone="info"] {
+    color: #c7d2fe;
+    background: rgba(99, 102, 241, 0.14);
+    border-color: rgba(129, 140, 248, 0.32);
+}
+
+.ig-steps {
+    list-style: none;
+    margin: 14px 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ig-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(39, 39, 42, 0.8);
+    border: 1px solid rgba(161, 161, 170, 0.14);
+}
+
+.ig-step-num {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    display: grid;
+    place-items: center;
+    font-size: 12px;
+    font-weight: 800;
+    color: #e0e7ff;
+    background: rgba(79, 70, 229, 0.38);
+    border: 1px solid rgba(129, 140, 248, 0.48);
+    margin-top: 1px;
+}
+
+.ig-step-body {
+    flex: 1;
+    min-width: 0;
+    font-size: 13.5px;
+    line-height: 1.45;
+    color: var(--text);
+}
+
+.ig-step-body strong {
+    color: #fff;
+    font-weight: 700;
+}
+
+.ig-step-hint {
+    display: block;
+    margin-top: 4px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--text-muted);
+}
+
+.ig-inline-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: -0.22em;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 5px;
+    margin: 0 2px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 800;
+    line-height: 1;
+    color: #e0e7ff;
+    background: rgba(99, 102, 241, 0.24);
+    border: 1px solid rgba(129, 140, 248, 0.42);
+}
+
+.ig-inline-icon svg {
+    width: 14px;
+    height: 14px;
+    display: block;
+}
+
+.ig-note {
+    margin: 12px 2px 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+}
+
+.ig-actions {
+    margin-top: 14px;
+    display: flex;
+    gap: 8px;
+}
+
+.ig-actions .lp-btn {
+    flex: 1 1 0;
+}
+
+@media (min-width: 640px) {
+    .install-guide-overlay {
+        align-items: center;
+    }
+}
+
 /* Movimiento reducido: sin pulsos, spinners ni transiciones (los flyTo se reemplazan por setView en JS). */
 @media (prefers-reduced-motion: reduce) {
     *,

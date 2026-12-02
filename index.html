@@ -18,7 +18,7 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./assets/icons/icon-192.png">
     <link rel="icon" type="image/png" sizes="512x512" href="./assets/icons/icon-512.png">
     <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg">
-    <link rel="apple-touch-icon" href="./assets/icons/icon-192.png">
+    <link rel="apple-touch-icon" sizes="192x192" href="./assets/icons/icon-maskable-192.png">
     
     <link rel="preload" href="./assets/fonts/outfit/outfit-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="./assets/vendor/leaflet-1.9.4/leaflet.css" />
@@ -332,6 +332,36 @@
                 </button>
             </div>
             <button id="location-prompt-dismiss" onclick="locationPromptDismiss()" class="lp-btn lp-btn-ghost" type="button">Omitir por ahora</button>
+        </div>
+    </div>
+
+    <!-- Modal guiado para instalar la PWA en iPhone, Android y escritorio -->
+    <div id="install-guide-overlay" class="install-guide-overlay hidden" inert>
+        <div id="install-guide-modal" class="install-guide-modal" role="dialog" aria-modal="true" aria-labelledby="install-guide-title" aria-describedby="install-guide-subtitle" tabindex="-1">
+            <div class="ig-header">
+                <div class="ig-badge" aria-hidden="true">
+                    <img src="./assets/icons/icon-maskable-192.png" alt="" width="36" height="36" class="ig-app-icon">
+                </div>
+                <div class="ig-heading">
+                    <h2 id="install-guide-title" class="ig-title">Instalar Radar AMBA</h2>
+                    <p id="install-guide-subtitle" class="ig-subtitle"></p>
+                </div>
+                <button type="button" id="install-guide-close" onclick="closeInstallGuide()" title="Cerrar" aria-label="Cerrar guía de instalación" class="lp-close">
+                    <i aria-hidden="true" data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div id="install-guide-callout" class="ig-callout" hidden></div>
+            <ol id="install-guide-steps" class="ig-steps"></ol>
+            <p id="install-guide-note" class="ig-note" hidden></p>
+            <div class="ig-actions">
+                <button type="button" id="install-guide-copy" onclick="copyInstallGuideUrl()" class="lp-btn lp-btn-secondary" hidden>
+                    <i aria-hidden="true" data-lucide="copy" class="w-4 h-4"></i>
+                    <span id="install-guide-copy-label">Copiar enlace</span>
+                </button>
+                <button type="button" id="install-guide-done" onclick="closeInstallGuide()" class="lp-btn lp-btn-primary">
+                    <span>Entendido</span>
+                </button>
+            </div>
         </div>
     </div>
 

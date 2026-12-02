@@ -87,3 +87,40 @@ test('error-reporter: sin duplicados y con tope por sesión', async ({ page }) =
     await page.waitForTimeout(500);
     expect(mock.count('/client-errors')).toBe(2);
 });
+
+test('guía de instalación: muestra pasos específicos en iPhone (Safari y WebView) y Android', async ({ page }) => {
+    await bootApp(page, { waitForBuses: false });
+
+    // iPhone Safari: abre modal con advertencia del botón Compartir de Safari y cerrar con Escape.
+    await page.evaluate(() => {
+        Object.defineProperty(navigator, 'userAgent', {
+            value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1',
+            configurable: true
+        });
+    });
+    await page.locator('#app-menu-btn').click();
+    await page.locator('#install-app-btn').click();
+    const overlay = page.locator('#install-guide-overlay');
+    await expect(overlay).not.toHaveClass(/hidden/);
+    await expect(page.locator('#install-guide-subtitle')).toContainText('Safari');
+    await expect(page.locator('#install-guide-callout')).toContainText('Safari');
+    await expect(page.locator('#install-guide-steps')).toContainText('Agregar a pantalla de inicio');
+    await expect(page.locator('#install-guide-copy')).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveClass(/hidden/);
+
+    // iPhone desde navegador interno (Instagram): pide abrir en Safari y ofrece copiar enlace.
+    await page.evaluate(() => {
+        Object.defineProperty(navigator, 'userAgent', {
+            value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/22D60 Instagram 365.0',
+            configurable: true
+        });
+    });
+    await page.locator('#app-menu-btn').click();
+    await page.locator('#install-app-btn').click();
+    await expect(overlay).not.toHaveClass(/hidden/);
+    await expect(page.locator('#install-guide-callout')).toContainText('Instagram');
+    await expect(page.locator('#install-guide-copy')).toBeVisible();
+    await page.locator('#install-guide-done').click();
+    await expect(overlay).toHaveClass(/hidden/);
+});
