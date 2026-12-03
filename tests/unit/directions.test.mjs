@@ -740,3 +740,54 @@ test('setDirectionsWalkBlocks limita el total caminado (origen + destino) y env�
     app.setDirectionsWalkBlocks(99);
     assert.equal(app.directionsState.walkBlocks, 10);
 });
+
+test('computeDirectionsRoutes muestra múltiples líneas directas de colectivo en vez de ocultar la segunda', async () => {
+    const makeDirectBus = (id, line, durationMin) => ({
+        id,
+        type: 'bus',
+        title: `Línea ${line}`,
+        durationMin,
+        distanceMeters: 5200,
+        summaryPills: [
+            { icon: '🚶', text: '4m', color: '#64748b' },
+            { icon: '🚌', text: `Línea ${line}`, color: '#f59e0b' },
+            { icon: '🚶', text: '2m', color: '#64748b' }
+        ],
+        legs: [
+            { mode: 'walk', durationMin: 4, distanceMeters: 280, coords: [[-34.5600, -58.4685], [-34.5617, -58.4703]] },
+            {
+                mode: 'bus', lineName: `Línea ${line}`, durationMin: durationMin - 6, distanceMeters: 4800,
+                fromName: 'Parada origen', toName: 'Corrientes y Dorrego',
+                coords: [[-34.5617, -58.4703], [-34.5916, -58.4470]],
+                stops: [
+                    { name: 'Parada origen', lat: -34.5617, lon: -58.4703, role: 'board' },
+                    { name: 'Corrientes y Dorrego', lat: -34.5916, lon: -58.4470, role: 'alight' }
+                ]
+            },
+            { mode: 'walk', durationMin: 2, distanceMeters: 120, coords: [[-34.5916, -58.4470], [-34.5916, -58.4465]] }
+        ],
+        steps: [
+            { icon: '🚶', text: 'Caminar 280 m' },
+            { icon: '🚌', text: `Tomar Línea ${line}` },
+            { icon: '🚶', text: 'Caminar 120 m hasta destino' }
+        ]
+    });
+
+    const { app } = createDirectionsApp({
+        trainStatic: { lines: {}, stations: {} },
+        subteStatic: { lines: {}, stations: {} }
+    }, {
+        APP_CONFIG: { PATHS: { busRoutePlan: '/planificar-colectivo' } },
+        fetchAPI: async () => ({
+            success: true,
+            data: { routes: [makeDirectBus('bus-76', '76B', 35), makeDirectBus('bus-19', '19A', 38)] }
+        })
+    });
+
+    const routes = await app.computeDirectionsRoutes(
+        { lat: -34.5600, lon: -58.4685, label: 'Roosevelt y Zapiola' },
+        { lat: -34.5916, lon: -58.4465, label: 'Dorrego y Corrientes' }
+    );
+    const busTitles = routes.filter(r => r.type === 'bus').map(r => r.title);
+    assert.deepEqual([...busTitles], ['Línea 76B', 'Línea 19A']);
+});

@@ -854,7 +854,7 @@
                 .filter(Boolean)
                 .sort((a, b) => a.durationMin - b.durationMin);
             const busRoutesToShow = nearbySingleBusRoutes.length > 0
-                ? [nearbySingleBusRoutes[0]]
+                ? nearbySingleBusRoutes.slice(0, 4)
                 : busRoutes;
             // Deduplicar ramales que usan las mismas líneas base (ej: 114A+19 vs 114B+19 → solo el más rápido)
             const seenBusBases = new Map();

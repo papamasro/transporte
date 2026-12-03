@@ -35,8 +35,10 @@ const MEMORY_LIMIT_BYTES = 48 * 1024 * 1024;
 const FOLLOWER_WAIT_MS = 40_000;
 const MAX_URL_LENGTH = 2048;
 const D1_MAX_PARAMS = 90;
+const BUS_ROUTE_ORIGIN_STOP_LIMIT = 12;
 const BUS_ROUTE_DESTINATION_STOP_LIMIT = 24;
 const BUS_FINAL_WALK_MAX_METERS = 500;
+const BUS_DIRECT_MAX_LINES = 4;
 
 // Tiempos en segundos. ttl = fresco; swr = se sirve vencido mientras se refresca en segundo
 // plano; sie = se sirve vencido si el upstream falla.
@@ -999,7 +1001,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     const version = gtfsVersion(env);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v4:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v5:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(db, origin, destination, maxWalkMeters),
     });
@@ -1025,16 +1027,211 @@ function readCoordinates(searchParams, prefix) {
     return { lat, lon };
 }
 
+function baseBusLineKey(shortName) {
+    const clean = fixMojibake(String(shortName || '')).trim().toUpperCase();
+    const digits = clean.replace(/[^0-9]/g, '');
+    return digits || clean;
+}
+
+function makeGeoBounds(point, radiusMeters) {
+    const latDelta = radiusMeters / 111_320;
+    const lonDelta = radiusMeters / (111_320 * Math.max(Math.cos(point.lat * Math.PI / 180), 0.2));
+    return {
+        minLat: point.lat - latDelta,
+        maxLat: point.lat + latDelta,
+        minLon: point.lon - lonDelta,
+        maxLon: point.lon + lonDelta,
+    };
+}
+
+async function loadTripMetadata(db, stats, tripIds) {
+    const byId = new Map();
+    for (let i = 0; i < tripIds.length; i += D1_MAX_PARAMS) {
+        const chunk = tripIds.slice(i, i + D1_MAX_PARAMS);
+        const placeholders = chunk.map((_, index) => `?${index + 1}`).join(', ');
+        const rows = await runD1(stats, db.prepare(`
+            SELECT t.trip_id, t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name
+            FROM trips t
+            JOIN routes r ON r.route_id = t.route_id
+            WHERE t.trip_id IN (${placeholders})
+        `).bind(...chunk));
+        for (const row of rows.results || []) {
+            byId.set(String(row.trip_id), row);
+        }
+    }
+    return byId;
+}
+
+// Busca colectivos directos en anillos concéntricos (500 m -> 1 km -> maxWalk) sin cortar
+// a 8 paradas en el origen, usando solo los índices idx_stops_lat_lon e idx_stop_times_stop_id.
+async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters = 1000) {
+    const rings = [];
+    const addRing = radius => {
+        const clamped = Math.min(maxWalkMeters, radius);
+        if (clamped >= 500 && !rings.includes(clamped)) rings.push(clamped);
+    };
+    addRing(500);
+    if (maxWalkMeters > 500) addRing(1000);
+    if (maxWalkMeters > 1000) addRing(Math.min(maxWalkMeters, 2000));
+    if (maxWalkMeters > 2000) addRing(maxWalkMeters);
+
+    let bestByBaseLine = new Map();
+
+    for (const ringRadius of rings) {
+        const originBounds = makeGeoBounds(origin, ringRadius);
+        const destBounds = makeGeoBounds(destination, ringRadius);
+        const rows = await runD1(stats, db.prepare(`
+            SELECT st.trip_id, st.stop_id, st.stop_sequence,
+                   s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon, 'o' AS side
+            FROM stops s
+            JOIN stop_times st ON st.stop_id = s.stop_id
+            WHERE s.stop_lat BETWEEN ?1 AND ?2 AND s.stop_lon BETWEEN ?3 AND ?4
+            UNION ALL
+            SELECT st.trip_id, st.stop_id, st.stop_sequence,
+                   s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon, 'd' AS side
+            FROM stops s
+            JOIN stop_times st ON st.stop_id = s.stop_id
+            WHERE s.stop_lat BETWEEN ?5 AND ?6 AND s.stop_lon BETWEEN ?7 AND ?8
+        `).bind(
+            originBounds.minLat, originBounds.maxLat, originBounds.minLon, originBounds.maxLon,
+            destBounds.minLat, destBounds.maxLat, destBounds.minLon, destBounds.maxLon
+        ));
+
+        const originByTrip = new Map();
+        const destByTrip = new Map();
+        for (const row of rows.results || []) {
+            const point = row.side === 'o' ? origin : destination;
+            const distance = distanceMeters(point, row);
+            if (!Number.isFinite(distance) || distance > ringRadius) continue;
+            const entry = {
+                stop_id: String(row.stop_id),
+                stop_sequence: Number(row.stop_sequence),
+                name: fixMojibake(row.stop_name),
+                lat: Number(row.lat),
+                lon: Number(row.lon),
+                distance,
+            };
+            const map = row.side === 'o' ? originByTrip : destByTrip;
+            const tripId = String(row.trip_id);
+            if (!map.has(tripId)) map.set(tripId, []);
+            map.get(tripId).push(entry);
+        }
+
+        const matchedTrips = [];
+        for (const [tripId, oList] of originByTrip) {
+            const dList = destByTrip.get(tripId);
+            if (!dList) continue;
+            let bestPair = null;
+            for (const boardStop of oList) {
+                for (const alightStop of dList) {
+                    if (alightStop.stop_sequence <= boardStop.stop_sequence) continue;
+                    const totalAirWalk = boardStop.distance + alightStop.distance;
+                    if (totalAirWalk > maxWalkMeters) continue;
+                    const estimatedBusDistance = Math.max(distanceMeters(boardStop, alightStop) * 1.3, 300);
+                    const walkToStopMeters = Math.round(boardStop.distance * 1.25);
+                    const walkFromStopMeters = Math.round(alightStop.distance * 1.25);
+                    const walkToStopMinutes = Math.ceil(walkToStopMeters / 80);
+                    const walkFromStopMinutes = Math.ceil(walkFromStopMeters / 80);
+                    const busMinutes = Math.max(3, Math.round(estimatedBusDistance / 220));
+                    const estimatedDuration = walkToStopMinutes + 5 + busMinutes + walkFromStopMinutes;
+                    if (!bestPair || estimatedDuration < bestPair.estimatedDuration
+                        || (estimatedDuration === bestPair.estimatedDuration && totalAirWalk < bestPair.totalAirWalk)) {
+                        bestPair = {
+                            tripId,
+                            boardStop,
+                            alightStop,
+                            totalAirWalk,
+                            estimatedBusDistance,
+                            walkToStopMeters,
+                            walkFromStopMeters,
+                            walkToStopMinutes,
+                            walkFromStopMinutes,
+                            busMinutes,
+                            estimatedDuration,
+                        };
+                    }
+                }
+            }
+            if (bestPair) matchedTrips.push(bestPair);
+        }
+
+        if (matchedTrips.length > 0) {
+            matchedTrips.sort((a, b) => a.estimatedDuration - b.estimatedDuration || a.totalAirWalk - b.totalAirWalk);
+            const metaByTrip = await loadTripMetadata(db, stats, matchedTrips.slice(0, 120).map(item => item.tripId));
+            const nextByBaseLine = new Map();
+            for (const item of matchedTrips) {
+                const meta = metaByTrip.get(item.tripId);
+                if (!meta || !meta.route_short_name) continue;
+                const baseKey = baseBusLineKey(meta.route_short_name);
+                const candidate = {
+                    ...item,
+                    baseKey,
+                    boarding: {
+                        trip_id: item.tripId,
+                        stop_id: item.boardStop.stop_id,
+                        stop_sequence: item.boardStop.stop_sequence,
+                        shape_id: meta.shape_id,
+                        trip_headsign: meta.trip_headsign,
+                        direction_id: meta.direction_id,
+                        route_short_name: meta.route_short_name,
+                    },
+                };
+                const existing = nextByBaseLine.get(baseKey);
+                if (!existing || candidate.estimatedDuration < existing.estimatedDuration
+                    || (candidate.estimatedDuration === existing.estimatedDuration && candidate.totalAirWalk < existing.totalAirWalk)) {
+                    nextByBaseLine.set(baseKey, candidate);
+                }
+            }
+            if (nextByBaseLine.size > 0) {
+                bestByBaseLine = nextByBaseLine;
+                // Si en 500 m ya aparecieron >= 2 líneas directas distintas, o en >= 1 km al menos 1,
+                // evitamos escanear radios de 2-3 km que disparan rows_read en zonas densas.
+                if ((ringRadius <= 500 && bestByBaseLine.size >= 2) || ringRadius >= 1000) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if (!bestByBaseLine.size) return [];
+
+    const shortlisted = [...bestByBaseLine.values()]
+        .sort((a, b) => a.estimatedDuration - b.estimatedDuration || a.totalAirWalk - b.totalAirWalk)
+        .slice(0, BUS_DIRECT_MAX_LINES);
+    const winningTripIds = shortlisted.map(item => item.tripId);
+    const [tripStops, shapes] = await Promise.all([
+        loadStopsForTrips(db, stats, winningTripIds),
+        loadShapes(db, stats, shortlisted.map(item => item.boarding.shape_id)),
+    ]);
+    const stopsByTripId = new Map();
+    for (const stop of tripStops) {
+        const tripId = String(stop.trip_id);
+        if (!stopsByTripId.has(tripId)) stopsByTripId.set(tripId, []);
+        stopsByTripId.get(tripId).push(stop);
+    }
+
+    const routes = shortlisted
+        .map(item => buildBusRouteOption({
+            ...item,
+            tripStops: stopsByTripId.get(item.tripId) || [],
+        }, shapes, origin, destination))
+        .filter(Boolean);
+    routes.sort((a, b) => a.durationMin - b.durationMin);
+    return dedupeBusRoutes(routes);
+}
+
 async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000) {
     const stats = { rowsRead: 0 };
-    const [originStops, destinationStops] = await findNearbyBusStopsForRoute(db, stats, origin, destination, maxWalkMeters);
+    const directRoutes = await findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters);
+    if (directRoutes.length > 0) {
+        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+    }
 
+    const [originStops, destinationStops] = await findNearbyBusStopsForRoute(db, stats, origin, destination, maxWalkMeters);
     if (!originStops.length || !destinationStops.length) {
         return jsonEntry({ routes: [], estimated: true }, 200, stats);
     }
 
-    const originStopsById = new Map(originStops.map(stop => [String(stop.stop_id), stop]));
-    const destinationStopsById = new Map(destinationStops.map(stop => [String(stop.stop_id), stop]));
     const stopIds = originStops.map(stop => String(stop.stop_id));
     const placeholders = stopIds.map((_, index) => `?${index + 1}`).join(', ');
     const boardRows = await runD1(stats, db.prepare(`
@@ -1053,8 +1250,6 @@ async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000
     if (!tripIds.length) return jsonEntry({ routes: [], estimated: true }, 200, stats);
 
     const tripStops = await loadStopsForTrips(db, stats, tripIds);
-    const preliminary = [];
-    const seenOptions = new Set();
     const tripStopsById = new Map();
     for (const stop of tripStops) {
         const tripId = String(stop.trip_id);
@@ -1062,73 +1257,10 @@ async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000
         tripStopsById.get(tripId).push(stop);
     }
 
-    for (const boarding of boardings) {
-        const boardStop = originStopsById.get(String(boarding.stop_id));
-        const stops = tripStopsById.get(String(boarding.trip_id)) || [];
-        if (!boardStop || !stops.length) continue;
-
-        const alightCandidates = stops.filter(stop =>
-            stop.stop_sequence > boarding.stop_sequence && destinationStopsById.has(String(stop.stop_id)));
-        for (const alightStop of alightCandidates) {
-            const optionKey = [
-                boarding.route_short_name,
-                boarding.trip_headsign || '',
-                boarding.direction_id ?? '',
-                boarding.stop_id,
-                alightStop.stop_id,
-            ].join('|');
-            if (seenOptions.has(optionKey)) continue;
-            seenOptions.add(optionKey);
-
-            const accessDistance = distanceMeters(origin, boardStop);
-            const egressDistance = distanceMeters(alightStop, destination);
-            if (accessDistance + egressDistance > maxWalkMeters) continue;
-            const estimatedBusDistance = Math.max(
-                distanceMeters(boardStop, alightStop) * 1.3,
-                300
-            );
-            const walkToStopMeters = Math.round(accessDistance * 1.25);
-            const walkFromStopMeters = Math.round(egressDistance * 1.25);
-            const walkToStopMinutes = Math.ceil(walkToStopMeters / 80);
-            const walkFromStopMinutes = Math.ceil(walkFromStopMeters / 80);
-            const busMinutes = Math.max(3, Math.round(estimatedBusDistance / 220));
-
-            preliminary.push({
-                boarding,
-                boardStop,
-                alightStop,
-                tripStops: stops,
-                estimatedBusDistance,
-                walkToStopMeters,
-                walkFromStopMeters,
-                walkToStopMinutes,
-                walkFromStopMinutes,
-                busMinutes,
-                estimatedDuration: walkToStopMinutes + 5 + busMinutes + walkFromStopMinutes,
-            });
-        }
-    }
-
-    preliminary.sort((a, b) => a.estimatedDuration - b.estimatedDuration);
-    const candidates = preliminary.slice(0, 30);
-    const shapes = await loadShapes(db, stats, candidates.map(option => option.boarding.shape_id));
-    const routes = candidates.map(option => buildBusRouteOption(option, shapes, origin, destination));
-    routes.sort((a, b) => a.durationMin - b.durationMin);
-    const uniqueDirectRoutes = dedupeBusRoutes(routes);
-    const nearbyDirectRoutes = uniqueDirectRoutes.filter(route =>
-        route.legs.filter(leg => leg.mode === 'bus').length === 1
-        && getFinalBusWalkDistance(route) <= BUS_FINAL_WALK_MAX_METERS);
-    if (nearbyDirectRoutes.length > 0) {
-        return jsonEntry({ routes: nearbyDirectRoutes.slice(0, 1), estimated: true }, 200, stats);
-    }
-
-    if (uniqueDirectRoutes.length < 6) {
-        const transferRoutes = await loadBusTransferOptions(
-            db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById, maxWalkMeters
-        );
-        uniqueDirectRoutes.push(...transferRoutes);
-    }
-    return jsonEntry({ routes: dedupeBusRoutes(uniqueDirectRoutes).slice(0, 6), estimated: true }, 200, stats);
+    const transferRoutes = await loadBusTransferOptions(
+        db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById, maxWalkMeters
+    );
+    return jsonEntry({ routes: dedupeBusRoutes(transferRoutes).slice(0, 6), estimated: true }, 200, stats);
 }
 
 function dedupeBusRoutes(routes) {
@@ -1408,7 +1540,7 @@ async function findNearbyBusStopsForRoute(db, stats, origin, destination, maxWal
         .slice(0, limit);
 
     return [
-        nearest(origin, 8),
+        nearest(origin, BUS_ROUTE_ORIGIN_STOP_LIMIT),
         nearest(destination, BUS_ROUTE_DESTINATION_STOP_LIMIT),
     ];
 }
