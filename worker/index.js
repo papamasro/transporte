@@ -951,7 +951,7 @@ async function loadNearbyBusStops(db, center, radiusMeters) {
     if (inRadius.length === 0) {
         return jsonEntry({ stops: [] }, 200, stats);
     }
-
+ 
     const stopIds = inRadius.map(stop => stop.id);
     const placeholders = stopIds.map((_, index) => `?${index + 1}`).join(', ');
     const linesRes = await runD1(stats, db.prepare(`
@@ -1001,7 +1001,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     const version = gtfsVersion(env);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v5:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v6:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(db, origin, destination, maxWalkMeters),
     });
@@ -1134,8 +1134,9 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                     const walkFromStopMinutes = Math.ceil(walkFromStopMeters / 80);
                     const busMinutes = Math.max(3, Math.round(estimatedBusDistance / 220));
                     const estimatedDuration = walkToStopMinutes + 5 + busMinutes + walkFromStopMinutes;
-                    if (!bestPair || estimatedDuration < bestPair.estimatedDuration
-                        || (estimatedDuration === bestPair.estimatedDuration && totalAirWalk < bestPair.totalAirWalk)) {
+                    const rankingScore = estimatedDuration + ((walkToStopMeters + walkFromStopMeters) / 100) * 1.2;
+                    if (!bestPair || rankingScore < bestPair.rankingScore
+                        || (rankingScore === bestPair.rankingScore && totalAirWalk < bestPair.totalAirWalk)) {
                         bestPair = {
                             tripId,
                             boardStop,
@@ -1148,6 +1149,7 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                             walkFromStopMinutes,
                             busMinutes,
                             estimatedDuration,
+                            rankingScore,
                         };
                     }
                 }
@@ -1156,7 +1158,7 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
         }
 
         if (matchedTrips.length > 0) {
-            matchedTrips.sort((a, b) => a.estimatedDuration - b.estimatedDuration || a.totalAirWalk - b.totalAirWalk);
+            matchedTrips.sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk);
             const metaByTrip = await loadTripMetadata(db, stats, matchedTrips.slice(0, 120).map(item => item.tripId));
             const nextByBaseLine = new Map();
             for (const item of matchedTrips) {
@@ -1177,8 +1179,8 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                     },
                 };
                 const existing = nextByBaseLine.get(baseKey);
-                if (!existing || candidate.estimatedDuration < existing.estimatedDuration
-                    || (candidate.estimatedDuration === existing.estimatedDuration && candidate.totalAirWalk < existing.totalAirWalk)) {
+                if (!existing || candidate.rankingScore < existing.rankingScore
+                    || (candidate.rankingScore === existing.rankingScore && candidate.totalAirWalk < existing.totalAirWalk)) {
                     nextByBaseLine.set(baseKey, candidate);
                 }
             }
@@ -1196,7 +1198,7 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
     if (!bestByBaseLine.size) return [];
 
     const shortlisted = [...bestByBaseLine.values()]
-        .sort((a, b) => a.estimatedDuration - b.estimatedDuration || a.totalAirWalk - b.totalAirWalk)
+        .sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk)
         .slice(0, BUS_DIRECT_MAX_LINES);
     const winningTripIds = shortlisted.map(item => item.tripId);
     const [tripStops, shapes] = await Promise.all([
@@ -1216,7 +1218,6 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
             tripStops: stopsByTripId.get(item.tripId) || [],
         }, shapes, origin, destination))
         .filter(Boolean);
-    routes.sort((a, b) => a.durationMin - b.durationMin);
     return dedupeBusRoutes(routes);
 }
 
@@ -1267,8 +1268,15 @@ function dedupeBusRoutes(routes) {
     const uniqueRoutes = [];
     const seenRoutes = new Set();
     const busLegCount = route => route.legs.filter(leg => leg.mode === 'bus').length;
+    const walkMeters = route => route.legs
+        .filter(leg => leg.mode === 'walk')
+        .reduce((sum, leg) => sum + (Number(leg.distanceMeters) || 0), 0);
+    const rankingScore = route => (Number(route.durationMin) || 0) + (walkMeters(route) / 100) * 1.2;
     for (const route of [...routes].sort((a, b) =>
-        busLegCount(a) - busLegCount(b) || a.durationMin - b.durationMin)) {
+        busLegCount(a) - busLegCount(b)
+        || rankingScore(a) - rankingScore(b)
+        || walkMeters(a) - walkMeters(b)
+        || a.durationMin - b.durationMin)) {
         const lineNames = route.legs.filter(leg => leg.mode === 'bus').map(leg => leg.lineName);
         const routeKey = `${lineNames.join('|')}|${route.legs.map(leg => leg.toName).join('|')}`;
         if (seenRoutes.has(routeKey)) continue;

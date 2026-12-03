@@ -791,3 +791,64 @@ test('computeDirectionsRoutes muestra múltiples líneas directas de colectivo e
     const busTitles = routes.filter(r => r.type === 'bus').map(r => r.title);
     assert.deepEqual([...busTitles], ['Línea 76B', 'Línea 19A']);
 });
+
+test('computeDirectionsRoutes prioriza menos transbordos y menos caminata a tiempos parecidos', async () => {
+    const makeBus = (id, line, durationMin, walk1, walk2, transfers = 0) => ({
+        id,
+        type: 'bus',
+        title: `Línea ${line}`,
+        durationMin,
+        distanceMeters: 5200,
+        summaryPills: [{ icon: '🚌', text: `Línea ${line}`, color: '#f59e0b' }],
+        legs: [
+            { mode: 'walk', durationMin: Math.ceil(walk1 / 80), distanceMeters: walk1, coords: [[-34.5600, -58.4685], [-34.5617, -58.4703]] },
+            {
+                mode: 'bus', lineName: `Línea ${line}`, durationMin: 20, distanceMeters: 4200,
+                fromName: 'Origen', toName: transfers > 0 ? 'Transbordo' : 'Corrientes y Dorrego',
+                coords: [[-34.5617, -58.4703], transfers > 0 ? [-34.5700, -58.4620] : [-34.5916, -58.4470]],
+                stops: [
+                    { name: 'Origen', lat: -34.5617, lon: -58.4703, role: 'board' },
+                    transfers > 0
+                        ? { name: 'Transbordo', lat: -34.5700, lon: -58.4620, role: 'alight' }
+                        : { name: 'Corrientes y Dorrego', lat: -34.5916, lon: -58.4470, role: 'alight' }
+                ]
+            },
+            ...(transfers > 0 ? [{
+                mode: 'bus', lineName: 'Línea 71C', durationMin: 10, distanceMeters: 1500,
+                fromName: 'Transbordo', toName: 'Corrientes y Dorrego',
+                coords: [[-34.5700, -58.4620], [-34.5916, -58.4470]],
+                stops: [
+                    { name: 'Transbordo', lat: -34.5700, lon: -58.4620, role: 'board' },
+                    { name: 'Corrientes y Dorrego', lat: -34.5916, lon: -58.4470, role: 'alight' }
+                ]
+            }] : []),
+            { mode: 'walk', durationMin: Math.ceil(walk2 / 80), distanceMeters: walk2, coords: [[-34.5916, -58.4470], [-34.5916, -58.4465]] }
+        ],
+        steps: [{ icon: '🚌', text: `Tomar Línea ${line}` }]
+    });
+
+    const { app } = createDirectionsApp({
+        trainStatic: { lines: {}, stations: {} },
+        subteStatic: { lines: {}, stations: {} }
+    }, {
+        APP_CONFIG: { PATHS: { busRoutePlan: '/planificar-colectivo' } },
+        fetchAPI: async () => ({
+            success: true,
+            data: {
+                routes: [
+                    makeBus('bus-combo', '169A + 71C', 32, 150, 100, 1),
+                    makeBus('bus-76', '76B', 40, 760, 140, 0),
+                    makeBus('bus-19', '19A', 42, 320, 120, 0)
+                ]
+            }
+        })
+    });
+
+    app.setDirectionsWalkBlocks(15);
+    const routes = await app.computeDirectionsRoutes(
+        { lat: -34.5600, lon: -58.4685, label: 'Roosevelt y Zapiola' },
+        { lat: -34.5916, lon: -58.4465, label: 'Dorrego y Corrientes' }
+    );
+    const busTitles = routes.filter(r => r.type === 'bus').map(r => r.title);
+    assert.deepEqual([...busTitles], ['Línea 19A', 'Línea 76B']);
+});

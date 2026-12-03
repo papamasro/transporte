@@ -852,24 +852,23 @@
             const nearbySingleBusRoutes = busRoutes
                 .map(route => getNearbySingleBusRoute(route, destination))
                 .filter(Boolean)
-                .sort((a, b) => a.durationMin - b.durationMin);
+                .sort(compareDirectionsRoutes);
             const busRoutesToShow = nearbySingleBusRoutes.length > 0
                 ? nearbySingleBusRoutes.slice(0, 4)
                 : busRoutes;
-            // Deduplicar ramales que usan las mismas líneas base (ej: 114A+19 vs 114B+19 → solo el más rápido)
+            // Deduplicar ramales que usan las mismas líneas base (ej: 114A+19 vs 114B+19 → solo el mejor)
             const seenBusBases = new Map();
             for (const r of busRoutesToShow) {
                 const key = getRouteBusLinesKey(r);
                 const existing = seenBusBases.get(key);
-                if (!existing || r.durationMin < existing.durationMin) {
+                if (!existing || compareDirectionsRoutes(r, existing) < 0) {
                     seenBusBases.set(key, r);
                 }
             }
             seenBusBases.forEach(r => routes.push(r));
         }
 
-        routes.sort((a, b) =>
-            getRouteTransferCount(a) - getRouteTransferCount(b) || a.durationMin - b.durationMin);
+        routes.sort(compareDirectionsRoutes);
 
         // Asignar etiquetas destacadas
         if (routes.length > 0) {
@@ -887,6 +886,22 @@
         }
 
         return routes;
+    }
+
+    // Penaliza caminar frente a viajar en transporte (~1.2 min equivalentes por cuadra caminada)
+    // para priorizar rutas más cómodas cuando los tiempos totales son parecidos.
+    function getRouteRankingScore(route) {
+        const durationMin = Number(route?.durationMin) || 0;
+        if (route?.type === 'walk') return durationMin;
+        const walkMeters = getRouteTotalWalkMeters(route);
+        return durationMin + (walkMeters / 100) * 1.2;
+    }
+
+    function compareDirectionsRoutes(a, b) {
+        return getRouteTransferCount(a) - getRouteTransferCount(b)
+            || getRouteRankingScore(a) - getRouteRankingScore(b)
+            || getRouteTotalWalkMeters(a) - getRouteTotalWalkMeters(b)
+            || (Number(a?.durationMin) || 0) - (Number(b?.durationMin) || 0);
     }
 
     function getRouteTransferCount(route) {
@@ -1876,12 +1891,12 @@
                 return normalized;
             });
 
-        // Agrupar ramales del mismo conjunto de líneas: conservar solo el más rápido por ramal
+        // Agrupar ramales del mismo conjunto de líneas: conservar el mejor por menos transbordos, menos caminata y duración
         const seenLineBases = new Map();
         for (const route of rawRoutes) {
             const key = getRouteBusLinesKey(route);
             const existing = seenLineBases.get(key);
-            if (!existing || route.durationMin < existing.durationMin) {
+            if (!existing || compareDirectionsRoutes(route, existing) < 0) {
                 seenLineBases.set(key, route);
             }
         }
