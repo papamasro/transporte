@@ -563,11 +563,31 @@ function collectNearbyBikeStations(center, radiusMeters) {
 }
 
 const NEARBY_STOP_MERGE_RADIUS_METERS = 45;
+const NEARBY_STOP_SAME_STREET_MERGE_METERS = 75;
+const NEARBY_STOP_CROSS_STREET_MERGE_METERS = 30;
+const NEARBY_STOP_MAX_BEARING_DIFF_DEG = 50;
+const NEARBY_STOP_OVERLAP_THRESHOLD_METERS = 26;
+const NEARBY_STOP_CURB_OFFSET_METERS = 10;
+const NEARBY_STOP_MIN_SEPARATION_METERS = 18;
+
+function parseFiniteBearing(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const num = Number(value);
+    if (!Number.isFinite(num)) return null;
+    return ((num % 360) + 360) % 360;
+}
+
+function bearingDiffDegrees(a, b) {
+    const diff = Math.abs(a - b) % 360;
+    return diff > 180 ? 360 - diff : diff;
+}
 
 function normalizeNearbyStopKey(stop) {
     const lat = Number(stop.lat);
     const lon = Number(stop.lon);
-    return `${lat.toFixed(4)}|${lon.toFixed(4)}`;
+    const bearing = parseFiniteBearing(stop?.bearing);
+    const sector = bearing === null ? 'x' : String(Math.round(bearing / 45) % 8);
+    return `${lat.toFixed(5)}|${lon.toFixed(5)}|${sector}`;
 }
 
 function pickBetterStopName(currentName, candidateName) {
@@ -578,7 +598,98 @@ function pickBetterStopName(currentName, candidateName) {
     return cand.length > cur.length ? cand : cur;
 }
 
-// Agrupa paradas de distintas líneas en la misma esquina/cuadra (<= 45 m) en una sola parada con todos sus chips.
+function getStopAddressMeta(name) {
+    if (typeof parseBusStopAddress === 'function') return parseBusStopAddress(name);
+    return { displayName: (name || 'Parada').toString().trim() || 'Parada', streetKey: '', number: null, parity: null };
+}
+
+function mergeStopDestinations(target, source) {
+    const merged = { ...(target || {}) };
+    if (!source || typeof source !== 'object') return merged;
+    Object.entries(source).forEach(([lineKey, list]) => {
+        if (!Array.isArray(list) || list.length === 0) return;
+        const existing = Array.isArray(merged[lineKey]) ? [...merged[lineKey]] : [];
+        const seen = new Set(existing.map(item => normalizeText(item)));
+        list.forEach(rawDest => {
+            const label = (typeof cleanBusStopHeadsign === 'function' ? cleanBusStopHeadsign(rawDest) : String(rawDest || '')).trim();
+            const key = normalizeText(label);
+            if (!label || !key || seen.has(key) || existing.length >= 2) return;
+            seen.add(key);
+            existing.push(label);
+        });
+        if (existing.length > 0) merged[lineKey] = existing;
+    });
+    return merged;
+}
+
+function areStopsDirectionCompatible(group, stopMeta, stopBearing) {
+    if (group.bearing !== null && stopBearing !== null) {
+        return bearingDiffDegrees(group.bearing, stopBearing) <= NEARBY_STOP_MAX_BEARING_DIFF_DEG;
+    }
+    // Sin bearing (fallback / backend viejo): en la misma calle, par e impar son veredas opuestas.
+    if (group.streetKey && stopMeta.streetKey && group.streetKey === stopMeta.streetKey
+        && group.parity && stopMeta.parity && group.parity !== stopMeta.parity) {
+        return false;
+    }
+    return true;
+}
+
+function offsetLatLonByMeters(lat, lon, bearingDeg, distanceMeters) {
+    const rad = bearingDeg * Math.PI / 180;
+    const dLat = (distanceMeters * Math.cos(rad)) / 111320;
+    const cosLat = Math.max(Math.cos(lat * Math.PI / 180), 0.2);
+    const dLon = (distanceMeters * Math.sin(rad)) / (111320 * cosLat);
+    return { lat: lat + dLat, lon: lon + dLon };
+}
+
+// Cuando el GTFS ubica ida y vuelta sobre el eje de la avenida (< 26 m entre sí), desplaza
+// cada parada hacia su vereda derecha (en Argentina se circula por la derecha) para que no se pisen.
+function separateOverlappingBusStops(groups) {
+    if (!Array.isArray(groups) || groups.length < 2) return groups;
+    const shifted = new Set();
+
+    for (let i = 0; i < groups.length; i += 1) {
+        for (let j = i + 1; j < groups.length; j += 1) {
+            const dist = haversineMeters(groups[i].lat, groups[i].lon, groups[j].lat, groups[j].lon);
+            if (dist >= NEARBY_STOP_OVERLAP_THRESHOLD_METERS) continue;
+
+            [i, j].forEach(idx => {
+                if (shifted.has(idx)) return;
+                const bearing = parseFiniteBearing(groups[idx].bearing);
+                if (bearing === null) return;
+                const moved = offsetLatLonByMeters(groups[idx].lat, groups[idx].lon, (bearing + 90) % 360, NEARBY_STOP_CURB_OFFSET_METERS);
+                groups[idx].displayLat = moved.lat;
+                groups[idx].displayLon = moved.lon;
+                shifted.add(idx);
+            });
+        }
+    }
+
+    // Segunda pasada: si dos paradas (ej. esquina perpendicular o sin rumbo) siguen encimadas, las separa simétricamente.
+    for (let i = 0; i < groups.length; i += 1) {
+        for (let j = i + 1; j < groups.length; j += 1) {
+            const aLat = groups[i].displayLat ?? groups[i].lat;
+            const aLon = groups[i].displayLon ?? groups[i].lon;
+            const bLat = groups[j].displayLat ?? groups[j].lat;
+            const bLon = groups[j].displayLon ?? groups[j].lon;
+            const dist = haversineMeters(aLat, aLon, bLat, bLon);
+            if (dist >= NEARBY_STOP_MIN_SEPARATION_METERS) continue;
+
+            const pushEach = (NEARBY_STOP_MIN_SEPARATION_METERS - dist) / 2 + 1;
+            const angle = (typeof computeStopBearing === 'function' ? computeStopBearing({ lat: aLat, lon: aLon }, { lat: bLat, lon: bLon }) : null) ?? 90;
+            const movedA = offsetLatLonByMeters(aLat, aLon, (angle + 180) % 360, pushEach);
+            const movedB = offsetLatLonByMeters(bLat, bLon, angle, pushEach);
+            groups[i].displayLat = movedA.lat;
+            groups[i].displayLon = movedA.lon;
+            groups[j].displayLat = movedB.lat;
+            groups[j].displayLon = movedB.lon;
+        }
+    }
+
+    return groups;
+}
+
+// Agrupa postes de la misma cuadra y mismo sentido sin mezclar ida y vuelta en avenidas doble mano.
 function groupNearbyBusStops(rawStops, mergeRadiusMeters = NEARBY_STOP_MERGE_RADIUS_METERS) {
     if (!Array.isArray(rawStops) || rawStops.length === 0) return [];
     const sorted = [...rawStops].sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
@@ -588,28 +699,90 @@ function groupNearbyBusStops(rawStops, mergeRadiusMeters = NEARBY_STOP_MERGE_RAD
         const lat = Number(stop?.lat);
         const lon = Number(stop?.lon);
         if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        const rawName = (stop?.name || stop?.nombre || 'Parada').toString().trim() || 'Parada';
+        const addr = getStopAddressMeta(rawName);
+        const bearing = parseFiniteBearing(stop?.bearing);
         const lines = Array.isArray(stop?.lines) ? stop.lines : [];
+        const distance = Number.isFinite(Number(stop?.distance)) ? Number(stop.distance) : 0;
 
-        const match = groups.find(group => haversineMeters(group.lat, group.lon, lat, lon) <= mergeRadiusMeters);
+        const match = groups.find(group => {
+            if (!areStopsDirectionCompatible(group, addr, bearing)) return false;
+            const dist = haversineMeters(group.anchorLat, group.anchorLon, lat, lon);
+            const bothHaveBearing = group.bearing !== null && bearing !== null;
+            if (bothHaveBearing) {
+                const sameStreet = Boolean(group.streetKey && addr.streetKey && group.streetKey === addr.streetKey);
+                const limit = sameStreet
+                    ? Math.max(mergeRadiusMeters, NEARBY_STOP_SAME_STREET_MERGE_METERS)
+                    : Math.min(mergeRadiusMeters, NEARBY_STOP_CROSS_STREET_MERGE_METERS);
+                return dist <= limit;
+            }
+            return dist <= mergeRadiusMeters;
+        });
+
         if (!match) {
+            const rad = bearing !== null ? bearing * Math.PI / 180 : 0;
             groups.push({
-                name: (stop?.name || stop?.nombre || 'Parada').toString().trim() || 'Parada',
+                name: rawName,
+                streetKey: addr.streetKey,
+                parity: addr.parity,
+                anchorLat: lat,
+                anchorLon: lon,
                 lat,
                 lon,
-                distance: Number.isFinite(Number(stop?.distance)) ? Number(stop.distance) : 0,
-                lines: Array.from(new Set(lines))
+                latSum: lat,
+                lonSum: lon,
+                count: 1,
+                distance,
+                bearing,
+                bearingSin: bearing !== null ? Math.sin(rad) : 0,
+                bearingCos: bearing !== null ? Math.cos(rad) : 0,
+                bearingCount: bearing !== null ? 1 : 0,
+                lines: Array.from(new Set(lines)),
+                destinations: mergeStopDestinations({}, stop?.destinations)
             });
             return;
         }
 
-        match.name = pickBetterStopName(match.name, stop?.name || stop?.nombre);
+        // Si ya tenemos dirección real sobre la misma calle, preferimos conservar el nombre más cercano al usuario.
+        const sameStreet = Boolean(match.streetKey && addr.streetKey && match.streetKey === addr.streetKey);
+        if (!sameStreet) {
+            match.name = pickBetterStopName(match.name, rawName);
+            if (!match.streetKey && addr.streetKey) match.streetKey = addr.streetKey;
+            if (!match.parity && addr.parity) match.parity = addr.parity;
+        }
         match.lines = Array.from(new Set([...match.lines, ...lines]));
-        if (Number.isFinite(Number(stop?.distance)) && Number(stop.distance) < match.distance) {
-            match.distance = Number(stop.distance);
+        match.destinations = mergeStopDestinations(match.destinations, stop?.destinations);
+        match.latSum += lat;
+        match.lonSum += lon;
+        match.count += 1;
+        match.lat = match.latSum / match.count;
+        match.lon = match.lonSum / match.count;
+
+        if (bearing !== null) {
+            const rad = bearing * Math.PI / 180;
+            match.bearingSin += Math.sin(rad);
+            match.bearingCos += Math.cos(rad);
+            match.bearingCount += 1;
+            match.bearing = Math.round((((Math.atan2(match.bearingSin, match.bearingCos) * 180 / Math.PI) + 360) % 360)) % 360;
+        }
+        if (distance < match.distance) {
+            match.distance = distance;
         }
     });
 
-    return groups.sort((a, b) => a.distance - b.distance);
+    const cleaned = groups
+        .map(group => ({
+            name: group.name,
+            lat: group.lat,
+            lon: group.lon,
+            distance: group.distance,
+            bearing: group.bearing,
+            lines: group.lines,
+            destinations: group.destinations
+        }))
+        .sort((a, b) => a.distance - b.distance);
+
+    return separateOverlappingBusStops(cleaned);
 }
 
 const NEARBY_BUS_STOPS_CONCURRENCY = 3;
@@ -660,7 +833,9 @@ async function fetchNearbyBusStopsFromWorker(center, radiusMeters) {
         distance: Number.isFinite(Number(stop.distance))
             ? Number(stop.distance)
             : haversineMeters(center.lat, center.lon, Number(stop.lat), Number(stop.lon)),
-        lines: Array.isArray(stop.lines) ? stop.lines : []
+        bearing: parseFiniteBearing(stop?.bearing),
+        lines: Array.isArray(stop.lines) ? stop.lines : [],
+        destinations: stop?.destinations && typeof stop.destinations === 'object' ? stop.destinations : {}
     }));
 }
 
@@ -717,25 +892,40 @@ async function collectNearbyBusStops(center, radiusMeters, nearbyVehicles) {
 
         const stops = Array.isArray(routeInfo?.stops) ? routeInfo.stops : [];
         if (stops.length === 0) nearbyBusStopsMissUntil.set(route.key, Date.now() + getNearbyBusStopsMissTtlMs());
-        return { route, stops };
+        return { route, stops, headsign: routeInfo?.info?.trip_headsign || '' };
     });
 
     const rawStops = [];
 
-    routeResults.forEach(({ route, stops }) => {
-        stops.forEach(stop => {
-            const parsed = parseLatLon(stop);
-            if (!parsed) return;
+    routeResults.forEach(({ route, stops, headsign }) => {
+        const lineLabel = route.lineShortName || route.routeId || '-';
+        const baseLines = typeof normalizeBusStopBaseLines === 'function' ? normalizeBusStopBaseLines([lineLabel]) : [lineLabel];
+        const cleanHeadsign = typeof cleanBusStopHeadsign === 'function' ? cleanBusStopHeadsign(headsign) : '';
+        const destinations = cleanHeadsign && baseLines[0] ? { [baseLines[0]]: [cleanHeadsign] } : {};
+        const parsedList = stops.map(stop => ({ stop, coords: parseLatLon(stop) }));
 
-            const distance = haversineMeters(center.lat, center.lon, parsed.lat, parsed.lon);
+        parsedList.forEach(({ stop, coords }, index) => {
+            if (!coords) return;
+
+            const distance = haversineMeters(center.lat, center.lon, coords.lat, coords.lon);
             if (distance > radiusMeters) return;
+
+            let bearing = null;
+            if (typeof computeStopBearing === 'function') {
+                const nextCoords = parsedList[index + 1]?.coords;
+                const prevCoords = parsedList[index - 1]?.coords;
+                if (nextCoords) bearing = computeStopBearing(coords, nextCoords);
+                if (bearing === null && prevCoords) bearing = computeStopBearing(prevCoords, coords);
+            }
 
             rawStops.push({
                 name: (stop?.name || stop?.nombre || 'Parada').toString(),
-                lat: parsed.lat,
-                lon: parsed.lon,
+                lat: coords.lat,
+                lon: coords.lon,
                 distance,
-                lines: [route.lineShortName || route.routeId || '-']
+                bearing,
+                lines: [lineLabel],
+                destinations
             });
         });
     });
@@ -974,22 +1164,33 @@ function buildNearbyBusStopIcon(stop) {
     const lineCount = typeof normalizeBusStopBaseLines === 'function'
         ? normalizeBusStopBaseLines(stop?.lines).length
         : (Array.isArray(stop?.lines) ? stop.lines.length : 0);
+    const bearing = parseFiniteBearing(stop?.bearing);
+    const dirInfo = bearing !== null && typeof formatBusStopDirection === 'function'
+        ? formatBusStopDirection(bearing)
+        : null;
+    const title = dirInfo ? `Parada de colectivo (${dirInfo.label})` : 'Parada de colectivo';
+    const arrowHtml = bearing !== null
+        ? `<div class="nearby-bus-stop-arrow" style="transform:translate(-50%,-50%) rotate(${Math.round(bearing)}deg) translateY(-15px)" aria-hidden="true"></div>`
+        : '';
     const badgeHtml = lineCount > 1 ? `<span class="nearby-bus-stop-count">${lineCount}</span>` : '';
     return L.divIcon({
         className: 'nearby-bus-stop-icon-wrapper',
         html: `
-            <div class="nearby-bus-stop-icon" title="Parada de colectivo">
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z"/>
-                    <path d="M4 11h16"/>
-                    <path d="M8 18v2M16 18v2"/>
-                    <circle cx="8" cy="14.5" r="0.8" fill="currentColor"/>
-                    <circle cx="16" cy="14.5" r="0.8" fill="currentColor"/>
-                </svg>
-                ${badgeHtml}
+            <div class="nearby-bus-stop-pin" title="${escapeHtml(title)}">
+                ${arrowHtml}
+                <div class="nearby-bus-stop-icon">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z"/>
+                        <path d="M4 11h16"/>
+                        <path d="M8 18v2M16 18v2"/>
+                        <circle cx="8" cy="14.5" r="0.8" fill="currentColor"/>
+                        <circle cx="16" cy="14.5" r="0.8" fill="currentColor"/>
+                    </svg>
+                    ${badgeHtml}
+                </div>
             </div>`,
-        iconSize: [26, 26],
-        iconAnchor: [13, 13]
+        iconSize: [36, 36],
+        iconAnchor: [18, 18]
     });
 }
 
@@ -1008,26 +1209,34 @@ function upsertNearbyBusStopMarker(store, seenKeys, stop) {
     const lineCount = typeof normalizeBusStopBaseLines === 'function'
         ? normalizeBusStopBaseLines(stop?.lines).length
         : (Array.isArray(stop?.lines) ? stop.lines.length : 0);
+    const bearing = parseFiniteBearing(stop?.bearing);
+    const iconSig = `${lineCount}|${bearing === null ? '' : Math.round(bearing)}`;
+    const lat = Number.isFinite(Number(stop?.displayLat)) ? Number(stop.displayLat) : Number(stop.lat);
+    const lon = Number.isFinite(Number(stop?.displayLon)) ? Number(stop.displayLon) : Number(stop.lon);
 
     let marker = store.get(key);
     if (marker) {
         marker._nearbyStop = stop;
-        if (marker._nearbyStopCount !== lineCount) {
-            marker._nearbyStopCount = lineCount;
+        const current = marker.getLatLng();
+        if (current.lat !== lat || current.lng !== lon) {
+            withoutPopupAutoPan(marker, () => marker.setLatLng([lat, lon]));
+        }
+        if (marker._nearbyStopIconSig !== iconSig) {
+            marker._nearbyStopIconSig = iconSig;
             marker.setIcon(buildNearbyBusStopIcon(stop));
         }
         if (isLayerTooltipOpen(marker)) marker.getTooltip().update();
         if (marker.isPopupOpen?.()) withoutPopupAutoPan(marker, () => marker.getPopup().update());
     } else {
-        marker = L.marker([stop.lat, stop.lon], {
+        marker = L.marker([lat, lon], {
             icon: buildNearbyBusStopIcon(stop)
         });
         marker._nearbyStop = stop;
-        marker._nearbyStopCount = lineCount;
+        marker._nearbyStopIconSig = iconSig;
         marker.bindTooltip(layer => buildNearbyBusStopTooltip(layer._nearbyStop), {
             className: 'custom-tooltip',
             direction: 'top',
-            offset: [0, -10],
+            offset: [0, -14],
             opacity: 1
         });
         marker.bindPopup(layer => buildNearbyBusStopPopup(layer._nearbyStop), {
@@ -1035,8 +1244,8 @@ function upsertNearbyBusStopMarker(store, seenKeys, stop) {
             closeButton: true,
             autoClose: true,
             closeOnClick: false,
-            maxWidth: 280,
-            offset: [0, -10]
+            maxWidth: 300,
+            offset: [0, -14]
         });
         marker.on('click', event => {
             L.DomEvent.stopPropagation(event);

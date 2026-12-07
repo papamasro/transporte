@@ -301,6 +301,46 @@
             return !!globalThis.nearbyState?.active && isNearbySliceEnabled('busVehicles');
         }
 
+        function isDirectionsRouteTypeOpen(routeType) {
+            const state = globalThis.directionsState;
+            return !!(state?.isOpen && Array.isArray(state.routes) && state.routes.some(r => r?.type === routeType));
+        }
+
+        function isDirectionsBusPollingNeeded() {
+            return isDirectionsRouteTypeOpen('bus');
+        }
+
+        function isDirectionsSubtePollingNeeded() {
+            return isDirectionsRouteTypeOpen('subte');
+        }
+
+        function isDirectionsTrainPollingNeeded() {
+            return isDirectionsRouteTypeOpen('train');
+        }
+
+        async function refreshDirectionsTrainArrivals() {
+            const state = globalThis.directionsState;
+            if (!state?.isOpen || !Array.isArray(state.routes) || typeof fetchAPI !== 'function' || typeof getAppPath !== 'function') {
+                return null;
+            }
+            const lineIds = Array.from(new Set(
+                state.routes
+                    .filter(r => r?.type === 'train')
+                    .map(r => r.legs?.find(l => l.mode === 'train')?.lineId)
+                    .filter(Boolean)
+            ));
+            if (lineIds.length === 0) return null;
+            const trainPath = getAppPath('trainLineArrivals', '/trenes/arribosLinea');
+            const responses = await Promise.all(lineIds.map(lineId => fetchAPI(`${trainPath}?linea=${encodeURIComponent(lineId)}`)));
+            let stored = 0;
+            responses.forEach(res => {
+                if (res?.success && typeof storeTrainLineArrivals === 'function') {
+                    stored += storeTrainLineArrivals(res.data);
+                }
+            });
+            return stored > 0 ? true : null;
+        }
+
         // Las posiciones de colectivos también las puede haber pedido el panel de cercanos (busFetchedAt).
         function getSourceLastAt(source) {
             if (source === 'bus') return Math.max(pollLastAt.bus, Number(globalThis.cache.busFetchedAt || 0));
@@ -327,19 +367,20 @@
         async function refreshBusForLoop(force) {
             const mainNeeded = isMainBusPollingNeeded();
             const nearbyNeeded = isNearbyBusPollingNeeded();
+            const directionsNeeded = isDirectionsBusPollingNeeded();
 
-            if (!activeTypes.bus && !nearbyNeeded) {
+            if (!activeTypes.bus && !nearbyNeeded && !directionsNeeded) {
                 globalThis.cache.bus = [];
                 globalThis.cache.busFetchedAt = 0;
                 clearBusRouteLayers();
                 return null;
             }
-            if (!mainNeeded && !nearbyNeeded) return null;
+            if (!mainNeeded && !nearbyNeeded && !directionsNeeded) return null;
             if (!isSourceDue('bus', force)) return null;
 
             pollLastAt.bus = Date.now();
             const snapshot = await fetchBusSnapshot();
-            if (activeTypes.bus || globalThis.nearbyState?.active) updateBusCache(snapshot);
+            if (activeTypes.bus || globalThis.nearbyState?.active || isDirectionsBusPollingNeeded()) updateBusCache(snapshot);
             if (!activeTypes.bus && !globalThis.markerState?.selectedBusVehicleKey) clearBusRouteLayers();
             return !!snapshot;
         }
@@ -364,9 +405,17 @@
                 pollLastAt[source] = now;
                 return true;
             };
-            if (activeTypes.subte && due('subte')) tasks.push({ source: 'subte', promise: refreshSubteNow() });
+            const directionsSubteNeeded = isDirectionsSubtePollingNeeded();
+            const directionsTrainNeeded = isDirectionsTrainPollingNeeded();
+            if ((activeTypes.subte || directionsSubteNeeded) && due('subte')) {
+                tasks.push({ source: 'subte', promise: refreshSubteNow({ force: directionsSubteNeeded && !activeTypes.subte }) });
+            }
             if (activeTypes.bike && due('bike')) tasks.push({ source: 'bike', promise: refreshBikeForLoop() });
-            if (activeTypes.train && due('train')) tasks.push({ source: 'train', promise: refreshTrainLiveNow() });
+            if (activeTypes.train && due('train')) {
+                tasks.push({ source: 'train', promise: refreshTrainLiveNow() });
+            } else if (directionsTrainNeeded && due('train')) {
+                tasks.push({ source: 'train', promise: refreshDirectionsTrainArrivals() });
+            }
             return { tasks, nearbyDue };
         }
 
@@ -374,10 +423,10 @@
         function getNextRefreshDelay() {
             const now = Date.now();
             const sources = [];
-            if (isMainBusPollingNeeded() || isNearbyBusPollingNeeded()) sources.push('bus');
-            if (activeTypes.subte) sources.push('subte');
+            if (isMainBusPollingNeeded() || isNearbyBusPollingNeeded() || isDirectionsBusPollingNeeded()) sources.push('bus');
+            if (activeTypes.subte || isDirectionsSubtePollingNeeded()) sources.push('subte');
             if (activeTypes.bike) sources.push('bike');
-            if (activeTypes.train) sources.push('train');
+            if (activeTypes.train || isDirectionsTrainPollingNeeded()) sources.push('train');
             if (globalThis.nearbyState?.active) sources.push('nearby');
             if (sources.length === 0) return Math.max(...Object.values(POLL_INTERVALS));
             const waits = sources.map(source => getSourceInterval(source) - (now - getSourceLastAt(source)));
@@ -436,6 +485,9 @@
 
                 if (loadingLine) loadingLine.style.width = '100%';
                 renderMarkers();
+                if (globalThis.directionsState?.isOpen && typeof refreshDirectionsTimings === 'function') {
+                    refreshDirectionsTimings();
+                }
                 if (nearbyDue && globalThis.nearbyState?.active) {
                     pollLastAt.nearby = Date.now();
                     refreshNearbyTransport({ silent: true }).catch(() => {});

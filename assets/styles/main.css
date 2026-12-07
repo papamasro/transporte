@@ -1590,39 +1590,63 @@ html[data-map-theme="dark"] .map-fab-relocate { color: #818cf8; }
     border: none;
 }
 
+.nearby-bus-stop-pin {
+    position: relative;
+    width: 36px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.nearby-bus-stop-arrow {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 0;
+    height: 0;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-bottom: 8px solid #38bdf8;
+    filter: drop-shadow(0 0 1px #0f172a) drop-shadow(0 1px 2px rgba(15, 23, 42, 0.75));
+    pointer-events: none;
+    z-index: 2;
+}
+
 .nearby-bus-stop-icon {
     position: relative;
-    width: 26px;
-    height: 26px;
-    border-radius: 8px;
+    width: 24px;
+    height: 24px;
+    border-radius: 7px;
     display: flex;
     align-items: center;
     justify-content: center;
     background: #1d4ed8;
     color: #ffffff;
-    border: 2px solid rgba(255, 255, 255, 0.92);
-    box-shadow: 0 4px 12px rgba(15, 23, 42, 0.55);
+    border: 2px solid rgba(255, 255, 255, 0.94);
+    box-shadow: 0 3px 10px rgba(15, 23, 42, 0.55);
     cursor: pointer;
     transition: transform 0.16s ease, box-shadow 0.16s ease;
+    z-index: 1;
 }
 
-.nearby-bus-stop-icon:hover {
+.nearby-bus-stop-pin:hover .nearby-bus-stop-icon {
     transform: scale(1.1);
     box-shadow: 0 6px 16px rgba(15, 23, 42, 0.65);
 }
 
 .nearby-bus-stop-count {
     position: absolute;
-    top: -6px;
+    bottom: -5px;
     right: -6px;
-    min-width: 15px;
-    height: 15px;
+    min-width: 14px;
+    height: 14px;
     padding: 0 3px;
     border-radius: 9999px;
     background: #0f172a;
     color: #f8fafc;
-    border: 1.5px solid rgba(255, 255, 255, 0.9);
-    font-size: 9px;
+    border: 1.5px solid rgba(255, 255, 255, 0.92);
+    font-size: 8.5px;
     font-weight: 900;
     line-height: 1;
     display: inline-flex;
@@ -1635,8 +1659,8 @@ html[data-map-theme="dark"] .map-fab-relocate { color: #818cf8; }
 .bus-stop-card {
     padding: 10px 12px;
     border-radius: 14px;
-    min-width: 180px;
-    max-width: 255px;
+    min-width: 195px;
+    max-width: 275px;
     white-space: normal;
 }
 
@@ -1658,6 +1682,89 @@ html[data-map-theme="dark"] .map-fab-relocate { color: #818cf8; }
     margin-top: 2px;
 }
 
+.bus-stop-direction {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 6px;
+    padding: 3px 8px;
+    border-radius: 9999px;
+    background: rgba(56, 189, 248, 0.15);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    color: #7dd3fc;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.2;
+    max-width: 100%;
+}
+
+.bus-stop-dir-arrow {
+    font-size: 11px;
+    font-weight: 900;
+    line-height: 1;
+    color: #38bdf8;
+    flex: none;
+}
+
+.bus-stop-dest-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 8px;
+}
+
+.bus-stop-dest-list.is-scrollable {
+    max-height: 210px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+.bus-stop-dest-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    padding: 3px 4px;
+    border-radius: 8px;
+    background: rgba(30, 41, 59, 0.55);
+    border: 1px solid rgba(148, 163, 184, 0.14);
+    text-align: left;
+    color: #e2e8f0;
+}
+
+.bus-stop-dest-row.is-interactive {
+    cursor: pointer;
+    transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+}
+
+.bus-stop-dest-row.is-interactive:hover {
+    background: rgba(51, 65, 85, 0.85);
+    border-color: rgba(125, 211, 252, 0.45);
+    transform: translateY(-0.5px);
+}
+
+.bus-stop-dest-row .bus-stop-chip {
+    flex: none;
+}
+
+.bus-stop-dest-text {
+    font-size: 10px;
+    font-weight: 600;
+    color: #cbd5e1;
+    line-height: 1.25;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.bus-stop-more {
+    font-size: 9.5px;
+    font-weight: 700;
+    color: #94a3b8;
+    padding: 2px 4px 0;
+}
+
 .bus-stop-lines-row {
     display: flex;
     align-items: flex-start;
@@ -1675,6 +1782,10 @@ html[data-map-theme="dark"] .map-fab-relocate { color: #818cf8; }
     display: flex;
     flex-wrap: wrap;
     gap: 4px;
+}
+
+.bus-stop-chips-extra {
+    margin-top: 6px;
 }
 
 .bus-stop-chip {
@@ -2896,6 +3007,133 @@ html[data-map-theme="dark"] .directions-swap-btn:hover {
 .leg-arrow {
     color: var(--text-muted);
     font-size: 10px;
+}
+
+.card-timing-slot:empty {
+    display: none;
+}
+
+.card-timing-box {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-soft);
+    font-size: 12px;
+    line-height: 1.3;
+}
+
+.card-timing-box.is-now {
+    background: rgba(6, 78, 59, 0.36);
+    border-color: rgba(16, 185, 129, 0.45);
+}
+
+.card-timing-box.is-planned {
+    background: rgba(49, 46, 129, 0.32);
+    border-color: rgba(129, 140, 248, 0.42);
+}
+
+.card-timing-box.is-hurry {
+    background: rgba(120, 53, 15, 0.36);
+    border-color: rgba(245, 158, 11, 0.48);
+}
+
+.card-timing-box.is-missed {
+    background: rgba(136, 19, 55, 0.32);
+    border-color: rgba(244, 63, 94, 0.42);
+}
+
+.card-timing-box.is-bike {
+    background: rgba(6, 78, 59, 0.24);
+    border-color: rgba(16, 185, 129, 0.34);
+}
+
+.card-timing-main {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.card-timing-action {
+    font-size: 13px;
+    font-weight: 800;
+    color: var(--text);
+}
+
+.card-timing-box.is-now .card-timing-action {
+    color: #6ee7b7;
+}
+
+.card-timing-box.is-planned .card-timing-action {
+    color: #c7d2fe;
+}
+
+.card-timing-box.is-hurry .card-timing-action {
+    color: #fcd34d;
+}
+
+.card-timing-box.is-missed .card-timing-action {
+    color: #fda4af;
+}
+
+.card-timing-subline {
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-soft);
+}
+
+.card-timing-details {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--text-muted);
+}
+
+.card-timing-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.card-timing-item strong {
+    color: var(--text);
+    font-weight: 700;
+}
+
+.card-timing-sep {
+    color: var(--text-muted);
+    opacity: 0.65;
+}
+
+.timing-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #34d399;
+    box-shadow: 0 0 0 2px rgba(52, 211, 153, 0.22);
+    flex-shrink: 0;
+    animation: timingLivePulse 2s ease-in-out infinite;
+}
+
+.timing-live-dot.is-gps {
+    background: #fbbf24;
+    box-shadow: 0 0 0 2px rgba(251, 191, 36, 0.22);
+}
+
+@keyframes timingLivePulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .timing-live-dot {
+        animation: none;
+    }
 }
 
 .card-steps-list {

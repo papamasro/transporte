@@ -216,8 +216,26 @@ export const LINE_SEARCH_60 = {
 export function makeNearbyBusStops(lat = CENTER.lat, lon = CENTER.lon) {
     return {
         stops: [
-            { id: 's1', name: 'Parada Norte', lat: Number((lat + 0.0012).toFixed(6)), lon: Number(lon.toFixed(6)), distance: 133, lines: ['60', '60A'] },
-            { id: 's2', name: 'Parada Sur', lat: Number((lat - 0.0018).toFixed(6)), lon: Number((lon + 0.0006).toFixed(6)), distance: 207, lines: ['39', '152'] }
+            {
+                id: 's1',
+                name: 'Parada Norte',
+                lat: Number((lat + 0.0012).toFixed(6)),
+                lon: Number(lon.toFixed(6)),
+                distance: 133,
+                bearing: 0,
+                lines: ['60', '60A'],
+                destinations: { 60: ['Estación Vicente López'] }
+            },
+            {
+                id: 's2',
+                name: 'Parada Sur',
+                lat: Number((lat - 0.0018).toFixed(6)),
+                lon: Number((lon + 0.0006).toFixed(6)),
+                distance: 207,
+                bearing: 180,
+                lines: ['39', '152'],
+                destinations: { 39: ['Chacarita'], 152: ['La Boca'] }
+            }
         ]
     };
 }

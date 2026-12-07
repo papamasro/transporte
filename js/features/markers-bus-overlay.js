@@ -332,21 +332,38 @@ function renderBusRouteInfo(routeInfo) {
         }).addTo(layers.busRoute);
     }
 
-    const routeLineLabel = routeInfo?.linea || routeInfo?.lineShortName || routeInfo?.route_short_name || '';
+    const routeLineLabel = routeInfo?.linea || routeInfo?.lineShortName || routeInfo?.route_short_name || routeInfo?.info?.route_short_name || '';
+    const routeHeadsign = routeInfo?.info?.trip_headsign || routeInfo?.trip_headsign || '';
     const rawStops = Array.isArray(routeInfo?.stops) ? routeInfo.stops : [];
-    rawStops.forEach(stop => {
-        const parsedStop = parseLatLon(stop);
-        if (!parsedStop) return;
+    const parsedStops = rawStops
+        .map(stop => ({ stop, coords: parseLatLon(stop) }))
+        .filter(item => Boolean(item.coords));
+    const renderedStopKeys = new Set();
+
+    parsedStops.forEach(({ stop, coords }, index) => {
+        const stopKey = `${coords.lat.toFixed(5)},${coords.lon.toFixed(5)}`;
+        if (renderedStopKeys.has(stopKey)) return;
+        renderedStopKeys.add(stopKey);
+
+        let bearing = null;
+        if (typeof computeStopBearing === 'function') {
+            const nextCoords = parsedStops[index + 1]?.coords;
+            const prevCoords = parsedStops[index - 1]?.coords;
+            if (nextCoords) bearing = computeStopBearing(coords, nextCoords);
+            if (bearing === null && prevCoords) bearing = computeStopBearing(prevCoords, coords);
+        }
 
         const stopPayload = {
-            name: stop?.name || stop?.nombre || 'Parada',
-            lines: routeLineLabel ? [routeLineLabel] : []
+            name: stop?.name || stop?.nombre || stop?.stop_name || 'Parada',
+            lines: routeLineLabel ? [routeLineLabel] : [],
+            bearing,
+            headsign: routeHeadsign
         };
         const tooltipHtml = typeof buildBusStopCardHtml === 'function'
             ? buildBusStopCardHtml(stopPayload, { interactive: false })
             : `<div class="tooltip-dark bus-stop-card"><div class="bus-stop-card-title">${escapeHtml(stopPayload.name)}</div></div>`;
 
-        L.circleMarker([parsedStop.lat, parsedStop.lon], {
+        L.circleMarker([coords.lat, coords.lon], {
             radius: 4.5,
             color: '#1d4ed8',
             fillColor: '#60a5fa',
@@ -770,27 +787,38 @@ function renderLineSearchOverlay(lineSearchData) {
         }).addTo(layers.busRoute);
 
         const lineLabel = recorrido?.linea || recorrido?.route_short_name || lineSearchData?.linea || '';
-        const stops = Array.isArray(recorrido?.stops) 
-            ? recorrido.stops 
+        const routeHeadsign = recorrido?.trip_headsign || '';
+        const stops = Array.isArray(recorrido?.stops)
+            ? recorrido.stops
             : (Array.isArray(recorrido?.paradas) ? recorrido.paradas : []);
+        const parsedStops = stops
+            .map(stop => ({ stop, coords: parseLatLon(stop) }))
+            .filter(item => Boolean(item.coords));
 
-        stops.forEach(stop => {
-            const parsedStop = parseLatLon(stop);
-            if (!parsedStop) return;
-
-            const stopKey = `${parsedStop.lat.toFixed(5)},${parsedStop.lon.toFixed(5)}`;
+        parsedStops.forEach(({ stop, coords }, stopIndex) => {
+            let bearing = null;
+            if (typeof computeStopBearing === 'function') {
+                const nextCoords = parsedStops[stopIndex + 1]?.coords;
+                const prevCoords = parsedStops[stopIndex - 1]?.coords;
+                if (nextCoords) bearing = computeStopBearing(coords, nextCoords);
+                if (bearing === null && prevCoords) bearing = computeStopBearing(prevCoords, coords);
+            }
+            const dirSector = bearing === null ? 'x' : String(Math.round(bearing / 45) % 8);
+            const stopKey = `${coords.lat.toFixed(5)},${coords.lon.toFixed(5)}|${dirSector}`;
             if (renderedStopKeys.has(stopKey)) return;
             renderedStopKeys.add(stopKey);
 
             const stopPayload = {
-                name: stop?.name || stop?.nombre || 'Parada',
-                lines: lineLabel ? [lineLabel] : []
+                name: stop?.name || stop?.nombre || stop?.stop_name || 'Parada',
+                lines: lineLabel ? [lineLabel] : [],
+                bearing,
+                headsign: routeHeadsign
             };
             const tooltipHtml = typeof buildBusStopCardHtml === 'function'
                 ? buildBusStopCardHtml(stopPayload, { interactive: false })
                 : `<div class="tooltip-dark bus-stop-card"><div class="bus-stop-card-title">${escapeHtml(stopPayload.name)}</div></div>`;
 
-            L.circleMarker([parsedStop.lat, parsedStop.lon], {
+            L.circleMarker([coords.lat, coords.lon], {
                 radius: 4.5,
                 color: '#1d4ed8',
                 fillColor: '#60a5fa',

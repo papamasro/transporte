@@ -64,29 +64,218 @@ function normalizeBusStopBaseLines(rawLines) {
     return [...byKey.values()].sort((a, b) => a.localeCompare(b, 'es', { numeric: true }));
 }
 
+const STOP_TITLE_LOWER_WORDS = new Set(['a', 'al', 'de', 'del', 'el', 'en', 'la', 'las', 'los', 'por', 'y']);
+
+function titleCaseStopPhrase(text) {
+    return text.toLowerCase().split(/\s+/).map((word, index) => {
+        if (!word) return '';
+        if (index > 0 && STOP_TITLE_LOWER_WORDS.has(word)) return word;
+        return word.charAt(0).toUpperCase() + word.slice(1);
+    }).filter(Boolean).join(' ');
+}
+
+// Normaliza direcciones del GTFS del GCBA ("2361 JURAMENTO AV." -> "Av. Juramento 2361")
+// y extrae clave de calle + paridad (par/impar = veredas opuestas en CABA/AMBA).
+function parseBusStopAddress(rawName) {
+    const trimmed = (rawName || '').toString().replaceAll(/\s+/g, ' ').trim();
+    if (!trimmed) {
+        return { displayName: 'Parada de colectivo', streetKey: '', number: null, parity: null };
+    }
+
+    const match = trimmed.match(/^(\d{1,5})\s+(.+)$/);
+    if (!match) {
+        return { displayName: trimmed, streetKey: '', number: null, parity: null };
+    }
+
+    const number = Number(match[1]);
+    const rawStreet = match[2].trim();
+    const hasTrailingAv = /\bAV\.?$/i.test(rawStreet);
+    const hasLeadingAv = /^(?:AV\.?|AVENIDA)\s+/i.test(rawStreet);
+    const cleanStreet = rawStreet
+        .replace(/\bAV\.?$/i, '')
+        .replace(/^(?:AV\.?|AVENIDA)\s+/i, '')
+        .replaceAll(/\s+/g, ' ')
+        .trim();
+
+    const streetKey = (typeof normalizeText === 'function' ? normalizeText(cleanStreet) : cleanStreet.toLowerCase())
+        .replaceAll(/[^a-z0-9]+/g, ' ')
+        .trim();
+
+    const isAllCaps = rawStreet === rawStreet.toUpperCase() && /[A-ZÁÉÍÓÚÑ]/.test(rawStreet);
+    const formattedStreet = isAllCaps ? titleCaseStopPhrase(cleanStreet) : cleanStreet;
+    const prefix = (hasTrailingAv || hasLeadingAv) ? 'Av. ' : '';
+    const displayName = formattedStreet ? `${prefix}${formattedStreet} ${match[1]}` : trimmed;
+
+    return {
+        displayName,
+        streetKey,
+        number: Number.isFinite(number) ? number : null,
+        parity: Number.isFinite(number) ? (number % 2 === 0 ? 'even' : 'odd') : null
+    };
+}
+
+function formatBusStopName(rawName) {
+    return parseBusStopAddress(rawName).displayName;
+}
+
+function cleanBusStopHeadsign(rawHeadsign) {
+    let text = (rawHeadsign || '').toString().replaceAll(/\s+/g, ' ').trim();
+    if (!text) return '';
+    text = text.replace(/^(?:ramal\s+)?[a-z0-9]{1,3}\s*[-–:]\s+/i, '').trim();
+    text = text.replace(/^(?:hacia|hasta|a)\s+/i, '').trim();
+    if (!text) return '';
+    if (text === text.toUpperCase() && /[A-ZÁÉÍÓÚÑ]/.test(text)) {
+        text = titleCaseStopPhrase(text);
+    }
+    return text;
+}
+
+function computeStopBearing(from, to) {
+    const lat1 = Number(from?.lat);
+    const lon1 = Number(from?.lon);
+    const lat2 = Number(to?.lat);
+    const lon2 = Number(to?.lon);
+    if (!Number.isFinite(lat1) || !Number.isFinite(lon1) || !Number.isFinite(lat2) || !Number.isFinite(lon2)) {
+        return null;
+    }
+    const rad = value => value * Math.PI / 180;
+    const dLat = rad(lat2 - lat1);
+    const dLon = rad(lon2 - lon1);
+    if (Math.abs(dLat) < 1e-6 && Math.abs(dLon) < 1e-6) return null;
+    const rLat1 = rad(lat1);
+    const rLat2 = rad(lat2);
+    const y = Math.sin(dLon) * Math.cos(rLat2);
+    const x = Math.cos(rLat1) * Math.sin(rLat2) - Math.sin(rLat1) * Math.cos(rLat2) * Math.cos(dLon);
+    if (x === 0 && y === 0) return null;
+    return Math.round((((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360)) % 360;
+}
+
+const BUS_STOP_COMPASS_SECTORS = [
+    { arrow: '↑', short: 'N', label: 'Hacia el Norte' },
+    { arrow: '↗', short: 'NE', label: 'Hacia el Noreste' },
+    { arrow: '→', short: 'E', label: 'Hacia el Este' },
+    { arrow: '↘', short: 'SE', label: 'Hacia el Sureste' },
+    { arrow: '↓', short: 'S', label: 'Hacia el Sur' },
+    { arrow: '↙', short: 'SO', label: 'Hacia el Suroeste' },
+    { arrow: '←', short: 'O', label: 'Hacia el Oeste' },
+    { arrow: '↖', short: 'NO', label: 'Hacia el Noroeste' }
+];
+
+function formatBusStopDirection(bearing) {
+    if (bearing === null || bearing === undefined || bearing === '') return null;
+    const num = Number(bearing);
+    if (!Number.isFinite(num)) return null;
+    const deg = ((num % 360) + 360) % 360;
+    const index = Math.round(deg / 45) % 8;
+    const sector = BUS_STOP_COMPASS_SECTORS[index];
+    return { ...sector, deg: Math.round(deg) % 360 };
+}
+
+function getBusStopLineDestinations(destinations, baseLine) {
+    if (!destinations || typeof destinations !== 'object') return [];
+    const direct = destinations[baseLine];
+    if (Array.isArray(direct) && direct.length > 0) return direct;
+    const token = typeof normalizeLineToken === 'function' ? normalizeLineToken(baseLine) : String(baseLine || '').toLowerCase();
+    for (const [key, value] of Object.entries(destinations)) {
+        const keyToken = typeof normalizeLineToken === 'function' ? normalizeLineToken(key) : key.toLowerCase();
+        if (keyToken === token && Array.isArray(value) && value.length > 0) return value;
+    }
+    return [];
+}
+
+function buildBusStopChipHtml(line, color, interactive) {
+    if (interactive) {
+        return `<button type="button" class="bus-stop-chip is-interactive" data-stop-line="${escapeHtml(line)}" style="background:${color}" title="Ver línea ${escapeHtml(line)} en el mapa">${escapeHtml(line)}</button>`;
+    }
+    return `<span class="bus-stop-chip" style="background:${color}">${escapeHtml(line)}</span>`;
+}
+
 function buildBusStopCardHtml(stop, options = {}) {
     const { interactive = false } = options;
-    const stopName = (stop?.name || stop?.nombre || 'Parada de colectivo').toString().trim() || 'Parada de colectivo';
+    const rawName = (stop?.name || stop?.nombre || 'Parada de colectivo').toString().trim() || 'Parada de colectivo';
+    const stopName = formatBusStopName(rawName);
     const lines = normalizeBusStopBaseLines(stop?.lines);
     const distanceText = Number.isFinite(Number(stop?.distance)) && typeof formatDistance === 'function'
         ? ` · ${formatDistance(stop.distance)}`
         : '';
     const subtitle = `Parada de colectivo${distanceText}`;
+    const dirInfo = formatBusStopDirection(stop?.bearing);
+    const cleanHeadsign = cleanBusStopHeadsign(stop?.headsign);
+
+    let directionHtml = '';
+    if (dirInfo && cleanHeadsign) {
+        directionHtml = `
+            <div class="bus-stop-direction">
+                <span class="bus-stop-dir-arrow" aria-hidden="true">${dirInfo.arrow}</span>
+                <span>Hacia ${escapeHtml(cleanHeadsign)} · ${escapeHtml(dirInfo.short)}</span>
+            </div>`;
+    } else if (dirInfo) {
+        directionHtml = `
+            <div class="bus-stop-direction">
+                <span class="bus-stop-dir-arrow" aria-hidden="true">${dirInfo.arrow}</span>
+                <span>${escapeHtml(dirInfo.label)}</span>
+            </div>`;
+    } else if (cleanHeadsign) {
+        directionHtml = `
+            <div class="bus-stop-direction">
+                <span class="bus-stop-dir-arrow" aria-hidden="true">→</span>
+                <span>Hacia ${escapeHtml(cleanHeadsign)}</span>
+            </div>`;
+    }
 
     let linesHtml = '';
     if (lines.length > 0) {
-        const chips = lines.map(line => {
+        const lineEntries = lines.map(line => {
             const color = safeCssColor(typeof getColor === 'function' ? getColor('bus', line) : '#2563eb', '#2563eb');
-            if (interactive) {
-                return `<button type="button" class="bus-stop-chip is-interactive" data-stop-line="${escapeHtml(line)}" style="background:${color}" title="Ver línea ${escapeHtml(line)} en el mapa">${escapeHtml(line)}</button>`;
-            }
-            return `<span class="bus-stop-chip" style="background:${color}">${escapeHtml(line)}</span>`;
-        }).join('');
-        linesHtml = `
-            <div class="bus-stop-lines-row">
-                <span class="bus-stop-lines-icon" aria-hidden="true">🚌</span>
-                <div class="bus-stop-chips">${chips}</div>
-            </div>`;
+            const dests = getBusStopLineDestinations(stop?.destinations, line)
+                .map(item => cleanBusStopHeadsign(item))
+                .filter(Boolean);
+            return { line, color, destText: dests.join(' / ') };
+        });
+
+        const withDest = lineEntries.filter(entry => entry.destText);
+        const withoutDest = lineEntries.filter(entry => !entry.destText);
+
+        if (withDest.length > 0) {
+            const maxVisible = interactive ? withDest.length : 6;
+            const visibleRows = withDest.slice(0, maxVisible).map(entry => {
+                if (interactive) {
+                    return `
+                        <button type="button" class="bus-stop-dest-row is-interactive" data-stop-line="${escapeHtml(entry.line)}" title="Ver línea ${escapeHtml(entry.line)} en el mapa">
+                            <span class="bus-stop-chip" style="background:${entry.color}">${escapeHtml(entry.line)}</span>
+                            <span class="bus-stop-dest-text">→ ${escapeHtml(entry.destText)}</span>
+                        </button>`;
+                }
+                return `
+                    <div class="bus-stop-dest-row">
+                        <span class="bus-stop-chip" style="background:${entry.color}">${escapeHtml(entry.line)}</span>
+                        <span class="bus-stop-dest-text">→ ${escapeHtml(entry.destText)}</span>
+                    </div>`;
+            }).join('');
+
+            const hiddenCount = withDest.length - maxVisible;
+            const moreHtml = hiddenCount > 0
+                ? `<div class="bus-stop-more">+${hiddenCount} ${hiddenCount === 1 ? 'línea más' : 'líneas más'}</div>`
+                : '';
+
+            const extraChipsHtml = withoutDest.length > 0
+                ? `<div class="bus-stop-chips bus-stop-chips-extra">${withoutDest.map(entry => buildBusStopChipHtml(entry.line, entry.color, interactive)).join('')}</div>`
+                : '';
+
+            linesHtml = `
+                <div class="bus-stop-dest-list${interactive ? ' is-scrollable' : ''}">
+                    ${visibleRows}
+                    ${moreHtml}
+                </div>
+                ${extraChipsHtml}`;
+        } else {
+            const chips = lineEntries.map(entry => buildBusStopChipHtml(entry.line, entry.color, interactive)).join('');
+            linesHtml = `
+                <div class="bus-stop-lines-row">
+                    <span class="bus-stop-lines-icon" aria-hidden="true">🚌</span>
+                    <div class="bus-stop-chips">${chips}</div>
+                </div>`;
+        }
     }
 
     const hintHtml = !interactive && lines.length > 0
@@ -97,6 +286,7 @@ function buildBusStopCardHtml(stop, options = {}) {
         <div class="tooltip-dark bus-stop-card${interactive ? ' is-popup' : ''}">
             <div class="bus-stop-card-title">${escapeHtml(stopName)}</div>
             <div class="bus-stop-card-sub">${escapeHtml(subtitle)}</div>
+            ${directionHtml}
             ${linesHtml}
             ${hintHtml}
         </div>`;

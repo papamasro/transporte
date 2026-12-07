@@ -262,5 +262,110 @@ function SOFSE_BREAKER_MAX_CALLS() {
     check('client-errors rate limit por IP (10/min)', statuses.filter(s => s === 204).length === 10 && statuses.at(-1) === 429 && otherIp.status === 204, statuses.join(','));
 }
 
+// ─── /paradas-cercanas ───────────────────────────────────────────────────────
+{
+    const stopsRows = [
+        { stop_id: 'N1', stop_name: '3225 SANTA FE AV.', lat: -34.5888, lon: -58.4105 },
+        { stop_id: 'N2', stop_name: '3325 SANTA FE AV.', lat: -34.5878, lon: -58.4117 },
+        { stop_id: 'S1', stop_name: '3236 SANTA FE AV.', lat: -34.5887, lon: -58.4106 },
+        { stop_id: 'S2', stop_name: '3136 SANTA FE AV.', lat: -34.5897, lon: -58.4094 },
+    ];
+    const stopTimeRows = [
+        { stop_id: 'N1', trip_id: 'T_NW_1', stop_sequence: 1, route_short_name: '60C', trip_headsign: 'C - EstaciÃ³n Vicente LÃ³pez' },
+        { stop_id: 'N1', trip_id: 'T_NW_2', stop_sequence: 1, route_short_name: '60F', trip_headsign: 'Alto A' },
+        { stop_id: 'N2', trip_id: 'T_NW_1', stop_sequence: 2, route_short_name: '60C', trip_headsign: 'C - EstaciÃ³n Vicente LÃ³pez' },
+        { stop_id: 'S1', trip_id: 'T_SE_1', stop_sequence: 1, route_short_name: '60C', trip_headsign: 'C - a ConstituciÃ³n' },
+        { stop_id: 'S2', trip_id: 'T_SE_1', stop_sequence: 2, route_short_name: '60C', trip_headsign: 'C - a ConstituciÃ³n' },
+    ];
+    const fakeDb = {
+        prepare(sql) {
+            return {
+                bind(...params) {
+                    return {
+                        async all() {
+                            if (/FROM stops/i.test(sql)) return { results: stopsRows, meta: { rows_read: stopsRows.length } };
+                            if (/FROM stop_times/i.test(sql)) {
+                                const allowed = new Set(params.map(String));
+                                const results = stopTimeRows.filter(row => allowed.has(String(row.stop_id)));
+                                return { results, meta: { rows_read: results.length } };
+                            }
+                            return { results: [], meta: { rows_read: 0 } };
+                        },
+                    };
+                },
+            };
+        },
+    };
+    const worker = await freshWorker();
+    const res = await call(worker, '/paradas-cercanas?lat=-34.5887&lon=-58.4105&radius=400', {}, { ...baseEnv, MY_FEED: fakeDb });
+    const body = await res.json();
+    const n1 = body.stops.find(s => s.id === 'N1');
+    const s1 = body.stops.find(s => s.id === 'S1');
+    check('paradas-cercanas devuelve 200 con bearing ida/vuelta opuestos', res.status === 200
+        && Number.isInteger(n1?.bearing) && n1.bearing > 290 && n1.bearing < 340
+        && Number.isInteger(s1?.bearing) && s1.bearing > 110 && s1.bearing < 160,
+        `N1=${n1?.bearing} S1=${s1?.bearing}`);
+    check('paradas-cercanas limpia prefijos y prioriza destinos legibles sobre códigos crípticos',
+        JSON.stringify(n1?.destinations?.['60']) === JSON.stringify(['Estación Vicente López'])
+        && JSON.stringify(s1?.destinations?.['60']) === JSON.stringify(['Constitución']),
+        JSON.stringify({ n1: n1?.destinations, s1: s1?.destinations }));
+}
+
+// ─── /planificar-colectivo (directionId + approachCoords) ────────────────────
+{
+    const stopsRows = [
+        { trip_id: 'T60', stop_id: 'S_BOARD', stop_sequence: 5, stop_name: '1000 CABILDO AV.', lat: -34.6000, lon: -58.4000, side: 'o' },
+        { trip_id: 'T60', stop_id: 'S_ALIGHT', stop_sequence: 10, stop_name: '3000 CABILDO AV.', lat: -34.5800, lon: -58.4000, side: 'd' },
+    ];
+    const tripMetaRows = [
+        { trip_id: 'T60', shape_id: 'SH60', trip_headsign: 'A Tigre', direction_id: 0, route_short_name: '60A' },
+    ];
+    const tripStopsRows = [
+        { trip_id: 'T60', stop_id: 'S_BOARD', stop_sequence: 5, stop_name: '1000 CABILDO AV.', lat: -34.6000, lon: -58.4000 },
+        { trip_id: 'T60', stop_id: 'S_ALIGHT', stop_sequence: 10, stop_name: '3000 CABILDO AV.', lat: -34.5800, lon: -58.4000 },
+    ];
+    const shapeRows = [
+        { shape_id: 'SH60', lat: -34.6200, lon: -58.4000 },
+        { shape_id: 'SH60', lat: -34.6100, lon: -58.4000 },
+        { shape_id: 'SH60', lat: -34.6000, lon: -58.4000 },
+        { shape_id: 'SH60', lat: -34.5900, lon: -58.4000 },
+        { shape_id: 'SH60', lat: -34.5800, lon: -58.4000 },
+    ];
+    const fakeDb = {
+        prepare(sql) {
+            return {
+                bind() {
+                    return {
+                        async all() {
+                            if (/UNION ALL/i.test(sql)) return { results: stopsRows, meta: { rows_read: stopsRows.length } };
+                            if (/FROM trips t/i.test(sql)) return { results: tripMetaRows, meta: { rows_read: tripMetaRows.length } };
+                            if (/FROM trip_stop_ranges|FROM stop_times st/i.test(sql)) return { results: tripStopsRows, meta: { rows_read: tripStopsRows.length } };
+                            if (/FROM shape_ranges|FROM shapes/i.test(sql)) return { results: shapeRows, meta: { rows_read: shapeRows.length } };
+                            return { results: [], meta: { rows_read: 0 } };
+                        },
+                    };
+                },
+            };
+        },
+    };
+    const worker = await freshWorker();
+    const res = await call(
+        worker,
+        '/planificar-colectivo?origin_lat=-34.6005&origin_lon=-58.4000&destination_lat=-34.5805&destination_lon=-58.4000',
+        {},
+        { ...baseEnv, MY_FEED: fakeDb }
+    );
+    const body = await res.json();
+    const busLeg = body.routes?.[0]?.legs?.find(l => l.mode === 'bus');
+    check('planificar-colectivo incluye directionId y approachCoords previos a la parada de subida',
+        res.status === 200
+        && busLeg?.directionId === 0
+        && Array.isArray(busLeg?.approachCoords)
+        && busLeg.approachCoords.length >= 2
+        && busLeg.approachCoords[0][0] < -34.605
+        && Math.abs(busLeg.approachCoords.at(-1)[0] - (-34.6000)) < 0.0005,
+        JSON.stringify({ directionId: busLeg?.directionId, approachCoords: busLeg?.approachCoords }));
+}
+
 console.log(failures === 0 ? '\nTodo OK' : `\n${failures} fallas`);
 process.exit(failures === 0 ? 0 : 1);

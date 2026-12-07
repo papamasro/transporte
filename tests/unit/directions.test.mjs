@@ -852,3 +852,213 @@ test('computeDirectionsRoutes prioriza menos transbordos y menos caminata a tiem
     const busTitles = routes.filter(r => r.type === 'bus').map(r => r.title);
     assert.deepEqual([...busTitles], ['Línea 19A', 'Línea 76B']);
 });
+
+test('computeRouteDepartureTiming calcula en cuánto viene el Subte en sentido correcto y cuándo salir para llegar justo', async () => {
+    const nowMs = Date.UTC(2026, 11, 6, 15, 0, 0); // 12:00 ART
+    const nowTs = Math.floor(nowMs / 1000);
+    const { app } = createDirectionsApp({
+        subteForecastByBaseStop: {
+            D3: [
+                // Sentido opuesto (hacia Catedral): debe ignorarse
+                { routeId: 'LineaD', routeShort: 'D', tripId: 'opp-1', destination: 'Catedral', arrivalTime: nowTs + 60 },
+                // Sentido correcto (hacia Facultad de Medicina): llega en 9 min y otro en 15 min
+                { routeId: 'LineaD', routeShort: 'D', tripId: 'fwd-1', destination: 'Facultad de Medicina', arrivalTime: nowTs + 9 * 60 },
+                { routeId: 'LineaD', routeShort: 'D', tripId: 'fwd-2', destination: 'Facultad de Medicina', arrivalTime: nowTs + 15 * 60 }
+            ]
+        }
+    });
+
+    // Origen a ~320 m (~4 min a pie) de Tribunales (D3: -34.6018, -58.3855)
+    const origin = { lat: -34.6042, lon: -58.3855, label: 'Mi ubicación' };
+    const destination = { lat: -34.5985, lon: -58.3989, label: 'Facultad de Medicina' };
+    const routes = await app.computeDirectionsRoutes(origin, destination);
+    const subteRoute = routes.find(r => r.type === 'subte');
+
+    const timing = app.computeRouteDepartureTiming(subteRoute, nowMs);
+    assert.equal(timing.kind, 'transit');
+    assert.equal(timing.source, 'live');
+    assert.equal(timing.nextArrivalMin, 9);
+    assert.equal(timing.followingArrivalMin, 15);
+    assert.equal(timing.walkToStopMin, 4);
+    assert.equal(timing.leaveInMin, 5);
+    assert.equal(timing.status, 'leave-later');
+    assert.match(timing.headline, /Salí en 5 min/);
+    assert.match(timing.subline, /para llegar justo/);
+});
+
+test('computeRouteDepartureTiming avisa si no llegás al próximo y calcula salida para el siguiente alcanzable', () => {
+    const nowMs = Date.UTC(2026, 11, 6, 15, 0, 0);
+    const nowTs = Math.floor(nowMs / 1000);
+    const { app } = createDirectionsApp({
+        trainArrivalsByStation: {
+            T1: {
+                data: {
+                    timestamp: nowTs,
+                    arrivals: [
+                        { destino: 'Belgrano C', etaSeconds: 2 * 60, estimatedArrivalTs: nowTs + 2 * 60 },
+                        { destino: 'Belgrano C', etaSeconds: 10 * 60, estimatedArrivalTs: nowTs + 10 * 60 }
+                    ]
+                }
+            }
+        }
+    });
+
+    const route = {
+        id: 'train-mitre',
+        type: 'train',
+        legs: [
+            { mode: 'walk', distanceMeters: 480, durationMin: 6 },
+            {
+                mode: 'train',
+                lineId: 'mitre',
+                lineName: 'Línea Mitre',
+                boardStopId: 'T1',
+                boardStopName: 'Retiro',
+                headsign: 'Belgrano C',
+                downstreamStopNames: ['Belgrano C'],
+                upstreamStopNames: []
+            }
+        ]
+    };
+
+    const timing = app.computeRouteDepartureTiming(route, nowMs);
+    assert.equal(timing.nextArrivalMin, 2);
+    assert.equal(timing.catchableArrivalMin, 10);
+    assert.equal(timing.walkToStopMin, 6);
+    assert.equal(timing.leaveInMin, 4);
+    assert.equal(timing.missedNext, true);
+    assert.equal(timing.status, 'leave-later-next');
+    assert.match(timing.headline, /Salí en 4 min/);
+    assert.match(timing.nextLabel, /2 min \(no llegás\).*10 min/);
+});
+
+test('computeRouteDepartureTiming estima el próximo colectivo por GPS sobre approachCoords e ignora los que ya pasaron o van en sentido contrario', () => {
+    const nowMs = Date.UTC(2026, 11, 6, 15, 0, 0);
+    const nowTs = Math.floor(nowMs / 1000);
+    // Recorrido sobre longitud constante -58.4000 yendo hacia el norte (-34.6200 -> -34.6000 -> -34.5900)
+    // Parada de ascenso en -34.6000, -58.4000. 0.01 deg lat ≈ 1112 m (~5 min a 220 m/min).
+    const { app } = createDirectionsApp({
+        bus: [
+            // Ya pasó la parada (está al norte en -34.5970): debe ignorarse
+            { id: 'passed', route_short_name: '60', direction: 0, latitude: -34.5970, longitude: -58.4000, speed: 0, timestamp: nowTs },
+            // Va en sentido opuesto (direction 1): debe ignorarse
+            { id: 'wrong-dir', route_short_name: '60', direction: 1, latitude: -34.6050, longitude: -58.4000, speed: 0, timestamp: nowTs },
+            // Otra línea cerca: debe ignorarse
+            { id: 'other-line', route_short_name: '152', direction: 0, latitude: -34.6040, longitude: -58.4000, speed: 0, timestamp: nowTs },
+            // Unidad acercándose a ~1112 m (≈ 5 min) en el sentido correcto
+            { id: 'approaching-1', route_short_name: '60', direction: 0, latitude: -34.6100, longitude: -58.4000, speed: 0, timestamp: nowTs },
+            // Segunda unidad a ~2224 m (≈ 10 min)
+            { id: 'approaching-2', route_short_name: '60', direction: 0, latitude: -34.6200, longitude: -58.4000, speed: 0, timestamp: nowTs }
+        ]
+    });
+
+    const route = {
+        id: 'bus-60',
+        type: 'bus',
+        legs: [
+            { mode: 'walk', distanceMeters: 400, durationMin: 5 },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60A',
+                directionId: 0,
+                fromName: 'Parada Cabildo',
+                approachCoords: [[-34.6250, -58.4000], [-34.6100, -58.4000], [-34.6000, -58.4000]],
+                coords: [[-34.6000, -58.4000], [-34.5900, -58.4000]],
+                stops: [{ name: 'Parada Cabildo', lat: -34.6000, lon: -58.4000, role: 'board' }]
+            }
+        ]
+    };
+
+    const timing = app.computeRouteDepartureTiming(route, nowMs);
+    assert.equal(timing.source, 'gps');
+    assert.equal(timing.nextArrivalMin, 5);
+    assert.equal(timing.followingArrivalMin, 10);
+    assert.equal(timing.walkToStopMin, 5);
+    assert.equal(timing.leaveInMin, 0);
+    assert.equal(timing.status, 'leave-now');
+    assert.equal(timing.headline, 'Salí ahora');
+    assert.match(timing.subline, /Llegás justo/);
+});
+
+test('renderDirectionsResults muestra en la tarjeta el próximo arribo, caminata a la parada y cuándo salir', async () => {
+    const nowTs = Math.floor(Date.now() / 1000);
+    const { app, mockElements } = createDirectionsApp({
+        subteForecastByBaseStop: {
+            D3: [
+                { routeId: 'LineaD', routeShort: 'D', tripId: 't1', destination: 'Facultad de Medicina', arrivalTime: nowTs + 8 * 60 }
+            ]
+        },
+        trainStatic: { lines: {}, stations: {} },
+        bike: []
+    });
+
+    app.directionsState.origin = { lat: -34.6042, lon: -58.3855, label: 'Origen' };
+    app.directionsState.destination = { lat: -34.5985, lon: -58.3989, label: 'Destino' };
+    await app.calculateDirectionsRoutes();
+
+    const html = mockElements.get('directions-results').innerHTML;
+    assert.match(html, /card-timing-box/);
+    assert.match(html, /Salí en \d+ min/);
+    assert.match(html, /Próximo:.*8 min/);
+    assert.match(html, /A la parada:.*4 min/);
+});
+
+test('computeRouteDepartureTiming cubre respaldo geométrico de colectivo sin approachCoords y estados límite', () => {
+    const nowMs = Date.UTC(2026, 11, 6, 15, 0, 0);
+    const nowTs = Math.floor(nowMs / 1000);
+    const { app } = createDirectionsApp({
+        bus: [
+            // Colectivo acercándose desde el sur hacia parada (-34.6000) rumbo al norte (-34.5900)
+            { id: 'b-back', route_short_name: '152', direction: 0, latitude: -34.6080, longitude: -58.4000, speed: 0, timestamp: nowTs },
+            // Colectivo ya adelantado al norte de la parada: debe ignorarse
+            { id: 'b-ahead', route_short_name: '152', direction: 0, latitude: -34.5940, longitude: -58.4000, speed: 0, timestamp: nowTs }
+        ]
+    });
+
+    const busWithoutApproach = {
+        id: 'bus-152',
+        type: 'bus',
+        legs: [
+            { mode: 'walk', distanceMeters: 480, durationMin: 6 },
+            {
+                mode: 'bus',
+                lineName: 'Línea 152',
+                directionId: 0,
+                fromName: 'Av. Santa Fe 2000',
+                coords: [[-34.6000, -58.4000], [-34.5900, -58.4000]],
+                stops: [{ name: 'Av. Santa Fe 2000', lat: -34.6000, lon: -58.4000, role: 'board' }]
+            }
+        ]
+    };
+    const hurryTiming = app.computeRouteDepartureTiming(busWithoutApproach, nowMs);
+    assert.equal(hurryTiming.source, 'gps');
+    assert.equal(hurryTiming.nextArrivalMin, 5);
+    assert.equal(hurryTiming.status, 'hurry');
+    assert.match(hurryTiming.headline, /Salí ya/);
+
+    // Ya en la parada (sin tramo a pie)
+    const atStopRoute = {
+        id: 'bus-152-here',
+        type: 'bus',
+        legs: [busWithoutApproach.legs[1]]
+    };
+    const atStopTiming = app.computeRouteDepartureTiming(atStopRoute, nowMs);
+    assert.equal(atStopTiming.walkToStopMin, 0);
+    assert.equal(atStopTiming.status, 'at-stop');
+    assert.match(atStopTiming.subline, /Ya estás en la parada/);
+
+    // Sin datos en vivo: informa igualmente el tiempo de caminata a la parada sin inventar horario
+    const noDataRoute = {
+        id: 'train-urquiza',
+        type: 'train',
+        legs: [
+            { mode: 'walk', distanceMeters: 320, durationMin: 4 },
+            { mode: 'train', lineId: 'urquiza', lineName: 'Tren Urquiza', boardStopId: 'U1', boardStopName: 'Lacroze' }
+        ]
+    };
+    const noDataTiming = app.computeRouteDepartureTiming(noDataRoute, nowMs);
+    assert.equal(noDataTiming.status, 'no-data');
+    assert.equal(noDataTiming.walkToStopMin, 4);
+    assert.equal(noDataTiming.leaveInMin, null);
+    assert.match(noDataTiming.headline, /4 min a pie/);
+});

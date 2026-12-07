@@ -913,10 +913,100 @@ async function handleParadasCercanas(request, url, env, ctx, cors) {
     const version = gtfsVersion(env);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:nearby-stops-v1:${keyLat},${keyLon}:${radiusMeters}`,
+        key: `gtfs:${version}:nearby-stops-v2:${keyLat},${keyLon}:${radiusMeters}`,
         policy: POLICY.gtfs,
         load: () => loadNearbyBusStops(db, { lat, lon }, radiusMeters),
     });
+}
+
+const NEARBY_STOPS_MAX_FETCH = 600;
+const NEARBY_STOPS_MAX_ENRICH = 150;
+const NEARBY_BEARING_FALLBACK_MAX_TRIPS = 12;
+
+function cleanBusHeadsign(rawHeadsign) {
+    let text = fixMojibake(String(rawHeadsign || '')).replaceAll(/\s+/g, ' ').trim();
+    if (!text) return '';
+    // Quita prefijos de ramal típicos del GTFS del GCBA ("C - Estación Vicente López", "A - a Constitución").
+    text = text.replace(/^(?:ramal\s+)?[a-z0-9]{1,3}\s*[-–:]\s+/i, '').trim();
+    text = text.replace(/^(?:hacia|hasta|a)\s+/i, '').trim();
+    if (!text) return '';
+    if (text === text.toUpperCase() && /[A-ZÁÉÍÓÚÑ]/.test(text)) {
+        const lowerWords = new Set(['a', 'al', 'de', 'del', 'el', 'en', 'la', 'las', 'los', 'por', 'y']);
+        text = text.toLowerCase().split(' ').map((word, index) => {
+            if (!word) return word;
+            if (index > 0 && lowerWords.has(word)) return word;
+            return word[0].toUpperCase() + word.slice(1);
+        }).join(' ');
+    }
+    return text;
+}
+
+function isCrypticHeadsign(label) {
+    // Ej. "Alto A", "Bajo C", "R1" son códigos internos de ramal; se priorizan destinos reales si existen.
+    return /^(?:alto|bajo)\s+[a-z0-9]{1,2}$/i.test(label) || label.length <= 2;
+}
+
+function normalizeDestinationKey(label) {
+    return String(label || '')
+        .normalize('NFD')
+        .replaceAll(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
+        .replaceAll(/[^a-z0-9]+/g, ' ')
+        .trim();
+}
+
+function bearingDegrees(from, to) {
+    const rad = value => value * Math.PI / 180;
+    const lat1 = rad(from.lat);
+    const lat2 = rad(to.lat);
+    const dLon = rad(to.lon - from.lon);
+    const y = Math.sin(dLon) * Math.cos(lat2);
+    const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+    if (x === 0 && y === 0) return null;
+    return ((Math.atan2(y, x) * 180 / Math.PI) + 360) % 360;
+}
+
+function addBearingSample(vectorsByStopId, stopId, from, to, weight = 1) {
+    if (!from || !to) return false;
+    const dist = distanceMeters(from, to);
+    if (!Number.isFinite(dist) || dist < 15 || dist > 1800) return false;
+    const deg = bearingDegrees(from, to);
+    if (deg === null) return false;
+    const rad = deg * Math.PI / 180;
+    let acc = vectorsByStopId.get(stopId);
+    if (!acc) {
+        acc = { sin: 0, cos: 0, weight: 0 };
+        vectorsByStopId.set(stopId, acc);
+    }
+    acc.sin += Math.sin(rad) * weight;
+    acc.cos += Math.cos(rad) * weight;
+    acc.weight += weight;
+    return true;
+}
+
+function finalizeStopBearing(acc) {
+    if (!acc || acc.weight <= 0) return null;
+    const coherence = Math.hypot(acc.sin, acc.cos) / acc.weight;
+    if (coherence < 0.45) return null;
+    return Math.round(((Math.atan2(acc.sin, acc.cos) * 180 / Math.PI) + 360) % 360) % 360;
+}
+
+function serializeStopDestinations(byBaseLine) {
+    if (!byBaseLine || byBaseLine.size === 0) return {};
+    const result = {};
+    for (const [baseLine, entries] of byBaseLine) {
+        const ranked = [...entries.values()].sort((a, b) => {
+            if (a.cryptic !== b.cryptic) return a.cryptic ? 1 : -1;
+            if (b.count !== a.count) return b.count - a.count;
+            return a.label.localeCompare(b.label, 'es');
+        });
+        const nonCryptic = ranked.filter(item => !item.cryptic);
+        const picked = (nonCryptic.length > 0 ? nonCryptic : ranked)
+            .slice(0, 2)
+            .map(item => item.label);
+        if (picked.length > 0) result[baseLine] = picked;
+    }
+    return result;
 }
 
 async function loadNearbyBusStops(db, center, radiusMeters) {
@@ -928,7 +1018,7 @@ async function loadNearbyBusStops(db, center, radiusMeters) {
         SELECT stop_id, stop_name, stop_lat AS lat, stop_lon AS lon
         FROM stops
         WHERE stop_lat BETWEEN ?1 AND ?2 AND stop_lon BETWEEN ?3 AND ?4
-        LIMIT 180
+        LIMIT ${NEARBY_STOPS_MAX_FETCH}
     `).bind(
         center.lat - latDelta,
         center.lat + latDelta,
@@ -946,35 +1036,153 @@ async function loadNearbyBusStops(db, center, radiusMeters) {
         }))
         .filter(stop => Number.isFinite(stop.lat) && Number.isFinite(stop.lon) && stop.distance <= radiusMeters)
         .sort((a, b) => a.distance - b.distance)
-        .slice(0, D1_MAX_PARAMS);
+        .slice(0, NEARBY_STOPS_MAX_ENRICH);
 
     if (inRadius.length === 0) {
         return jsonEntry({ stops: [] }, 200, stats);
     }
- 
-    const stopIds = inRadius.map(stop => stop.id);
-    const placeholders = stopIds.map((_, index) => `?${index + 1}`).join(', ');
-    const linesRes = await runD1(stats, db.prepare(`
-        SELECT DISTINCT st.stop_id, r.route_short_name
-        FROM stop_times st
-        JOIN trips t ON t.trip_id = st.trip_id
-        JOIN routes r ON r.route_id = t.route_id
-        WHERE st.stop_id IN (${placeholders})
-    `).bind(...stopIds));
 
+    const stopById = new Map(inRadius.map(stop => [stop.id, stop]));
+    const stopIds = inRadius.map(stop => stop.id);
     const linesByStopId = new Map();
-    for (const row of linesRes.results || []) {
-        const stopId = String(row.stop_id);
-        const shortName = fixMojibake(String(row.route_short_name || '').trim());
-        if (!shortName) continue;
-        if (!linesByStopId.has(stopId)) linesByStopId.set(stopId, new Set());
-        linesByStopId.get(stopId).add(shortName);
+    const destinationsByStopId = new Map();
+    const tripVisits = new Map();
+    const sampleTripByStopId = new Map();
+
+    for (let i = 0; i < stopIds.length; i += D1_MAX_PARAMS) {
+        const chunk = stopIds.slice(i, i + D1_MAX_PARAMS);
+        const placeholders = chunk.map((_, index) => `?${index + 1}`).join(', ');
+        const linesRes = await runD1(stats, db.prepare(`
+            SELECT st.stop_id, st.trip_id, st.stop_sequence,
+                   r.route_short_name, t.trip_headsign
+            FROM stop_times st
+            JOIN trips t ON t.trip_id = st.trip_id
+            JOIN routes r ON r.route_id = t.route_id
+            WHERE st.stop_id IN (${placeholders})
+        `).bind(...chunk));
+
+        for (const row of linesRes.results || []) {
+            const stopId = String(row.stop_id);
+            const shortName = fixMojibake(String(row.route_short_name || '').trim());
+            if (!shortName) continue;
+
+            if (!linesByStopId.has(stopId)) linesByStopId.set(stopId, new Set());
+            linesByStopId.get(stopId).add(shortName);
+
+            const headsign = cleanBusHeadsign(row.trip_headsign);
+            if (headsign) {
+                const baseLine = baseBusLineKey(shortName);
+                const destKey = normalizeDestinationKey(headsign);
+                if (baseLine && destKey) {
+                    let byBaseLine = destinationsByStopId.get(stopId);
+                    if (!byBaseLine) {
+                        byBaseLine = new Map();
+                        destinationsByStopId.set(stopId, byBaseLine);
+                    }
+                    let entries = byBaseLine.get(baseLine);
+                    if (!entries) {
+                        entries = new Map();
+                        byBaseLine.set(baseLine, entries);
+                    }
+                    const existing = entries.get(destKey);
+                    if (existing) {
+                        existing.count += 1;
+                    } else {
+                        entries.set(destKey, {
+                            label: headsign,
+                            count: 1,
+                            cryptic: isCrypticHeadsign(headsign),
+                        });
+                    }
+                }
+            }
+
+            const tripId = row.trip_id !== null && row.trip_id !== undefined ? String(row.trip_id) : '';
+            const seq = Number(row.stop_sequence);
+            if (tripId && Number.isFinite(seq)) {
+                if (!sampleTripByStopId.has(stopId)) sampleTripByStopId.set(stopId, tripId);
+                let visits = tripVisits.get(tripId);
+                if (!visits) {
+                    visits = [];
+                    tripVisits.set(tripId, visits);
+                }
+                visits.push({ stopId, seq });
+            }
+        }
+    }
+
+    // Estima el rumbo de cada parada con las paradas contiguas del mismo trip ya presentes en el radio.
+    const bearingVectors = new Map();
+    for (const visits of tripVisits.values()) {
+        if (visits.length < 2) continue;
+        visits.sort((a, b) => a.seq - b.seq);
+        for (let i = 0; i < visits.length; i += 1) {
+            const current = stopById.get(visits[i].stopId);
+            if (!current) continue;
+            let oriented = false;
+            for (let j = i + 1; j < visits.length; j += 1) {
+                const seqGap = visits[j].seq - visits[i].seq;
+                if (seqGap <= 0) continue;
+                const next = stopById.get(visits[j].stopId);
+                if (addBearingSample(bearingVectors, visits[i].stopId, current, next, seqGap === 1 ? 2 : 1)) {
+                    oriented = true;
+                    break;
+                }
+            }
+            if (!oriented) {
+                for (let j = i - 1; j >= 0; j -= 1) {
+                    const seqGap = visits[i].seq - visits[j].seq;
+                    if (seqGap <= 0) continue;
+                    const prev = stopById.get(visits[j].stopId);
+                    if (addBearingSample(bearingVectors, visits[i].stopId, prev, current, seqGap === 1 ? 2 : 1)) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    // Para paradas en el borde del radio sin vecina en el mismo trip, consulta 1 trip representativo.
+    const unorientedStops = inRadius.filter(stop =>
+        linesByStopId.has(stop.id) && !bearingVectors.has(stop.id) && sampleTripByStopId.has(stop.id)
+    );
+    if (unorientedStops.length > 0) {
+        const fallbackTripIds = [...new Set(unorientedStops.map(stop => sampleTripByStopId.get(stop.id)))]
+            .slice(0, NEARBY_BEARING_FALLBACK_MAX_TRIPS);
+        if (fallbackTripIds.length > 0) {
+            const tripStops = await loadStopsForTrips(db, stats, fallbackTripIds);
+            const stopsByTrip = new Map();
+            for (const row of tripStops) {
+                if (!stopsByTrip.has(row.trip_id)) stopsByTrip.set(row.trip_id, []);
+                stopsByTrip.get(row.trip_id).push(row);
+            }
+            for (const stop of unorientedStops) {
+                const list = stopsByTrip.get(sampleTripByStopId.get(stop.id));
+                if (!list || list.length < 2) continue;
+                const idx = list.findIndex(item => String(item.stop_id) === stop.id);
+                if (idx < 0) continue;
+                let oriented = false;
+                for (let j = idx + 1; j < list.length; j += 1) {
+                    if (addBearingSample(bearingVectors, stop.id, list[idx], list[j], 2)) {
+                        oriented = true;
+                        break;
+                    }
+                }
+                if (!oriented) {
+                    for (let j = idx - 1; j >= 0; j -= 1) {
+                        if (addBearingSample(bearingVectors, stop.id, list[j], list[idx], 2)) break;
+                    }
+                }
+            }
+        }
     }
 
     const stops = inRadius
         .map(stop => ({
             ...stop,
+            bearing: finalizeStopBearing(bearingVectors.get(stop.id)),
             lines: [...(linesByStopId.get(stop.id) || [])],
+            destinations: serializeStopDestinations(destinationsByStopId.get(stop.id)),
         }))
         .filter(stop => stop.lines.length > 0);
 
@@ -1001,7 +1209,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     const version = gtfsVersion(env);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v6:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v7:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(db, origin, destination, maxWalkMeters),
     });
@@ -1452,9 +1660,13 @@ function buildBusTransferRouteOption(option, shapes, origin, destination) {
         summaryPills.push({ icon: '🚶', text: `${walkToMinutes} min`, color: '#64748b' });
     }
 
+    const firstDirectionId = parseDirectionId(option.boarding.direction_id);
+    const firstApproachCoords = buildBusApproachCoords(firstShape, firstStart, option.boardStop);
     legs.push({
         mode: 'bus', lineName: `Línea ${firstLine}`, durationMin: firstMinutes,
         distanceMeters: firstDistance, headsign: fixMojibake(option.boarding.trip_headsign || ''),
+        ...(firstDirectionId !== null ? { directionId: firstDirectionId } : {}),
+        ...(firstApproachCoords.length >= 2 ? { approachCoords: firstApproachCoords } : {}),
         fromName: option.boardStop.name, toName: transferName, coords: firstCoords,
         stops: option.firstTripStops
             .filter(stop => stop.stop_sequence >= option.boarding.stop_sequence
@@ -1468,9 +1680,13 @@ function buildBusTransferRouteOption(option, shapes, origin, destination) {
     steps.push({ icon: '🚌', text: `Tomar Línea ${firstLine} en ${option.boardStop.name} y bajar en ${transferName} (~${firstMinutes} min)` });
     summaryPills.push({ icon: '🚌', text: `Línea ${firstLine}`, color: '#f59e0b' });
 
+    const secondDirectionId = parseDirectionId(option.secondBoarding.direction_id);
+    const secondApproachCoords = buildBusApproachCoords(secondShape, secondStart, option.transferStop);
     legs.push({
         mode: 'bus', lineName: `Línea ${secondLine}`, durationMin: secondMinutes,
         distanceMeters: secondDistance, headsign: fixMojibake(option.secondBoarding.trip_headsign || ''),
+        ...(secondDirectionId !== null ? { directionId: secondDirectionId } : {}),
+        ...(secondApproachCoords.length >= 2 ? { approachCoords: secondApproachCoords } : {}),
         fromName: transferName, toName: option.alightStop.name, coords: secondCoords,
         stops: option.secondStops
             .filter(stop => stop.stop_sequence >= option.secondBoarding.stop_sequence
@@ -1637,6 +1853,8 @@ function buildBusRouteOption(option, shapes, origin, destination) {
         summaryPills.push({ icon: '🚶', text: `${walkToStopMinutes} min`, color: '#64748b' });
     }
 
+    const directionId = parseDirectionId(boarding.direction_id);
+    const approachCoords = buildBusApproachCoords(shape, startIndex, boardStop);
     legs.push({
         mode: 'bus',
         lineName,
@@ -1644,6 +1862,8 @@ function buildBusRouteOption(option, shapes, origin, destination) {
         durationMin: busMinutes,
         distanceMeters: busDistance,
         headsign,
+        ...(directionId !== null ? { directionId } : {}),
+        ...(approachCoords.length >= 2 ? { approachCoords } : {}),
         fromName: boardingName,
         toName: alightingName,
         coords: busCoords,
@@ -1680,6 +1900,48 @@ function buildBusRouteOption(option, shapes, origin, destination) {
         estimated: true,
     };
     return route;
+}
+
+function parseDirectionId(value) {
+    if (value === null || value === undefined || value === '') return null;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+}
+
+// Tramo previo del shape que lleva hasta la parada de ascenso (máx. 6 km y ~40 puntos)
+// para estimar en el cliente en cuántos minutos llega el próximo colectivo en vivo.
+function buildBusApproachCoords(shape, startIndex, boardStop, maxMeters = 6000, maxPoints = 40) {
+    if (!Array.isArray(shape) || startIndex <= 0 || !boardStop) return [];
+    const collected = [];
+    let accumulated = 0;
+    let prev = { lat: Number(boardStop.lat), lon: Number(boardStop.lon) };
+    if (!Number.isFinite(prev.lat) || !Number.isFinite(prev.lon)) return [];
+
+    collected.push([prev.lat, prev.lon]);
+    for (let i = startIndex; i >= 0; i -= 1) {
+        const pt = shape[i];
+        const lat = Number(pt?.lat);
+        const lon = Number(pt?.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const step = distanceMeters({ lat, lon }, prev);
+        if (step < 1) continue;
+        collected.push([lat, lon]);
+        accumulated += step;
+        prev = { lat, lon };
+        if (accumulated >= maxMeters) break;
+    }
+    if (collected.length < 2) return [];
+    collected.reverse();
+    if (collected.length <= maxPoints) return collected;
+
+    const sampled = [];
+    const lastIdx = collected.length - 1;
+    const step = lastIdx / (maxPoints - 1);
+    for (let i = 0; i < maxPoints - 1; i += 1) {
+        sampled.push(collected[Math.round(i * step)]);
+    }
+    sampled.push(collected[lastIdx]);
+    return sampled;
 }
 
 function nearestShapePointIndex(shape, stop) {
