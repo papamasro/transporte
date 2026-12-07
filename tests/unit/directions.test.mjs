@@ -1062,3 +1062,72 @@ test('computeRouteDepartureTiming cubre respaldo geométrico de colectivo sin ap
     assert.equal(noDataTiming.leaveInMin, null);
     assert.match(noDataTiming.headline, /4 min a pie/);
 });
+
+test('computeDirectionsRoutes limita los resultados a las 3 mejores opciones y acepta otro ramal de la misma línea en aproximación', async () => {
+    const nowMs = Date.UTC(2026, 11, 6, 15, 0, 0);
+    const nowTs = Math.floor(nowMs / 1000);
+    const makeBus = (id, line, durationMin) => ({
+        id,
+        type: 'bus',
+        title: `Línea ${line}`,
+        durationMin,
+        distanceMeters: 4500,
+        summaryPills: [{ icon: '🚌', text: `Línea ${line}`, color: '#f59e0b' }],
+        legs: [
+            { mode: 'walk', durationMin: 3, distanceMeters: 240, coords: [[-34.602, -58.385], [-34.601, -58.385]] },
+            {
+                mode: 'bus',
+                lineName: `Línea ${line}`,
+                directionId: 0,
+                durationMin: durationMin - 5,
+                distanceMeters: 4000,
+                fromName: 'Parada A',
+                toName: 'Parada B',
+                approachCoords: [[-34.611, -58.385], [-34.601, -58.385]],
+                coords: [[-34.601, -58.385], [-34.585, -58.385]],
+                stops: [
+                    { name: 'Parada A', lat: -34.601, lon: -58.385, role: 'board' },
+                    { name: 'Parada B', lat: -34.585, lon: -58.385, role: 'alight' }
+                ]
+            },
+            { mode: 'walk', durationMin: 2, distanceMeters: 160, coords: [[-34.585, -58.385], [-34.584, -58.385]] }
+        ],
+        steps: [{ icon: '🚌', text: `Tomar Línea ${line}` }]
+    });
+
+    const { app } = createDirectionsApp({
+        subteStatic: { lines: {}, stations: {} },
+        trainStatic: { lines: {}, stations: {} },
+        bike: [],
+        bus: [
+            // Ramal 39B acercándose sobre el tramo de Línea 39E
+            { id: 'v39b', route_short_name: '39B', direction: 0, latitude: -34.611, longitude: -58.385, speed: 0, timestamp: nowTs }
+        ]
+    }, {
+        APP_CONFIG: { PATHS: { busRoutePlan: '/planificar-colectivo' } },
+        fetchAPI: async () => ({
+            success: true,
+            data: {
+                routes: [
+                    makeBus('b1', '39E', 22),
+                    makeBus('b2', '60A', 26),
+                    makeBus('b3', '152A', 30),
+                    makeBus('b4', '12A', 34)
+                ]
+            }
+        })
+    });
+
+    const routes = await app.computeDirectionsRoutes(
+        { lat: -34.602, lon: -58.385, label: 'Origen' },
+        { lat: -34.584, lon: -58.385, label: 'Destino' }
+    );
+    assert.equal(routes.length, 3);
+    assert.deepEqual([...routes.map(r => r.title)], ['Línea 39E', 'Línea 60A', 'Línea 152A']);
+
+    const timing = app.computeRouteDepartureTiming(routes[0], nowMs);
+    assert.equal(timing.source, 'gps');
+    assert.equal(timing.nextArrivalMin, 5);
+    assert.equal(timing.walkToStopMin, 3);
+    assert.equal(timing.leaveInMin, 2);
+});
