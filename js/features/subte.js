@@ -1,3 +1,5 @@
+import { normalizeText, getBaseStopId, isSuspiciousTripRealtime } from '../shared/utils.js';
+
         function buildSubteForecastIndex(forecastData) {
             const byBaseStop = {};
             const byName = {};

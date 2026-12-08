@@ -16,6 +16,7 @@ import './app/status-banners.js';
 import './app/actions.js';
 
 import './features/subte.js';
+import './features/markers/bus-routes-data.js';
 import './features/markers-bus-overlay.js';
 import './features/markers-ui.js';
 import './features/markers/bus-clusters.js';
@@ -38,6 +39,8 @@ import './features/nearby/ui.js';
 
 import './features/directions/state.js';
 import './features/directions/geocoder.js';
+import './features/directions/scoring.js';
+import './features/directions/bike-router.js';
 import './features/directions/router.js';
 import './features/directions/router-extras.js';
 import './features/directions/timing.js';

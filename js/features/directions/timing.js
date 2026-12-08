@@ -1,4 +1,9 @@
 // Arribos en vivo (GPS colectivos, subte, tren) y cálculo de cuándo salir para llegar justo.
+import { haversineMeters, projectPointOntoPolyline, computeBearingDeg, angleDiffDeg } from '../../shared/geo.js';
+import { formatDistanceText, parseBusLineParts } from '../../shared/format.js';
+import { escapeHtml, normalizeText, getBaseStopId } from '../../shared/utils.js';
+import { directionsState } from './state.js';
+
 // ─── Arribos en vivo y cálculo de "cuándo salir para llegar justo" ───────────
 
 const BUS_COMMERCIAL_SPEED_MS = 220 / 60; // ~13.2 km/h promedio AMBA (consistente con el planificador)
@@ -10,8 +15,8 @@ const BUS_PASSED_TOLERANCE_M = 60;
 const DIRECTIONS_TIMING_TICK_MS = 15000;
 
 function normalizeDirectionStationKey(name) {
-    if (typeof canonicalStationKey === 'function') return canonicalStationKey(name);
-    return typeof normalizeText === 'function' ? normalizeText(name) : String(name || '').toLowerCase().trim();
+    if (typeof globalThis.canonicalStationKey === 'function') return globalThis.canonicalStationKey(name);
+    return normalizeText(name);
 }
 
 function stationDestinationMatchesList(destName, candidateNames) {

@@ -1,4 +1,8 @@
 // Interpolación, iconos y ticker en vivo para formaciones de trenes.
+import { computeBearingDeg } from '../../shared/geo.js';
+import { formatTimestamp } from '../../shared/format.js';
+import { normalizeText, escapeHtml, safeCssColor } from '../../shared/utils.js';
+
 const LIVE_TRAIN_MAX_ETA_SEC = 360;
 const LIVE_TRAIN_DEFAULT_SEGMENT_SEC = 240;
 const LIVE_TRAIN_TICK_MS = 5000;

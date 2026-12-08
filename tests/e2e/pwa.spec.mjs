@@ -247,3 +247,32 @@ test('guía de instalación: muestra pasos específicos en iPhone (Safari y WebV
     await page.locator('#install-guide-done').click();
     await expect(overlay).toHaveClass(/hidden/);
 });
+
+test('CSP estricta: bloquea scripts inline y no permite unsafe-inline en script-src', async ({ page }) => {
+    await bootApp(page, { waitForBuses: false });
+    const csp = await page.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute('content');
+    expect(csp).toBeTruthy();
+    const scriptDirective = csp.split(';').map(s => s.trim()).find(s => s.startsWith('script-src'));
+    expect(scriptDirective).toBeTruthy();
+    expect(scriptDirective).not.toContain('unsafe-inline');
+    expect(scriptDirective).not.toContain('unsafe-eval');
+
+    const result = await page.evaluate(() => new Promise(resolve => {
+        let violated = false;
+        const onViolation = event => {
+            if (event.effectiveDirective.startsWith('script-src')) violated = true;
+        };
+        document.addEventListener('securitypolicyviolation', onViolation, { once: true });
+        globalThis.__cspInlineRan = false;
+        const s = document.createElement('script');
+        s.textContent = 'globalThis.__cspInlineRan = true;';
+        document.head.appendChild(s);
+        setTimeout(() => {
+            document.removeEventListener('securitypolicyviolation', onViolation);
+            s.remove();
+            resolve({ ran: globalThis.__cspInlineRan, violated });
+        }, 50);
+    }));
+    expect(result.ran).toBe(false);
+    expect(result.violated).toBe(true);
+});

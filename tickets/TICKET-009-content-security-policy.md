@@ -2,7 +2,7 @@
 
 - **Componente:** `index.html`
 - **Severidad:** 🟡 Media
-- **Estado:** ⏳ Pendiente
+- **Estado:** ✅ Resuelto
 
 ---
 

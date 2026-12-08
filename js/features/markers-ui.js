@@ -1,3 +1,8 @@
+import { computeBearingDeg } from '../shared/geo.js';
+import { formatDistanceText, formatTimestamp } from '../shared/format.js';
+import { escapeHtml, getColor, normalizeLineToken, normalizeText, safeCssColor } from '../shared/utils.js';
+import { getSubteStationForecast } from './subte.js';
+
 function getStationIconSize(zoom) {
     if (zoom <= 12) return 16;
     if (zoom <= 14) return 14;
@@ -199,8 +204,8 @@ function buildBusStopCardHtml(stop, options = {}) {
     const rawName = (stop?.name || stop?.nombre || 'Parada de colectivo').toString().trim() || 'Parada de colectivo';
     const stopName = formatBusStopName(rawName);
     const lines = normalizeBusStopBaseLines(stop?.lines);
-    const distanceText = Number.isFinite(Number(stop?.distance)) && typeof formatDistance === 'function'
-        ? ` · ${formatDistance(stop.distance)}`
+    const distanceText = Number.isFinite(Number(stop?.distance))
+        ? ` · ${formatDistanceText(stop.distance)}`
         : '';
     const subtitle = `Parada de colectivo${distanceText}`;
     const dirInfo = formatBusStopDirection(stop?.bearing);

@@ -7,9 +7,15 @@ const COMPOSITE_EXPANSIONS = {
     'js/shared/utils.js': ['js/shared/geo.js', 'js/shared/format.js', 'js/shared/device.js', 'js/shared/utils.js'],
     'js/app/ui.js': ['js/shared/geo.js', 'js/shared/format.js', 'js/shared/device.js', 'js/app/ui.js', 'js/app/pwa-install.js', 'js/app/location.js', 'js/app/location-prompt.js'],
     'js/app/bootstrap.js': ['js/app/store.js', 'js/app/sw-updater.js', 'js/app/polling.js', 'js/app/bootstrap.js'],
+    'js/features/markers-bus-overlay.js': [
+        'js/features/markers/bus-routes-data.js',
+        'js/features/markers-bus-overlay.js'
+    ],
     'js/features/directions.js': [
         'js/features/directions/state.js',
         'js/features/directions/geocoder.js',
+        'js/features/directions/scoring.js',
+        'js/features/directions/bike-router.js',
         'js/features/directions/router.js',
         'js/features/directions/router-extras.js',
         'js/features/directions/timing.js',
@@ -49,7 +55,8 @@ function expandPaths(paths) {
 function stripEsmSyntax(source) {
     return source
         .replace(/^export\s*\{[\s\S]*?\};\s*$/gm, '')
-        .replace(/^import\s+[^;\n]+;\s*$/gm, '');
+        .replace(/^import\s+[\s\S]*?from\s+['"][^'"]+['"];\s*$/gm, '')
+        .replace(/^import\s+['"][^'"]+['"];\s*$/gm, '');
 }
 
 export function loadScripts(paths, globals = {}) {

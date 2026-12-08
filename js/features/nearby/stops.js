@@ -1,4 +1,8 @@
 // Agrupado geométrico de paradas cercanas por esquina/sentido y consulta al worker.
+import { haversineMeters, angleDiffDeg, parseFiniteBearing, offsetLatLonByMeters, parseLatLon } from '../../shared/geo.js';
+import { normalizeText } from '../../shared/utils.js';
+import { parseBusStopAddress, cleanBusStopHeadsign, normalizeBusStopBaseLines, computeStopBearing } from '../markers-ui.js';
+
 const NEARBY_STOP_MERGE_RADIUS_METERS = 45;
 const NEARBY_STOP_SAME_STREET_MERGE_METERS = 75;
 const NEARBY_STOP_CROSS_STREET_MERGE_METERS = 30;

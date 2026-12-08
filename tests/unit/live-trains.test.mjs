@@ -1,17 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { loadScripts } from './load-scripts.mjs';
-
-function loadTrainMarkers() {
-    return loadScripts([
-        'js/shared/utils.js',
-        'js/app/feature-flags.js',
-        'js/features/markers.js'
-    ], {
-        APP_CONFIG: {},
-        cache: { trainArrivalsByStation: {} }
-    });
-}
+import { computeLiveTrainsForLine, formatShortTrainDestination } from '../../js/features/markers/train-live.js';
 
 const STATIONS = [
     { id: 'S0', name: 'Retiro', lat: -34.590, lon: -58.375 },
@@ -23,7 +12,6 @@ const STATIONS = [
 const LINE = { short: 'Mitre', name: 'Línea Mitre', color: '#0ea5e9' };
 
 test('deduplica por número de formación y descarta trenes a más de 6 min', () => {
-    const app = loadTrainMarkers();
     const nowTs = 1_793_750_000;
     const arrivalsByStation = {
         S1: {
@@ -45,7 +33,7 @@ test('deduplica por número de formación y descarta trenes a más de 6 min', ()
         }
     };
 
-    const trains = app.computeLiveTrainsForLine('mitre', LINE, STATIONS, arrivalsByStation, nowTs);
+    const trains = computeLiveTrainsForLine('mitre', LINE, STATIONS, arrivalsByStation, nowTs);
     assert.equal(trains.length, 1);
     assert.equal(trains[0].info.numero, '3010');
     assert.equal(trains[0].info.stationName, 'Lisandro de la Torre');
@@ -57,7 +45,6 @@ test('deduplica por número de formación y descarta trenes a más de 6 min', ()
 });
 
 test('ubica el tren del lado correcto cuando circula en sentido inverso (hacia cabecera inicial)', () => {
-    const app = loadTrainMarkers();
     const nowTs = 1_793_750_000;
     const arrivalsByStation = {
         S1: {
@@ -76,7 +63,7 @@ test('ubica el tren del lado correcto cuando circula en sentido inverso (hacia c
         }
     };
 
-    const trains = app.computeLiveTrainsForLine('mitre', LINE, STATIONS, arrivalsByStation, nowTs);
+    const trains = computeLiveTrainsForLine('mitre', LINE, STATIONS, arrivalsByStation, nowTs);
     assert.equal(trains.length, 1);
     // Va hacia Retiro (S0): viene desde Belgrano C (S2, -34.558) hacia S1 (-34.570).
     assert.ok(trains[0].lat > STATIONS[1].lat && trains[0].lat < STATIONS[2].lat);
@@ -84,8 +71,7 @@ test('ubica el tren del lado correcto cuando circula en sentido inverso (hacia c
 });
 
 test('abrevia destinos largos de tren para el chip del mapa', () => {
-    const app = loadTrainMarkers();
-    assert.equal(app.formatShortTrainDestination('Plaza Constitución'), 'Constitución');
-    assert.equal(app.formatShortTrainDestination('José León Suárez'), 'J. L. Suárez');
-    assert.equal(app.formatShortTrainDestination('Sin destino'), '');
+    assert.equal(formatShortTrainDestination('Plaza Constitución'), 'Constitución');
+    assert.equal(formatShortTrainDestination('José León Suárez'), 'J. L. Suárez');
+    assert.equal(formatShortTrainDestination('Sin destino'), '');
 });

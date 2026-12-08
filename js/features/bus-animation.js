@@ -1,4 +1,7 @@
 // Animación de colectivos de la capa principal (markerStores.bus de markers.js).
+import { haversineMeters, computeBearingDeg } from '../shared/geo.js';
+import { prefersReducedMotion } from '../shared/device.js';
+import { getVehicleUniqueKey, getVehicleCoordinates, getVehicleBearing } from './markers-bus-overlay.js';
 //
 // Cada snapshot nuevo arranca, por marker, un tramo desde la posición mostrada hasta la reportada con
 // duración ≈ intervalo medido entre snapshots: el marker nunca salta (va ~1 intervalo detrás del dato).

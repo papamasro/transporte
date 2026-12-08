@@ -1,4 +1,8 @@
 // Búsqueda híbrida de direcciones y estaciones (USIG AMBA + Photon OSM) y reverse-geocoding.
+import { isInsideAmba, haversineMeters } from '../../shared/geo.js';
+import { normalizeText, escapeHtml } from '../../shared/utils.js';
+import { directionsState } from './state.js';
+
 async function reverseGeocodePoint(lat, lon, field) {
     if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
     directionsState.reverseAbort[field]?.abort();
@@ -121,8 +125,7 @@ function prepareUsigQuery(rawQuery) {
 }
 
 function isInsideAmbaCoords(lat, lon) {
-    return Number.isFinite(lat) && Number.isFinite(lon)
-        && lat >= -35.2 && lat <= -34.0 && lon >= -59.3 && lon <= -57.8;
+    return isInsideAmba(lat, lon);
 }
 
 function buildUsigSubtitle(item) {

@@ -75,11 +75,12 @@ function getBusDisplayLine(vehicle) {
 function getColor(type, line) {
     if (type === 'bike') return '#10b981';
     const safeLine = (line || 'default').toString();
-    if (lineColors[safeLine]) return lineColors[safeLine];
+    const colors = globalThis.lineColors || (globalThis.lineColors = {});
+    if (colors[safeLine]) return colors[safeLine];
     let hash = 0;
     for (let i = 0; i < safeLine.length; i++) hash = (safeLine.codePointAt(i) || 0) + ((hash << 5) - hash);
-    lineColors[safeLine] = `hsl(${Math.abs(hash % 360)}, 65%, 45%)`;
-    return lineColors[safeLine];
+    colors[safeLine] = `hsl(${Math.abs(hash % 360)}, 65%, 45%)`;
+    return colors[safeLine];
 }
 
 function normalizeText(value) {

@@ -1,0 +1,177 @@
+// Ranking, deduplicación, etiquetado y normalización de tramos de colectivos para Cómo llegar.
+import { haversineMeters } from '../../shared/geo.js';
+import { formatDistanceText } from '../../shared/format.js';
+import { getColor } from '../../shared/utils.js';
+import { getMaxWalkPathMeters, getRouteTotalWalkMeters } from './state.js';
+
+function getRouteBusLinesKey(route) {
+    const busLegs = (route?.legs || []).filter(l => l.mode === 'bus');
+    if (busLegs.length === 0) return route?.title || route?.id || 'bus';
+    return busLegs.map(l => {
+        const name = l.lineName || '';
+        const digits = name.replace(/[^0-9]/g, '');
+        return digits || name.toLowerCase().replace(/línea\s*/, '').trim();
+    }).join('+');
+}
+
+function getBusFinalWalkMaxMeters() {
+    return getMaxWalkPathMeters();
+}
+
+function getBusLegColor(leg) {
+    const lineName = (leg?.lineName || '').replace(/^Línea\s*/i, '').trim();
+    const colorFn = typeof getColor === 'function' ? getColor : globalThis.getColor;
+    return typeof colorFn === 'function'
+        ? colorFn('bus', lineName || leg?.lineName)
+        : (leg?.color || '#4f46e5');
+}
+
+function colorBusLegs(route) {
+    let summaryBusIndex = 0;
+    const busLegColors = [];
+    const legs = (route.legs || []).map(leg => {
+        if (leg.mode !== 'bus') return leg;
+        const color = getBusLegColor(leg);
+        busLegColors.push(color);
+        return { ...leg, color };
+    });
+    const summaryPills = (route.summaryPills || []).map(pill => {
+        if (pill.icon !== '🚌') return pill;
+        const color = busLegColors[summaryBusIndex];
+        summaryBusIndex += 1;
+        return color ? { ...pill, color } : pill;
+    });
+    return { ...route, legs, summaryPills };
+}
+
+function getBusLegEndpoint(leg) {
+    const stops = Array.isArray(leg?.stops) ? leg.stops : [];
+    const alightStop = [...stops].reverse().find(stop => stop.role === 'alight');
+    if (Number.isFinite(Number(alightStop?.lat)) && Number.isFinite(Number(alightStop?.lon))) {
+        return [Number(alightStop.lat), Number(alightStop.lon)];
+    }
+    const lastCoordinate = Array.isArray(leg?.coords) ? leg.coords[leg.coords.length - 1] : null;
+    if (Array.isArray(lastCoordinate) && Number.isFinite(Number(lastCoordinate[0])) &&
+        Number.isFinite(Number(lastCoordinate[1]))) {
+        return [Number(lastCoordinate[0]), Number(lastCoordinate[1])];
+    }
+    return null;
+}
+
+function getBusEgressWalkDistance(leg, destination) {
+    const endpoint = getBusLegEndpoint(leg);
+    if (!endpoint) return Infinity;
+    return Math.round(haversineMeters(destination.lat, destination.lon, endpoint[0], endpoint[1]) * 1.25);
+}
+
+function getNearbySingleBusRoute(route, destination) {
+    const busLegs = (route.legs || []).filter(leg => leg.mode === 'bus');
+    if (busLegs.length === 0) return null;
+
+    const firstBusIndex = route.legs.findIndex(leg => leg.mode === 'bus');
+    const firstBusLeg = route.legs[firstBusIndex];
+    const egressDistance = getBusEgressWalkDistance(firstBusLeg, destination);
+    const prefixLegs = route.legs.slice(0, firstBusIndex).filter(leg => leg.mode === 'walk');
+    const prefixWalkDistance = prefixLegs.reduce((sum, leg) => sum + (Number(leg.distanceMeters) || 0), 0);
+    if (prefixWalkDistance + egressDistance > getBusFinalWalkMaxMeters()) return null;
+    if (busLegs.length === 1) return route;
+
+    const endpoint = getBusLegEndpoint(firstBusLeg);
+    if (!endpoint) return null;
+    const endName = firstBusLeg.toName ||
+        [...(firstBusLeg.stops || [])].reverse().find(stop => stop.role === 'alight')?.name ||
+        'Parada de bajada';
+    const walkDuration = egressDistance > 0 ? Math.max(1, Math.round(egressDistance / 80)) : 0;
+    const finalWalk = egressDistance >= 30 ? {
+        mode: 'walk',
+        distanceMeters: egressDistance,
+        durationMin: walkDuration,
+        fromName: endName,
+        toName: destination.label || 'Destino',
+        coords: [endpoint, [destination.lat, destination.lon]]
+    } : null;
+    const legs = [
+        ...prefixLegs,
+        { ...firstBusLeg, toName: endName },
+        ...(finalWalk ? [finalWalk] : [])
+    ];
+    const lineName = firstBusLeg.lineName || 'Colectivo';
+    const busColor = firstBusLeg.color || getBusLegColor(firstBusLeg);
+    const busStepIndex = (route.steps || []).findIndex(step => step.icon === '🚌');
+    const steps = busStepIndex >= 0
+        ? route.steps.slice(0, busStepIndex + 1).filter(step => step.icon !== '🔁')
+        : [{ icon: '🚌', text: `Tomar ${lineName} hasta ${endName}` }];
+    if (finalWalk) {
+        steps.push({
+            icon: '🚶',
+            text: `Bajar en ${endName} y caminar ${formatDistanceText(egressDistance)} hasta destino (~${walkDuration} min)`
+        });
+    }
+
+    const summaryPills = prefixLegs.map(leg => ({
+        icon: '🚶',
+        text: `${leg.durationMin || 1}m`,
+        color: '#64748b'
+    }));
+    summaryPills.push({ icon: '🚌', text: lineName, color: busColor });
+    if (finalWalk) summaryPills.push({ icon: '🚶', text: `${walkDuration}m`, color: '#64748b' });
+
+    return {
+        ...route,
+        id: `${route.id || 'bus'}-walk-final`,
+        title: lineName,
+        durationMin: prefixLegs.reduce((total, leg) => total + (Number(leg.durationMin) || 0), 0)
+            + (Number(firstBusLeg.durationMin) || 0) + 5 + walkDuration,
+        distanceMeters: legs.reduce((total, leg) => total + (Number(leg.distanceMeters) || 0), 0),
+        summaryPills,
+        legs,
+        steps
+    };
+}
+
+// Penaliza caminar frente a viajar en transporte (~1.2 min equivalentes por cuadra caminada)
+// para priorizar rutas más cómodas cuando los tiempos totales son parecidos.
+function getRouteRankingScore(route) {
+    const durationMin = Number(route?.durationMin) || 0;
+    if (route?.type === 'walk') return durationMin;
+    const walkMeters = getRouteTotalWalkMeters(route);
+    return durationMin + (walkMeters / 100) * 1.2;
+}
+
+function getRouteTransferCount(route) {
+    if (route.type === 'walk') {
+        return route.durationMin > 20 ? 1 : 0;
+    }
+    const transitLegCount = (route.legs || []).filter(leg => leg.mode !== 'walk').length;
+    return Math.max(0, transitLegCount - 1);
+}
+
+function compareDirectionsRoutes(a, b) {
+    return getRouteTransferCount(a) - getRouteTransferCount(b)
+        || getRouteRankingScore(a) - getRouteRankingScore(b)
+        || getRouteTotalWalkMeters(a) - getRouteTotalWalkMeters(b)
+        || (Number(a?.durationMin) || 0) - (Number(b?.durationMin) || 0);
+}
+
+function selectTopDirectionsRoutes(routes, limit = 3) {
+    const sorted = [...(Array.isArray(routes) ? routes : [])].sort(compareDirectionsRoutes);
+    const topRoutes = sorted.slice(0, limit);
+
+    if (topRoutes.length > 0) {
+        const fastestRoute = topRoutes.reduce((fastest, route) =>
+            route.durationMin < fastest.durationMin ? route : fastest);
+        fastestRoute.tag = 'Más rápido';
+        fastestRoute.tagClass = 'card-tag-fastest';
+    }
+    for (let i = 1; i < topRoutes.length; i++) {
+        if (topRoutes[i].type !== 'walk' && getRouteTransferCount(topRoutes[i]) === 0) {
+            topRoutes[i].tag = 'Directo';
+            topRoutes[i].tagClass = 'card-tag-direct';
+            break;
+        }
+    }
+    return topRoutes;
+}
+
+Object.assign(globalThis, { getRouteBusLinesKey, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes });
+export { getRouteBusLinesKey, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes };
