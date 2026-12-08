@@ -27,14 +27,65 @@ jobs:
         run: python3 -m unittest scripts/test_build_static_routes.py
 
       - name: Bajar GTFS y muestra en vivo
+        shell: bash
         env:
           GCBA_CLIENT_ID: ${{ secrets.GCBA_CLIENT_ID }}
           GCBA_CLIENT_SECRET: ${{ secrets.GCBA_CLIENT_SECRET }}
         run: |
-          curl -fsSL --retry 3 --retry-delay 20 --max-time 600 -o "$RUNNER_TEMP/gtfs.zip" \
-            "https://apitransporte.buenosaires.gob.ar/colectivos/feed-gtfs?client_id=$GCBA_CLIENT_ID&client_secret=$GCBA_CLIENT_SECRET"
-          curl -fsSL --retry 3 --retry-delay 20 --max-time 120 -o "$RUNNER_TEMP/live.json" \
-            "https://transporte-be.papamasro.workers.dev/colectivos/vehiclePositionsSimple"
+          set -euo pipefail
+
+          missing=()
+          [ -z "${GCBA_CLIENT_ID:-}" ] && missing+=(GCBA_CLIENT_ID)
+          [ -z "${GCBA_CLIENT_SECRET:-}" ] && missing+=(GCBA_CLIENT_SECRET)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Faltan los secrets del repositorio: ${missing[*]}. Cargalos en Settings → Secrets and variables → Actions."
+            exit 1
+          fi
+
+          gtfs_file="$RUNNER_TEMP/gtfs.zip"
+          live_file="$RUNNER_TEMP/live.json"
+
+          echo "Descargando GTFS desde apitransporte.buenosaires.gob.ar/colectivos/feed-gtfs..."
+          gtfs_status=$(
+            printf 'url = "https://apitransporte.buenosaires.gob.ar/colectivos/feed-gtfs?client_id=%s&client_secret=%s"\n' \
+              "$GCBA_CLIENT_ID" "$GCBA_CLIENT_SECRET" \
+            | curl -sSL --config - --retry 4 --retry-delay 20 --max-time 600 \
+                -H "Accept: application/zip, application/octet-stream, */*" \
+                -o "$gtfs_file" -w "%{http_code}"
+          ) || {
+            echo "::error::Error de red o timeout al descargar GTFS de GCBA."
+            exit 1
+          }
+          if [ "$gtfs_status" != "200" ]; then
+            echo "::error::GCBA /colectivos/feed-gtfs devolvió HTTP $gtfs_status."
+            head -c 400 "$gtfs_file" | tr '\0' ' ' || true
+            echo ""
+            exit 1
+          fi
+          if ! python3 -c "import sys, zipfile; sys.exit(0 if zipfile.is_zipfile(sys.argv[1]) else 1)" "$gtfs_file"; then
+            echo "::error::GCBA devolvió HTTP 200 pero el archivo no es un ZIP válido."
+            head -c 400 "$gtfs_file" | tr '\0' ' ' || true
+            echo ""
+            exit 1
+          fi
+          echo "GTFS descargado OK ($(wc -c < "$gtfs_file") bytes)."
+
+          echo "Descargando muestra en vivo desde el worker..."
+          live_status=$(
+            curl -sSL --retry 3 --retry-delay 20 --max-time 120 \
+              -o "$live_file" -w "%{http_code}" \
+              "https://transporte-be.papamasro.workers.dev/colectivos/vehiclePositionsSimple"
+          ) || {
+            echo "::error::Error de red o timeout al descargar muestra en vivo del worker."
+            exit 1
+          }
+          if [ "$live_status" != "200" ]; then
+            echo "::error::Worker /colectivos/vehiclePositionsSimple devolvió HTTP $live_status."
+            head -c 400 "$live_file" | tr '\0' ' ' || true
+            echo ""
+            exit 1
+          fi
+          echo "Muestra en vivo descargada OK ($(wc -c < "$live_file") bytes)."
 
       # Si el GTFS no corresponde al feed en vivo (route_id renumerados) no se publica.
       - name: Generar data/routes
