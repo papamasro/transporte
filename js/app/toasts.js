@@ -64,3 +64,6 @@ function announce(message) {
 globalThis.showToast = showToast;
 globalThis.dismissToast = dismissToast;
 globalThis.announce = announce;
+
+Object.assign(globalThis, { getToastRegion, dismissToast, showToast, announce, TOAST_DEFAULT_MS, TOAST_MAX_VISIBLE, toastState });
+export { getToastRegion, dismissToast, showToast, announce, TOAST_DEFAULT_MS, TOAST_MAX_VISIBLE, toastState };

@@ -88,3 +88,5 @@
         report('unhandledrejection', message, null, null, null, reason instanceof Error ? reason.stack : null);
     });
 })();
+
+export {};

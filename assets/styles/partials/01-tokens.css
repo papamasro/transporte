@@ -1,0 +1,141 @@
+/* Outfit (variable, SIL OFL 1.1: assets/fonts/outfit/OFL.txt) autoalojada; pesos usados 400-900. */
+@font-face {
+    font-family: 'Outfit';
+    font-style: normal;
+    font-weight: 400 900;
+    font-display: swap;
+    src: url('../fonts/outfit/outfit-latin-ext.woff2') format('woff2');
+    unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+    font-family: 'Outfit';
+    font-style: normal;
+    font-weight: 400 900;
+    font-display: swap;
+    src: url('../fonts/outfit/outfit-latin.woff2') format('woff2');
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+    --bg-light: #eef2f6;
+    --panel-glass: rgba(255, 255, 255, 0.93);
+    --accent: #4f46e5;
+    --accent-hover: #4338ca;
+    --accent-soft: #6366f1;
+    --accent-text: #4338ca;
+    --accent-bg: rgba(79, 70, 229, 0.09);
+    --accent-bg-strong: rgba(79, 70, 229, 0.15);
+    --accent-border: rgba(79, 70, 229, 0.28);
+    --eco-green: #059669;
+    --eco-bg: rgba(16, 185, 129, 0.11);
+    --eco-border: rgba(16, 185, 129, 0.3);
+    --eco-text: #047857;
+    --rose: #e11d48;
+
+    /* Superficies claras por defecto (armonizan con el mapa claro) */
+    --surface: rgba(255, 255, 255, 0.93);
+    --surface-solid: #ffffff;
+    --surface-raised: #ffffff;
+    --surface-sunken: #f3f5fa;
+    --surface-hover: #eaedf6;
+    --surface-popover: rgba(255, 255, 255, 0.98);
+    --line: rgba(15, 23, 42, 0.11);
+    --line-soft: rgba(15, 23, 42, 0.07);
+    --line-strong: rgba(15, 23, 42, 0.18);
+    --text: #0f172a;
+    --text-soft: #334155;
+    --text-muted: #64748b;
+    --focus-ring: #6366f1;
+
+    --shadow-sheet: 0 24px 60px -14px rgba(15, 23, 42, 0.18), 0 6px 20px -4px rgba(15, 23, 42, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+    --shadow-sheet-mobile: 0 -14px 44px -6px rgba(15, 23, 42, 0.18), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+    --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+    --shadow-card-hover: 0 12px 28px -10px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.05);
+    --shadow-popover: 0 20px 48px -10px rgba(15, 23, 42, 0.2), 0 4px 14px -2px rgba(15, 23, 42, 0.07);
+    --shadow-control: 0 6px 20px -4px rgba(15, 23, 42, 0.16), 0 1px 3px rgba(15, 23, 42, 0.08);
+
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    /* Ancho reservado del mapa (0 con panel flotante) y alto tapado por la hoja móvil (lo pone layout.js). */
+    --sidebar-w: 0px;
+    --panel-w: 440px;
+    --map-inset-bottom: 0px;
+    --map-center-x: calc(var(--sidebar-w) + (100vw - var(--sidebar-w)) / 2);
+    --sheet-ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+    --sheet-duration: 0.32s;
+}
+
+/* Tema oscuro elegante (cristal obsidiana profundo) cuando el mapa está en modo oscuro */
+html[data-map-theme="dark"] {
+    --bg-light: #0f1218;
+    --panel-glass: rgba(15, 18, 26, 0.9);
+    --accent: #6366f1;
+    --accent-hover: #818cf8;
+    --accent-soft: #818cf8;
+    --accent-text: #c7d2fe;
+    --accent-bg: rgba(99, 102, 241, 0.18);
+    --accent-bg-strong: rgba(99, 102, 241, 0.28);
+    --accent-border: rgba(129, 140, 248, 0.42);
+    --eco-green: #10b981;
+    --eco-bg: rgba(16, 185, 129, 0.16);
+    --eco-border: rgba(52, 211, 153, 0.36);
+    --eco-text: #6ee7b7;
+
+    --surface: rgba(15, 18, 26, 0.9);
+    --surface-solid: #11141d;
+    --surface-raised: rgba(28, 33, 46, 0.9);
+    --surface-sunken: rgba(255, 255, 255, 0.045);
+    --surface-hover: rgba(255, 255, 255, 0.085);
+    --surface-popover: rgba(22, 26, 37, 0.98);
+    --line: rgba(255, 255, 255, 0.12);
+    --line-soft: rgba(255, 255, 255, 0.07);
+    --line-strong: rgba(255, 255, 255, 0.2);
+    --text: #f8fafc;
+    --text-soft: #cbd5e1;
+    --text-muted: #94a3b8;
+    --focus-ring: #a5b4fc;
+
+    --shadow-sheet: 0 28px 68px -12px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --shadow-sheet-mobile: 0 -16px 48px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.24);
+    --shadow-card-hover: 0 14px 32px -8px rgba(0, 0, 0, 0.5);
+    --shadow-popover: 0 22px 52px -8px rgba(0, 0, 0, 0.7);
+    --shadow-control: 0 8px 24px rgba(0, 0, 0, 0.48);
+}
+
+body, html {
+    height: 100%; margin: 0; background: var(--bg-light);
+    color: var(--text); font-family: 'Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+#map {
+    position: fixed; top: 0; right: 0; bottom: 0; left: var(--sidebar-w);
+    background: #e2e8f0; z-index: 1;
+}
+
+/* Controles de funcionalidades apagadas por flag (js/app/feature-flags.js). */
+.feature-off { display: none !important; }
+
+.glass {
+    background: var(--surface);
+    backdrop-filter: blur(24px) saturate(180%);
+    -webkit-backdrop-filter: blur(24px) saturate(180%);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-sheet);
+}
+
+.dashboard-glass {
+    background: var(--surface-popover) !important;
+    border-color: var(--line) !important;
+    box-shadow: var(--shadow-popover) !important;
+}
+
+.loading-bar {
+    height: 3px; width: 0%;
+    background: linear-gradient(90deg, #4f46e5, #818cf8, #06b6d4);
+    transition: width 0.3s ease-out;
+    position: fixed; top: 0; left: 0; z-index: 2000;
+}

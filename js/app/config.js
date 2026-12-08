@@ -138,7 +138,7 @@
         // igual a CACHE_VERSION de sw.js.
         ERROR_REPORTING: {
             enabled: true,
-            appVersion: 'v25',
+            appVersion: 'v27',
             maxPerSession: 5,
             allowLocalhost: false
         },
@@ -181,3 +181,5 @@
 
     globalThis.APP_CONFIG = deepMerge(APP_CONFIG_DEFAULTS, globalThis.APP_CONFIG);
 })();
+
+export {};

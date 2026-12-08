@@ -122,3 +122,5 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initConsent);
     else initConsent();
 })();
+
+export {};

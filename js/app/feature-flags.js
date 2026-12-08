@@ -139,3 +139,5 @@
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', applyFeatureFlagsToDom);
     else applyFeatureFlagsToDom();
 })();
+
+export {};

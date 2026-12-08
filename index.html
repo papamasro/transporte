@@ -56,7 +56,7 @@
                     <span id="status-pulse" class="status-pulse" aria-hidden="true"></span>
                     <span id="status-text" aria-live="polite">CARGANDO</span>
                 </div>
-                <button type="button" id="action-alerts" onclick="toggleAlertPanel()" class="icon-btn header-alerts-btn" aria-label="Alertas del servicio" title="Ver demoras y cambios de servicio">
+                <button type="button" id="action-alerts" data-action="toggle-alert-panel" class="icon-btn header-alerts-btn" aria-label="Alertas del servicio" title="Ver demoras y cambios de servicio">
                     <i aria-hidden="true" data-lucide="bell" class="w-5 h-5"></i>
                 </button>
                 <button type="button" id="panel-minimize" class="icon-btn panel-minimize-btn" aria-expanded="true" aria-controls="sheet-body" aria-label="Minimizar panel" title="Minimizar panel">
@@ -84,22 +84,22 @@
                         </div>
                         <div class="menu-group" role="group" aria-label="Acciones">
                             <span class="menu-group-label" aria-hidden="true">Acciones</span>
-                            <button type="button" role="menuitem" tabindex="-1" id="action-refresh" onclick="forceRefresh()" class="menu-item">
+                            <button type="button" role="menuitem" tabindex="-1" id="action-refresh" data-action="force-refresh" class="menu-item">
                                 <i aria-hidden="true" data-lucide="refresh-cw" id="refresh-icon" class="w-4 h-4"></i>
                                 <span>Actualizar datos</span>
                             </button>
-                            <button type="button" role="menuitem" tabindex="-1" id="action-share" onclick="shareCurrentView()" class="menu-item">
+                            <button type="button" role="menuitem" tabindex="-1" id="action-share" data-action="share-view" class="menu-item">
                                 <i aria-hidden="true" data-lucide="share-2" class="w-4 h-4"></i>
                                 <span>Compartir</span>
                             </button>
                         </div>
                         <div class="menu-group" role="group" aria-label="Preferencias">
                             <span class="menu-group-label" aria-hidden="true">Preferencias</span>
-                            <button type="button" role="menuitem" tabindex="-1" id="install-app-btn" onclick="installApp()" class="menu-item">
+                            <button type="button" role="menuitem" tabindex="-1" id="install-app-btn" data-action="install-app" class="menu-item">
                                 <i aria-hidden="true" data-lucide="download" class="w-4 h-4"></i>
                                 <span id="install-app-label">Instalar app</span>
                             </button>
-                            <button type="button" role="menuitem" tabindex="-1" id="consent-settings-btn" onclick="openConsentSettings()" class="menu-item">
+                            <button type="button" role="menuitem" tabindex="-1" id="consent-settings-btn" data-action="open-consent" class="menu-item">
                                 <i aria-hidden="true" data-lucide="shield-check" class="w-4 h-4"></i>
                                 <span>Privacidad y estadísticas</span>
                             </button>
@@ -114,7 +114,7 @@
         <div id="sheet-body" class="sheet-body">
             <section id="view-main" class="sheet-view is-open" aria-label="Menú principal">
                 <div class="main-menu-primary" data-peek-end>
-                    <button type="button" id="action-directions" onclick="toggleDirectionsPanel()" class="menu-card menu-card-primary">
+                    <button type="button" id="action-directions" data-action="toggle-directions" class="menu-card menu-card-primary">
                         <span class="menu-card-icon" aria-hidden="true"><i data-lucide="route" class="w-5 h-5"></i></span>
                         <span class="menu-card-copy">
                             <span class="menu-card-title">Ir a un destino</span>
@@ -126,7 +126,7 @@
 
                 <div id="panel-content" class="panel-content">
                     <div class="main-menu-list" role="group" aria-label="Acciones principales">
-                        <button type="button" id="action-live" onclick="toggleLivePanel()" class="menu-card menu-card-live">
+                        <button type="button" id="action-live" data-action="toggle-live" class="menu-card menu-card-live">
                             <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radio" class="w-5 h-5"></i></span>
                             <span class="menu-card-copy">
                                 <span class="menu-card-title">Ver transporte en vivo</span>
@@ -134,7 +134,7 @@
                             </span>
                             <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
                         </button>
-                        <button type="button" id="action-nearby" onclick="toggleNearbyPanel()" class="menu-card menu-card-nearby" title="Ver paradas, estaciones y bicis cercanas">
+                        <button type="button" id="action-nearby" data-action="toggle-nearby" class="menu-card menu-card-nearby" title="Ver paradas, estaciones y bicis cercanas">
                             <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radar" class="w-5 h-5"></i></span>
                             <span class="menu-card-copy">
                                 <span class="menu-card-title">Cerca tuyo</span>
@@ -148,7 +148,7 @@
 
             <section id="live-panel" class="sheet-view" role="region" aria-labelledby="live-title" inert>
                 <div class="view-header" data-peek-end>
-                    <button type="button" id="live-back" onclick="toggleLivePanel()" class="back-btn" title="Cerrar transporte en vivo y volver">
+                    <button type="button" id="live-back" data-action="toggle-live" class="back-btn" title="Cerrar transporte en vivo y volver">
                         <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Volver</span>
                     </button>
                     <h2 id="live-title" class="view-title">Transporte en vivo</h2>
@@ -166,22 +166,22 @@
                     <div class="live-layers-section">
                         <p id="transport-filter-help" class="panel-section-description">Capas visibles en el mapa. Podés activar varias a la vez.</p>
                         <div class="type-toggles" role="group" aria-label="Transportes visibles en el mapa" aria-describedby="transport-filter-help">
-                            <button type="button" onclick="toggleType('bus')" id="t-bus" aria-pressed="false" title="Activar o desactivar colectivos" class="btn-transport type-toggle">
+                            <button type="button" data-action="toggle-type" data-action-arg="bus" id="t-bus" aria-pressed="false" title="Activar o desactivar colectivos" class="btn-transport type-toggle">
                                 <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="bus" class="w-4 h-4"></i></span>
                                 <span class="type-toggle-label">Colectivos</span>
                                 <span class="type-toggle-dot" aria-hidden="true"></span>
                             </button>
-                            <button type="button" onclick="toggleType('subte')" id="t-subte" aria-pressed="false" title="Activar o desactivar subte" class="btn-transport type-toggle">
+                            <button type="button" data-action="toggle-type" data-action-arg="subte" id="t-subte" aria-pressed="false" title="Activar o desactivar subte" class="btn-transport type-toggle">
                                 <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="train-front" class="w-4 h-4"></i></span>
                                 <span class="type-toggle-label">Subte</span>
                                 <span class="type-toggle-dot" aria-hidden="true"></span>
                             </button>
-                            <button type="button" onclick="toggleType('train')" id="t-train" aria-pressed="false" title="Activar o desactivar trenes" class="btn-transport type-toggle">
+                            <button type="button" data-action="toggle-type" data-action-arg="train" id="t-train" aria-pressed="false" title="Activar o desactivar trenes" class="btn-transport type-toggle">
                                 <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="train-track" class="w-4 h-4"></i></span>
                                 <span class="type-toggle-label">Trenes</span>
                                 <span class="type-toggle-dot" aria-hidden="true"></span>
                             </button>
-                            <button type="button" onclick="toggleType('bike')" id="t-bike" aria-pressed="false" title="Activar o desactivar Ecobici" class="btn-transport type-toggle">
+                            <button type="button" data-action="toggle-type" data-action-arg="bike" id="t-bike" aria-pressed="false" title="Activar o desactivar Ecobici" class="btn-transport type-toggle">
                                 <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="bike" class="w-4 h-4"></i></span>
                                 <span class="type-toggle-label">Ecobici</span>
                                 <span class="type-toggle-dot" aria-hidden="true"></span>
@@ -193,11 +193,11 @@
 
             <section id="nearby-panel" class="sheet-view" role="region" aria-labelledby="nearby-title" inert>
                 <div class="view-header" data-peek-end>
-                    <button type="button" id="nearby-back" onclick="toggleNearbyPanel()" class="back-btn" title="Cerrar cercanos y volver">
+                    <button type="button" id="nearby-back" data-action="toggle-nearby" class="back-btn" title="Cerrar cercanos y volver">
                         <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Volver</span>
                     </button>
                     <h2 id="nearby-title" class="view-title">Cercano a vos</h2>
-                    <button type="button" id="nearby-refresh-btn" onclick="refreshNearbyTransport({ keepAreaCenter: true })" class="icon-btn" aria-label="Actualizar cercanos" title="Actualizar cercanos">
+                    <button type="button" id="nearby-refresh-btn" data-action="nearby-refresh" class="icon-btn" aria-label="Actualizar cercanos" title="Actualizar cercanos">
                         <i aria-hidden="true" data-lucide="refresh-cw" class="w-4 h-4"></i>
                     </button>
                 </div>
@@ -205,7 +205,7 @@
                     <div class="nearby-controls-row">
                         <div id="nearby-radius-group" class="chip-group" role="radiogroup" aria-label="Radio de búsqueda"></div>
                     </div>
-                    <button type="button" id="nearby-area-btn" onclick="searchNearbyInMapArea()" class="chip chip-small chip-secondary" title="Buscar alrededor del centro del mapa">
+                    <button type="button" id="nearby-area-btn" data-action="nearby-area" class="chip chip-small chip-secondary" title="Buscar alrededor del centro del mapa">
                         <i aria-hidden="true" data-lucide="scan-search" class="w-4 h-4"></i><span>Buscar en esta zona</span>
                     </button>
                 </div>
@@ -217,7 +217,7 @@
 
             <section id="alerts-panel" class="sheet-view" role="region" aria-labelledby="alerts-title" inert>
                 <div class="view-header" data-peek-end>
-                    <button type="button" id="alerts-back" onclick="toggleAlertPanel()" class="back-btn" title="Cerrar alertas y volver">
+                    <button type="button" id="alerts-back" data-action="toggle-alert-panel" class="back-btn" title="Cerrar alertas y volver">
                         <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Volver</span>
                     </button>
                     <h2 id="alerts-title" class="view-title">Alertas del servicio</h2>
@@ -227,31 +227,31 @@
 
             <section id="directions-panel" class="sheet-view" role="region" aria-labelledby="directions-title" data-step="origin" inert>
                 <div class="view-header directions-view-header" data-peek-end>
-                    <button type="button" id="directions-back" onclick="handleDirectionsBack()" class="back-btn" title="Ver otras herramientas del mapa">
+                    <button type="button" id="directions-back" data-action="directions-back" class="back-btn" title="Ver otras herramientas del mapa">
                         <span class="dir-back-icon-explore" aria-hidden="true"><i data-lucide="compass" class="w-4 h-4"></i></span>
                         <span class="dir-back-icon-prev" aria-hidden="true"><i data-lucide="arrow-left" class="w-4 h-4"></i></span>
                         <span id="directions-back-label">Explorar</span>
                     </button>
                     <h2 id="directions-title" class="view-title">Cómo llegar</h2>
-                    <button type="button" id="directions-clear-all" onclick="resetDirectionsForm()" class="icon-btn" aria-label="Empezar de nuevo" title="Empezar de nuevo">
+                    <button type="button" id="directions-clear-all" data-action="directions-reset" class="icon-btn" aria-label="Empezar de nuevo" title="Empezar de nuevo">
                         <i aria-hidden="true" data-lucide="rotate-ccw" class="w-4 h-4"></i>
                     </button>
                 </div>
 
                 <nav id="directions-stepper" class="dir-stepper" aria-label="Pasos del viaje">
-                    <button type="button" class="dir-step-pill" data-dir-step="origin" onclick="goToDirectionsStep('origin')" aria-current="step">
+                    <button type="button" class="dir-step-pill" data-dir-step="origin" data-action="directions-step" data-action-arg="origin" aria-current="step">
                         <span class="dir-step-num" aria-hidden="true">1</span>
                         <span class="dir-step-label">Salida</span>
                     </button>
-                    <button type="button" class="dir-step-pill" data-dir-step="destination" onclick="goToDirectionsStep('destination')" disabled>
+                    <button type="button" class="dir-step-pill" data-dir-step="destination" data-action="directions-step" data-action-arg="destination" disabled>
                         <span class="dir-step-num" aria-hidden="true">2</span>
                         <span class="dir-step-label">Destino</span>
                     </button>
-                    <button type="button" class="dir-step-pill" data-dir-step="options" onclick="goToDirectionsStep('options')" disabled>
+                    <button type="button" class="dir-step-pill" data-dir-step="options" data-action="directions-step" data-action-arg="options" disabled>
                         <span class="dir-step-num" aria-hidden="true">3</span>
                         <span class="dir-step-label">Opciones</span>
                     </button>
-                    <button type="button" class="dir-step-pill" data-dir-step="route" onclick="goToDirectionsStep('route')" disabled>
+                    <button type="button" class="dir-step-pill" data-dir-step="route" data-action="directions-step" data-action-arg="route" disabled>
                         <span class="dir-step-num" aria-hidden="true">4</span>
                         <span class="dir-step-label">Ruta</span>
                     </button>
@@ -271,10 +271,10 @@
                                     <span class="directions-dot origin-dot" aria-hidden="true"></span>
                                     <div class="directions-input-wrap">
                                         <input type="text" id="directions-origin" class="directions-input" placeholder="Ej.: Av. Corrientes 1234 o esquina" autocomplete="off" spellcheck="false" aria-label="Punto de salida">
-                                        <button type="button" id="directions-origin-clear" onclick="clearDirectionsField('origin')" class="directions-clear-btn" aria-label="Borrar salida" title="Borrar salida" hidden>
+                                        <button type="button" id="directions-origin-clear" data-action="directions-clear" data-action-arg="origin" class="directions-clear-btn" aria-label="Borrar salida" title="Borrar salida" hidden>
                                             <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
                                         </button>
-                                        <button type="button" id="directions-origin-gps" onclick="setOriginToCurrentLocation()" class="directions-icon-btn" aria-label="Usar mi ubicación" title="Usar mi ubicación">
+                                        <button type="button" id="directions-origin-gps" data-action="directions-gps" class="directions-icon-btn" aria-label="Usar mi ubicación" title="Usar mi ubicación">
                                             <i aria-hidden="true" data-lucide="locate-fixed" class="w-4 h-4"></i>
                                         </button>
                                     </div>
@@ -289,12 +289,12 @@
                         </div>
 
                         <div class="dir-quick-actions">
-                            <button type="button" id="directions-origin-gps-btn" onclick="setOriginToCurrentLocation()" class="dir-quick-btn" aria-busy="false">
+                            <button type="button" id="directions-origin-gps-btn" data-action="directions-gps" class="dir-quick-btn" aria-busy="false">
                                 <span class="dir-quick-btn-icon" aria-hidden="true"><i data-lucide="locate-fixed" class="w-4 h-4"></i></span>
                                 <span class="dir-quick-btn-spinner" aria-hidden="true"></span>
                                 <span id="directions-origin-gps-label">Usar mi ubicación</span>
                             </button>
-                            <button type="button" id="directions-origin-map-btn" onclick="startDirectionsMapPick('origin')" class="dir-quick-btn">
+                            <button type="button" id="directions-origin-map-btn" data-action="directions-pick" data-action-arg="origin" class="dir-quick-btn">
                                 <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
                                 <span>Marcar en el mapa</span>
                             </button>
@@ -310,7 +310,7 @@
                         <div id="directions-walk-group" class="chip-group directions-walk-group" role="radiogroup" aria-labelledby="directions-walk-label"></div>
                     </div>
 
-                    <button type="button" id="directions-next-dest" onclick="confirmDirectionsOriginStep()" class="dir-primary-cta" disabled>
+                    <button type="button" id="directions-next-dest" data-action="directions-next-dest" class="dir-primary-cta" disabled>
                         <span>Siguiente: ¿a dónde vas?</span>
                         <i aria-hidden="true" data-lucide="arrow-right" class="w-4 h-4"></i>
                     </button>
@@ -328,10 +328,10 @@
                                     <span class="directions-dot dest-dot" aria-hidden="true"></span>
                                     <div class="directions-input-wrap">
                                         <input type="text" id="directions-dest" class="directions-input" placeholder="Ej.: Obelisco, Retiro o Santa Fe 2400" autocomplete="off" spellcheck="false" aria-label="Punto de destino">
-                                        <button type="button" id="directions-dest-clear" onclick="clearDirectionsField('destination')" class="directions-clear-btn" aria-label="Borrar destino" title="Borrar destino" hidden>
+                                        <button type="button" id="directions-dest-clear" data-action="directions-clear" data-action-arg="destination" class="directions-clear-btn" aria-label="Borrar destino" title="Borrar destino" hidden>
                                             <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
                                         </button>
-                                        <button type="button" id="directions-dest-map" onclick="startDirectionsMapPick('destination')" class="directions-icon-btn" aria-label="Elegir en el mapa" title="Elegir en el mapa">
+                                        <button type="button" id="directions-dest-map" data-action="directions-pick" data-action-arg="destination" class="directions-icon-btn" aria-label="Elegir en el mapa" title="Elegir en el mapa">
                                             <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
                                         </button>
                                     </div>
@@ -345,11 +345,11 @@
                         </div>
 
                         <div class="dir-quick-actions">
-                            <button type="button" id="directions-dest-map-btn" onclick="startDirectionsMapPick('destination')" class="dir-quick-btn">
+                            <button type="button" id="directions-dest-map-btn" data-action="directions-pick" data-action-arg="destination" class="dir-quick-btn">
                                 <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
                                 <span>Marcar en el mapa</span>
                             </button>
-                            <button type="button" id="directions-swap-btn" onclick="swapDirectionsLocations()" class="dir-quick-btn" aria-label="Invertir origen y destino" title="Invertir origen y destino">
+                            <button type="button" id="directions-swap-btn" data-action="directions-swap" class="dir-quick-btn" aria-label="Invertir origen y destino" title="Invertir origen y destino">
                                 <i aria-hidden="true" data-lucide="arrow-up-down" class="w-4 h-4"></i>
                                 <span>Invertir A ↔ B</span>
                             </button>
@@ -357,11 +357,11 @@
                     </div>
 
                     <div class="dir-stage-footer">
-                        <button type="button" id="directions-back-origin" onclick="goToDirectionsStep('origin')" class="dir-secondary-btn">
+                        <button type="button" id="directions-back-origin" data-action="directions-step" data-action-arg="origin" class="dir-secondary-btn">
                             <i aria-hidden="true" data-lucide="arrow-left" class="w-4 h-4"></i>
                             <span>Salida</span>
                         </button>
-                        <button type="button" id="directions-find-routes" onclick="confirmDirectionsDestinationStep()" class="dir-primary-cta" disabled>
+                        <button type="button" id="directions-find-routes" data-action="directions-find-routes" class="dir-primary-cta" disabled>
                             <span>Ver 3 opciones</span>
                             <i aria-hidden="true" data-lucide="route" class="w-4 h-4"></i>
                         </button>
@@ -383,11 +383,11 @@
         <button type="button" id="directions-map-banner-action" class="dir-map-banner-action" hidden>Continuar</button>
     </div>
 
-    <button type="button" id="map-relocate-fab" onclick="startRelocateUser()" class="map-fab map-fab-relocate" aria-label="Marcar mi ubicación en el mapa" title="Marcar mi ubicación en el mapa">
+    <button type="button" id="map-relocate-fab" data-action="relocate-user" class="map-fab map-fab-relocate" aria-label="Marcar mi ubicación en el mapa" title="Marcar mi ubicación en el mapa">
         <i aria-hidden="true" data-lucide="map-pin" class="w-5 h-5"></i>
     </button>
 
-    <button type="button" id="map-locate-fab" onclick="locateUser()" class="map-fab" aria-label="Ir a mi ubicación" title="Ir a mi ubicación">
+    <button type="button" id="map-locate-fab" data-action="locate-user" class="map-fab" aria-label="Ir a mi ubicación" title="Ir a mi ubicación">
         <i aria-hidden="true" data-lucide="navigation" class="w-5 h-5"></i>
     </button>
 
@@ -403,7 +403,7 @@
                 <div class="lp-heading">
                     <h2 id="location-prompt-title" class="lp-title">¿Dónde estás?</h2>
                 </div>
-                <button type="button" id="location-prompt-close" onclick="locationPromptDismiss()" title="Cerrar" aria-label="Cerrar y continuar sin ubicación" class="lp-close">
+                <button type="button" id="location-prompt-close" data-action="lp-dismiss" title="Cerrar" aria-label="Cerrar y continuar sin ubicación" class="lp-close">
                     <i aria-hidden="true" data-lucide="x" class="w-4 h-4"></i>
                 </button>
             </div>
@@ -415,17 +415,17 @@
             </div>
 
             <div class="lp-actions">
-                <button id="location-prompt-gps" onclick="locationPromptUseGPS()" class="lp-btn lp-btn-secondary" type="button" aria-busy="false">
+                <button id="location-prompt-gps" data-action="lp-gps" class="lp-btn lp-btn-secondary" type="button" aria-busy="false">
                     <span class="lp-btn-icon" aria-hidden="true"><i data-lucide="locate-fixed" class="w-4 h-4"></i></span>
                     <span class="lp-btn-spinner" aria-hidden="true"></span>
                     <span id="location-prompt-gps-label">Usar mi GPS</span>
                 </button>
-                <button id="location-prompt-confirm" onclick="locationPromptConfirm()" class="lp-btn lp-btn-primary" type="button" disabled>
+                <button id="location-prompt-confirm" data-action="lp-confirm" class="lp-btn lp-btn-primary" type="button" disabled>
                     <i aria-hidden="true" data-lucide="check" class="w-4 h-4"></i>
                     <span>Confirmar ubicación</span>
                 </button>
             </div>
-            <button id="location-prompt-dismiss" onclick="locationPromptDismiss()" class="lp-btn lp-btn-ghost" type="button">Omitir por ahora</button>
+            <button id="location-prompt-dismiss" data-action="lp-dismiss" class="lp-btn lp-btn-ghost" type="button">Omitir por ahora</button>
         </div>
     </div>
 
@@ -440,7 +440,7 @@
                     <h2 id="install-guide-title" class="ig-title">Instalar Radar AMBA</h2>
                     <p id="install-guide-subtitle" class="ig-subtitle"></p>
                 </div>
-                <button type="button" id="install-guide-close" onclick="closeInstallGuide()" title="Cerrar" aria-label="Cerrar guía de instalación" class="lp-close">
+                <button type="button" id="install-guide-close" data-action="install-guide-close" title="Cerrar" aria-label="Cerrar guía de instalación" class="lp-close">
                     <i aria-hidden="true" data-lucide="x" class="w-4 h-4"></i>
                 </button>
             </div>
@@ -448,11 +448,11 @@
             <ol id="install-guide-steps" class="ig-steps"></ol>
             <p id="install-guide-note" class="ig-note" hidden></p>
             <div class="ig-actions">
-                <button type="button" id="install-guide-copy" onclick="copyInstallGuideUrl()" class="lp-btn lp-btn-secondary" hidden>
+                <button type="button" id="install-guide-copy" data-action="install-guide-copy" class="lp-btn lp-btn-secondary" hidden>
                     <i aria-hidden="true" data-lucide="copy" class="w-4 h-4"></i>
                     <span id="install-guide-copy-label">Copiar enlace</span>
                 </button>
-                <button type="button" id="install-guide-done" onclick="closeInstallGuide()" class="lp-btn lp-btn-primary">
+                <button type="button" id="install-guide-done" data-action="install-guide-close" class="lp-btn lp-btn-primary">
                     <span>Entendido</span>
                 </button>
             </div>
@@ -468,34 +468,11 @@
         <p id="consent-banner-title" class="consent-title">Estadísticas de uso</p>
         <p class="consent-desc">Usamos Google Analytics para saber cómo se usa la app. Solo se activa si aceptás; podés cambiarlo cuando quieras desde el panel.</p>
         <div class="consent-actions">
-            <button type="button" id="consent-reject" onclick="setAnalyticsConsent('denied')" class="consent-btn consent-btn-secondary">Rechazar</button>
-            <button type="button" id="consent-accept" onclick="setAnalyticsConsent('granted')" class="consent-btn consent-btn-primary">Aceptar</button>
+            <button type="button" id="consent-reject" data-action="set-consent" data-action-arg="denied" class="consent-btn consent-btn-secondary">Rechazar</button>
+            <button type="button" id="consent-accept" data-action="set-consent" data-action-arg="granted" class="consent-btn consent-btn-primary">Aceptar</button>
         </div>
     </div>
 
-    <script defer src="./js/app/config.js"></script>
-    <script defer src="./js/app/error-reporter.js"></script>
-    <script defer src="./js/app/feature-flags.config.js"></script>
-    <script defer src="./js/app/feature-flags.js"></script>
-    <script defer src="./js/app/consent.js"></script>
-    <script defer src="./js/shared/utils.js"></script>
-    <script defer src="./js/app/toasts.js"></script>
-    <script defer src="./js/app/status-banners.js"></script>
-    <script defer src="./js/features/subte.js"></script>
-    <script defer src="./js/features/markers-bus-overlay.js"></script>
-    <script defer src="./js/features/markers-ui.js"></script>
-    <script defer src="./js/features/markers.js"></script>
-    <script defer src="./js/features/bus-animation.js"></script>
-    <script defer src="./js/features/alerts.js"></script>
-    <script defer src="./js/app/ui.js"></script>
-    <script defer src="./js/app/layout.js"></script>
-    <script defer src="./js/app/services.js"></script>
-    <script defer src="./js/features/nearby.js"></script>
-    <script defer src="./js/features/directions.js"></script>
-    <script defer src="./js/features/favorites.js"></script>
-    <script defer src="./js/features/search.js"></script>
-    <script defer src="./js/app/map-theme.js"></script>
-    <script defer src="./js/app/url-state.js"></script>
-    <script defer src="./js/app/bootstrap.js"></script>
+    <script type="module" src="./js/main.js"></script>
 </body>
 </html>

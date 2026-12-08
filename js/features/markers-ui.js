@@ -131,6 +131,10 @@ function cleanBusStopHeadsign(rawHeadsign) {
 }
 
 function computeStopBearing(from, to) {
+    if (typeof computeBearingDeg === 'function') {
+        const deg = computeBearingDeg(from?.lat, from?.lon, to?.lat, to?.lon);
+        return deg === null ? null : Math.round(deg) % 360;
+    }
     const lat1 = Number(from?.lat);
     const lon1 = Number(from?.lon);
     const lat2 = Number(to?.lat);
@@ -791,3 +795,6 @@ function updateMarker(marker, lat, lng, label, color, data = null, options = {})
     refreshOpenMarkerOverlays(marker);
     return marker;
 }
+
+Object.assign(globalThis, { getStationIconSize, isStationDotZoom, buildStationDotHtml, buildMarkerHtml, normalizeBusStopBaseLines, titleCaseStopPhrase, parseBusStopAddress, formatBusStopName, cleanBusStopHeadsign, computeStopBearing, formatBusStopDirection, getBusStopLineDestinations, buildBusStopChipHtml, buildBusStopCardHtml, buildBusTooltip, buildBikeTooltip, formatRoundedArrivalClock, getSubteEtaBadgeClass, buildSubteTooltip, formatTrainEta, buildTrainArrivalsRows, buildTrainTooltip, buildTooltipHtml, buildSubteCompactTooltip, buildTrainCompactTooltip, getMarkerIconSpec, buildMarkerIcon, getMarkerFavoriteTarget, buildMarkerPopupBody, buildMarkerPopupHtml, withoutPopupAutoPan, isLayerTooltipOpen, refreshOpenMarkerOverlays, bindLazyIconOverlays, createMarker, updateMarker, STATION_DOT_BELOW_ZOOM, STATION_DOT_SIZE, STOP_TITLE_LOWER_WORDS, BUS_STOP_COMPASS_SECTORS, MARKER_TOOLTIP_TYPES });
+export { getStationIconSize, isStationDotZoom, buildStationDotHtml, buildMarkerHtml, normalizeBusStopBaseLines, titleCaseStopPhrase, parseBusStopAddress, formatBusStopName, cleanBusStopHeadsign, computeStopBearing, formatBusStopDirection, getBusStopLineDestinations, buildBusStopChipHtml, buildBusStopCardHtml, buildBusTooltip, buildBikeTooltip, formatRoundedArrivalClock, getSubteEtaBadgeClass, buildSubteTooltip, formatTrainEta, buildTrainArrivalsRows, buildTrainTooltip, buildTooltipHtml, buildSubteCompactTooltip, buildTrainCompactTooltip, getMarkerIconSpec, buildMarkerIcon, getMarkerFavoriteTarget, buildMarkerPopupBody, buildMarkerPopupHtml, withoutPopupAutoPan, isLayerTooltipOpen, refreshOpenMarkerOverlays, bindLazyIconOverlays, createMarker, updateMarker, STATION_DOT_BELOW_ZOOM, STATION_DOT_SIZE, STOP_TITLE_LOWER_WORDS, BUS_STOP_COMPASS_SECTORS, MARKER_TOOLTIP_TYPES };

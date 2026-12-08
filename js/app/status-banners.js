@@ -253,3 +253,6 @@ globalThis.reportSourceResult = reportSourceResult;
 globalThis.clearSourceError = clearSourceError;
 globalThis.isAppOffline = isAppOffline;
 globalThis.reportAppUpdateAvailable = reportAppUpdateAvailable;
+
+Object.assign(globalThis, { getLatestTrainArrivalsAt, getMapStatusUpdatedAt, isAppOffline, isStatusSourceRelevant, formatDataAgeText, reportSourceError, reportSourceOk, reportSourceResult, clearSourceError, retryStatusSource, buildStatusBanner, getVisibleStatusBanners, renderStatusBanners, syncStatusBannerTicker, reportAppUpdateAvailable, handleStatusBannerClick, setAppOffline, initStatusBanners, STATUS_BANNER_TICK_MS, STATUS_BANNER_SOURCES, statusBannerState });
+export { getLatestTrainArrivalsAt, getMapStatusUpdatedAt, isAppOffline, isStatusSourceRelevant, formatDataAgeText, reportSourceError, reportSourceOk, reportSourceResult, clearSourceError, retryStatusSource, buildStatusBanner, getVisibleStatusBanners, renderStatusBanners, syncStatusBannerTicker, reportAppUpdateAvailable, handleStatusBannerClick, setAppOffline, initStatusBanners, STATUS_BANNER_TICK_MS, STATUS_BANNER_SOURCES, statusBannerState };

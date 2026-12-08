@@ -228,3 +228,6 @@
                 ? `<p class="nearby-summary">${cards.length} ${cards.length === 1 ? 'alerta activa' : 'alertas activas'}</p><ul class="alerts-cards">${cards.join('')}</ul>`
                 : '<div class="nearby-empty-state"><p class="nearby-empty-title">Todo en orden</p><p class="nearby-empty-text">No hay alertas reportadas en este momento.</p></div>';
         }
+
+Object.assign(globalThis, { toggleAlertPanel, openAlertPanel, fetchAlertsData, renderAlertsContent });
+export { toggleAlertPanel, openAlertPanel, fetchAlertsData, renderAlertsContent };

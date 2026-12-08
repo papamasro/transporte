@@ -161,11 +161,15 @@ test.describe('service worker', () => {
     });
 });
 
-test('index.html y PRECACHE_PATHS listan los mismos assets locales', async ({ request }) => {
+test('index.html, js/main.js y PRECACHE_PATHS listan los mismos assets locales', async ({ request }) => {
     const html = await (await request.get('./index.html')).text();
-    const local = [...html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="(\.\/[^"]+)"/g)]
+    const localFromHtml = [...html.matchAll(/<(?:script|link)\b[^>]*(?:src|href)="(\.\/[^"]+)"/g)]
         .map(match => match[1].split('?')[0]);
-    expect(local.length).toBeGreaterThan(15);
+    const mainJs = await (await request.get('./js/main.js')).text();
+    const localFromMain = [...mainJs.matchAll(/import\s+(?:[^'"]+from\s+)?'(\.\/[^']+)'/g)]
+        .map(match => `./js/${match[1].slice(2)}`);
+    const local = [...new Set([...localFromHtml, ...localFromMain])];
+    expect(local.length).toBeGreaterThan(20);
     for (const path of local) expect(PRECACHE_PATHS, path).toContain(path);
     const manifest = await (await request.get('./manifest.webmanifest')).json();
     for (const icon of manifest.icons) {

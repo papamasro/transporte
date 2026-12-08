@@ -32,12 +32,12 @@ jobs:
       - name: Instalar dependencias (package-lock.json)
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      # tailwind.css se versiona (GitHub Pages sirve el repo tal cual): tiene que estar regenerado.
-      - name: tailwind.css al día
+      # tailwind.css y main.css se versionan (GitHub Pages sirve el repo tal cual): tienen que estar regenerados.
+      - name: CSS compilado al día
         run: |
           npm run build:css
-          git diff --exit-code -- assets/styles/tailwind.css || {
-            echo "::error file=assets/styles/tailwind.css::tailwind.css desactualizado: correr 'npm run build:css' y commitear."
+          git diff --exit-code -- assets/styles/tailwind.css assets/styles/main.css || {
+            echo "::error::CSS desactualizado: correr 'npm run build:css' y commitear."
             exit 1
           }
 

@@ -67,6 +67,9 @@ function busAnimClamp(value, min, max) {
 }
 
 function busAnimComputeBearing(from, to) {
+    if (typeof computeBearingDeg === 'function') {
+        return computeBearingDeg(from?.lat, from?.lon, to?.lat, to?.lon) ?? 0;
+    }
     const rad = Math.PI / 180;
     const dLon = (to.lon - from.lon) * rad;
     const lat1 = from.lat * rad;
@@ -457,3 +460,6 @@ function busAnimResetStats() {
 
 globalThis.busAnimGetStats = busAnimGetStats;
 globalThis.busAnimResetStats = busAnimResetStats;
+
+Object.assign(globalThis, { readVehicleTimestampMs, getBusAnimConfig, isBusAnimFeatureEnabled, isBusAnimationActive, busAnimClamp, busAnimComputeBearing, busAnimIngestSnapshot, getBusAnimLayerView, isPointInBusAnimView, setBusMarkerLatLng, busAnimComputePixels, busAnimMarkActive, busAnimDeactivate, busAnimStartSegment, busAnimMoveMarker, busAnimPlaceNewMarker, busAnimStepMarker, busAnimRecordFrame, busAnimTick, busAnimSchedule, busAnimCancelFrame, busAnimForget, busAnimClear, busAnimEnsureSetup, busAnimGetStats, busAnimResetStats, busAnimState, BUS_ANIM_VIEW_PADDING_PX, BUS_ANIM_MIN_BEARING_METERS, BUS_ANIM_MIN_DR_SPEED_M_PER_MS, BUS_ANIM_STATS_SAMPLES });
+export { readVehicleTimestampMs, getBusAnimConfig, isBusAnimFeatureEnabled, isBusAnimationActive, busAnimClamp, busAnimComputeBearing, busAnimIngestSnapshot, getBusAnimLayerView, isPointInBusAnimView, setBusMarkerLatLng, busAnimComputePixels, busAnimMarkActive, busAnimDeactivate, busAnimStartSegment, busAnimMoveMarker, busAnimPlaceNewMarker, busAnimStepMarker, busAnimRecordFrame, busAnimTick, busAnimSchedule, busAnimCancelFrame, busAnimForget, busAnimClear, busAnimEnsureSetup, busAnimGetStats, busAnimResetStats, busAnimState, BUS_ANIM_VIEW_PADDING_PX, BUS_ANIM_MIN_BEARING_METERS, BUS_ANIM_MIN_DR_SPEED_M_PER_MS, BUS_ANIM_STATS_SAMPLES };

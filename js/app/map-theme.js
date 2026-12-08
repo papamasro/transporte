@@ -121,3 +121,6 @@ function initMapTheme(map) {
 globalThis.initMapTheme = initMapTheme;
 globalThis.getMapTheme = getMapTheme;
 globalThis.setMapThemePreference = setMapThemePreference;
+
+Object.assign(globalThis, { readMapThemePreference, storeMapThemePreference, resolveMapTheme, withMapApiKey, buildMapThemeLayers, syncMapThemeMenu, applyMapTheme, getMapTheme, setMapThemePreference, initMapTheme, MAP_THEME_STORAGE_KEY, MAP_THEME_PREFERENCES, MAP_THEME_LABELS, mapThemeState });
+export { readMapThemePreference, storeMapThemePreference, resolveMapTheme, withMapApiKey, buildMapThemeLayers, syncMapThemeMenu, applyMapTheme, getMapTheme, setMapThemePreference, initMapTheme, MAP_THEME_STORAGE_KEY, MAP_THEME_PREFERENCES, MAP_THEME_LABELS, mapThemeState };

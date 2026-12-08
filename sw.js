@@ -1,6 +1,6 @@
 // Subir CACHE_VERSION en cada deploy que cambie archivos del app shell: el SW nuevo precachea todo
 // de nuevo y borra los caches de versiones anteriores al activarse.
-const CACHE_VERSION = 'v25';
+const CACHE_VERSION = 'v27';
 const CACHE_PREFIX = 'radar-amba-shell-';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const NAVIGATION_TIMEOUT_MS = 5000;
@@ -28,29 +28,51 @@ const PRECACHE_PATHS = [
     './assets/vendor/leaflet-1.9.4/images/marker-icon-2x.png',
     './assets/vendor/leaflet-1.9.4/images/marker-shadow.png',
     './assets/vendor/lucide-0.321.0/lucide.min.js',
+    './js/main.js',
     './js/app/config.js',
+    './js/app/store.js',
     './js/app/error-reporter.js',
     './js/app/feature-flags.config.js',
     './js/app/feature-flags.js',
     './js/app/consent.js',
+    './js/shared/geo.js',
+    './js/shared/format.js',
+    './js/shared/device.js',
     './js/shared/utils.js',
     './js/app/toasts.js',
     './js/app/status-banners.js',
     './js/features/subte.js',
     './js/features/markers-bus-overlay.js',
     './js/features/markers-ui.js',
-    './js/features/markers.js',
+    './js/features/markers/bus-clusters.js',
+    './js/features/markers/train-live.js',
+    './js/features/markers/markers.js',
     './js/features/bus-animation.js',
     './js/features/alerts.js',
+    './js/app/actions.js',
     './js/app/ui.js',
+    './js/app/pwa-install.js',
+    './js/app/location.js',
+    './js/app/location-prompt.js',
     './js/app/layout.js',
     './js/app/services.js',
-    './js/features/nearby.js',
-    './js/features/directions.js',
+    './js/features/nearby/data.js',
+    './js/features/nearby/stops.js',
+    './js/features/nearby/map.js',
+    './js/features/nearby/ui.js',
+    './js/features/directions/state.js',
+    './js/features/directions/geocoder.js',
+    './js/features/directions/router.js',
+    './js/features/directions/router-extras.js',
+    './js/features/directions/timing.js',
+    './js/features/directions/map.js',
+    './js/features/directions/ui.js',
     './js/features/favorites.js',
     './js/features/search.js',
     './js/app/map-theme.js',
     './js/app/url-state.js',
+    './js/app/sw-updater.js',
+    './js/app/polling.js',
     './js/app/bootstrap.js'
 ];
 

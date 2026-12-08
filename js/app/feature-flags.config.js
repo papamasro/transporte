@@ -39,3 +39,5 @@ globalThis.APP_FEATURE_FLAGS = {
     nearbyTrain: true,
     nearbyBike: true
 };
+
+export {};

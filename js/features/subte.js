@@ -68,3 +68,5 @@
                 .sort((a, b) => a.arrivalTime - b.arrivalTime);
         }
 
+Object.assign(globalThis, { buildSubteForecastIndex, getSubteStationForecast });
+export { buildSubteForecastIndex, getSubteStationForecast };

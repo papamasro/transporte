@@ -17,51 +17,6 @@ function safeCssColor(value, fallback = '#64748b') {
     return SAFE_CSS_COLOR_PATTERN.test(raw) ? raw : fallback;
 }
 
-function toRadians(value) {
-    return (value * Math.PI) / 180;
-}
-
-function haversineMeters(lat1, lon1, lat2, lon2) {
-    const earthRadius = 6371000;
-    const dLat = toRadians(lat2 - lat1);
-    const dLon = toRadians(lon2 - lon1);
-    const a = Math.sin(dLat / 2) ** 2
-        + Math.cos(toRadians(lat1)) * Math.cos(toRadians(lat2)) * Math.sin(dLon / 2) ** 2;
-    return 2 * earthRadius * Math.asin(Math.min(1, Math.sqrt(a)));
-}
-
-// Acepta [lat, lon] o { lat|latitude, lon|lng|longitude }.
-function parseLatLon(point) {
-    if (!point) return null;
-
-    if (Array.isArray(point) && point.length >= 2) {
-        const latFromArray = Number(point[0]);
-        const lonFromArray = Number(point[1]);
-        if (Number.isFinite(latFromArray) && Number.isFinite(lonFromArray)) {
-            return { lat: latFromArray, lon: lonFromArray };
-        }
-    }
-
-    const lat = Number(point?.lat ?? point?.latitude);
-    const lon = Number(point?.lon ?? point?.lng ?? point?.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-    return { lat, lon };
-}
-
-function prefersReducedMotion() {
-    return globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches === true;
-}
-
-// flyTo anima un zoom/paneo largo: con "reducir movimiento" se salta directo a la vista.
-function moveMapTo(targetMap, latLng, zoom, flyOptions = {}) {
-    if (!targetMap) return;
-    if (prefersReducedMotion() || typeof targetMap.flyTo !== 'function') {
-        targetMap.setView(latLng, zoom, { animate: false });
-        return;
-    }
-    targetMap.flyTo(latLng, zoom, flyOptions);
-}
-
 function formatLineName(name) {
     if (!name) return "??";
     return name.toString().replace(/^0+/, '') || name;
@@ -178,31 +133,6 @@ function createLucideIconsIn(root) {
     });
 }
 
-function formatTimestamp(ts) {
-    if (!ts || ts <= 0) return '--:--';
-    return new Date(ts * 1000).toLocaleTimeString('es-AR', {
-        timeZone: 'America/Argentina/Buenos_Aires',
-        hour12: false,
-        hour: '2-digit',
-        minute: '2-digit'
-    });
-}
-
-function formatDelay(delaySeconds) {
-    const minutes = Math.round((delaySeconds || 0) / 60);
-    if (minutes === 0) return 'A tiempo';
-    if (minutes < 0) return `${minutes} min (adelantado)`;
-    return `+${minutes} min`;
-}
-
-function formatEtaMinutes(arrivalTime, referenceTs) {
-    if (!arrivalTime) return '-';
-    const minToArrival = Math.round((arrivalTime - referenceTs) / 60);
-    if (minToArrival <= 0) return 'Próximo';
-    if (minToArrival === 1) return 'En 1 min';
-    return `En ${minToArrival} min`;
-}
-
 function isSuspiciousTripRealtime(estaciones, headerTs) {
     if (!Array.isArray(estaciones) || estaciones.length < 6 || !headerTs) return false;
     let sameAsHeader = 0;
@@ -247,3 +177,6 @@ function formatSubteDataStatus(stationHasDynamicData) {
     }
     return 'Sin dinámico • solo estático GTFS';
 }
+
+Object.assign(globalThis, { escapeHtml, safeCssColor, formatLineName, getVehicleShortName, getBusDisplayLine, getColor, normalizeText, normalizeLineToken, matchesLineToken, toLucideComponentName, createLucideIconsIn, isSuspiciousTripRealtime, getDelayTone, getBaseStopId, formatSubteDataStatus, SAFE_CSS_COLOR_PATTERN });
+export { escapeHtml, safeCssColor, formatLineName, getVehicleShortName, getBusDisplayLine, getColor, normalizeText, normalizeLineToken, matchesLineToken, toLucideComponentName, createLucideIconsIn, isSuspiciousTripRealtime, getDelayTone, getBaseStopId, formatSubteDataStatus, SAFE_CSS_COLOR_PATTERN };
