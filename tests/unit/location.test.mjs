@@ -167,3 +167,85 @@ test('acquireUserLocationOnce informa contexto inseguro cuando no hay HTTPS ni l
     assert.equal(res.ok, false);
     assert.equal(res.reason, 'insecure');
 });
+
+test('persistUserLocation conserva la dirección (label) y openDirectionsPanel la usa como respaldo ante GPS ±2 km', async () => {
+    const store = new Map();
+    const uiCtx = loadScripts(['js/app/ui.js'], {
+        setTimeout,
+        clearTimeout,
+        localStorage: {
+            getItem: k => (store.has(k) ? store.get(k) : null),
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: k => store.delete(k)
+        },
+        navigator: { userAgent: '' },
+        addEventListener() {},
+        matchMedia: () => ({ matches: false })
+    });
+
+    const oldTs = Date.now() - 2 * 60 * 60 * 1000; // hace 2 horas (> 15 min, < 7 días)
+    uiCtx.persistUserLocation({ lat: -34.5602, lon: -58.4701, label: 'Dr. Pedro I. Rivera 3005', timestamp: oldTs });
+    const restored = uiCtx.getKnownUserLocation();
+    assert.equal(restored.lat, -34.5602);
+    assert.equal(restored.lon, -58.4701);
+    assert.equal(restored.label, 'Dr. Pedro I. Rivera 3005');
+    assert.equal(uiCtx.isLocationCacheFresh(restored), false);
+
+    let centered = null;
+    const elements = new Map();
+    const makeEl = id => {
+        const el = {
+            id,
+            value: '',
+            textContent: '',
+            innerHTML: '',
+            hidden: false,
+            disabled: false,
+            dataset: {},
+            style: {},
+            classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+            setAttribute() {},
+            removeAttribute() {},
+            addEventListener() {},
+            querySelector: () => null,
+            querySelectorAll: () => []
+        };
+        elements.set(id, el);
+        return el;
+    };
+    ['directions-panel', 'directions-origin', 'directions-dest', 'directions-origin-status', 'directions-origin-status-text'].forEach(makeEl);
+
+    const dirCtx = loadScripts(['js/shared/utils.js', 'js/features/directions.js'], {
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        document: {
+            readyState: 'complete',
+            getElementById: id => elements.get(id) || null,
+            addEventListener() {}
+        },
+        map: {
+            setView(coords) { centered = coords; },
+            getZoom: () => 14,
+            on() {},
+            off() {}
+        },
+        cache: {},
+        getKnownUserLocation: () => restored,
+        isLocationCacheFresh: loc => uiCtx.isLocationCacheFresh(loc),
+        formatLocationAccuracy: m => `${(m / 1000).toFixed(1)} km`,
+        acquireUserLocationOnce: () => ({
+            promise: Promise.resolve({ ok: false, reason: 'imprecise', accuracy: 2000 }),
+            cancel() {}
+        })
+    });
+
+    await dirCtx.openDirectionsPanel({ autoLocate: true });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    assert.equal(dirCtx.directionsState.origin?.lat, -34.5602);
+    assert.equal(dirCtx.directionsState.origin?.label, 'Dr. Pedro I. Rivera 3005');
+    assert.match(elements.get('directions-origin-status-text').textContent, /última ubicación guardada/i);
+    assert.ok(Array.isArray(centered));
+});

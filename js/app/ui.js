@@ -777,7 +777,8 @@ function readStoredUserLocation() {
             return null;
         }
 
-        return { lat, lon, timestamp };
+        const label = typeof parsed?.label === 'string' ? parsed.label.trim().slice(0, 120) : '';
+        return label ? { lat, lon, timestamp, label } : { lat, lon, timestamp };
     } catch {
         return null;
     }
@@ -793,10 +794,12 @@ function persistUserLocation(location) {
     const lon = Number(location?.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
 
+    const label = typeof location?.label === 'string' ? location.label.trim().slice(0, 120) : '';
     const payload = {
         lat,
         lon,
-        timestamp: Number(location?.timestamp || Date.now())
+        timestamp: Number(location?.timestamp || Date.now()),
+        ...(label ? { label } : {})
     };
 
     try {
@@ -809,10 +812,12 @@ function persistUserLocation(location) {
 function getKnownUserLocation() {
     const memory = globalThis.cache?.userLocation;
     if (Number.isFinite(Number(memory?.lat)) && Number.isFinite(Number(memory?.lon))) {
+        const label = typeof memory?.label === 'string' ? memory.label.trim().slice(0, 120) : '';
         return {
             lat: Number(memory.lat),
             lon: Number(memory.lon),
-            timestamp: Number(memory.timestamp || Date.now())
+            timestamp: Number(memory.timestamp || Date.now()),
+            ...(label ? { label } : {})
         };
     }
 
@@ -990,7 +995,8 @@ function _watchPrecisePosition({
         else if (!startLowAccuracyFallback()) handleError({ code: 3 });
     }, highAccTimeout + 2000);
 
-    const geoOptions = { enableHighAccuracy: true, timeout: highAccTimeout, maximumAge: 15000 };
+    // maximumAge: 0 en alta precisión evita que el navegador devuelva un fix viejo y grueso (±2 km) al instante.
+    const geoOptions = { enableHighAccuracy: true, timeout: highAccTimeout, maximumAge: 0 };
     try {
         if (typeof navigator.geolocation.watchPosition === 'function') {
             const id = navigator.geolocation.watchPosition(handlePosition, handleError, geoOptions);

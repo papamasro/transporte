@@ -508,6 +508,13 @@
             if (!target) return;
             if (Math.abs(target.lat - lat) > 0.0002 || Math.abs(target.lon - lon) > 0.0002) return;
             target.label = niceLabel;
+            if (field === 'origin') {
+                try {
+                    const stored = { lat, lon, label: niceLabel, timestamp: Date.now() };
+                    if (globalThis.cache) globalThis.cache.userLocation = stored;
+                    if (typeof persistUserLocation === 'function') persistUserLocation(stored);
+                } catch {}
+            }
             renderDirectionsInputs();
             renderDirectionsTripSummary();
         } catch {
@@ -728,8 +735,8 @@
 
         const handle = acquireUserLocationOnce({
             auto,
-            timeoutMs: auto ? 7000 : 12000,
-            refineMs: auto ? 2200 : 2800,
+            timeoutMs: auto ? 8500 : 12000,
+            refineMs: auto ? 4200 : 5500,
             maxAcceptableAccuracy: auto ? 250 : 5000
         });
         directionsState.originGpsCancel = handle.cancel;
@@ -746,6 +753,37 @@
                 const accText = (res?.accuracy && typeof formatLocationAccuracy === 'function')
                     ? formatLocationAccuracy(res.accuracy)
                     : (res?.accuracy ? `${Math.round(res.accuracy)} m` : '');
+
+                // Si el GPS automático no logró precisión (típico en PC con ±2 km o interiores),
+                // reutilizar la última ubicación confirmada guardada en el dispositivo antes de dejar al usuario en el Obelisco.
+                const fallbackKnown = auto && (res?.reason === 'imprecise' || res?.reason === 'timeout' || res?.reason === 'unavailable')
+                    && typeof getKnownUserLocation === 'function'
+                    ? getKnownUserLocation()
+                    : null;
+                if (fallbackKnown && Number.isFinite(fallbackKnown.lat) && Number.isFinite(fallbackKnown.lon)) {
+                    const fallbackLabel = fallbackKnown.label || 'Mi ubicación';
+                    directionsState.origin = {
+                        lat: fallbackKnown.lat,
+                        lon: fallbackKnown.lon,
+                        label: fallbackLabel,
+                        isUserLocation: true
+                    };
+                    setFieldStatus(
+                        'origin',
+                        accText
+                            ? `Usamos tu última ubicación guardada (GPS aproximado ±${accText}) · Mové el pin A si estás en otro lado.`
+                            : 'Usamos tu última ubicación guardada · Mové el pin A si estás en otro lado.',
+                        'info'
+                    );
+                    renderDirectionsInputs();
+                    drawDirectionsPreviewMarkers();
+                    centerMapOnDirectionsPoint(fallbackKnown.lat, fallbackKnown.lon, 15);
+                    syncDirectionsStepperUI();
+                    if (!fallbackKnown.label) {
+                        reverseGeocodePoint(fallbackKnown.lat, fallbackKnown.lon, 'origin');
+                    }
+                    return;
+                }
 
                 if (res?.reason === 'insecure') {
                     setFieldStatus(
@@ -882,8 +920,9 @@
         }
 
         // Paso 1: si ya hay ubicación reciente guardada, usarla sin saltar el mapa;
-        // si no, intentar una única auto-localización silenciosa y precisa.
+        // si hay una guardada más vieja (hasta 7 días), centramos el mapa en esa zona mientras intenta GPS en vivo.
         let usedCached = false;
+        let staleKnown = null;
         if (!directionsState.origin) {
             const known = typeof getKnownUserLocation === 'function' ? getKnownUserLocation() : null;
             const isFresh = known && (typeof isLocationCacheFresh !== 'function' || isLocationCacheFresh(known));
@@ -891,11 +930,13 @@
                 directionsState.origin = {
                     lat: known.lat,
                     lon: known.lon,
-                    label: 'Mi ubicación',
+                    label: known.label || 'Mi ubicación',
                     isUserLocation: true
                 };
                 setFieldStatus('origin', 'Usamos tu última ubicación confirmada · Podés mover el pin A o cambiarla.', 'success');
                 usedCached = true;
+            } else if (known && Number.isFinite(known.lat) && Number.isFinite(known.lon)) {
+                staleKnown = known;
             }
         }
 
@@ -904,11 +945,18 @@
 
         if (usedCached && directionsState.origin) {
             centerMapOnDirectionsPoint(directionsState.origin.lat, directionsState.origin.lon, 15);
-            reverseGeocodePoint(directionsState.origin.lat, directionsState.origin.lon, 'origin');
-        } else if (!directionsState.origin && autoLocate && !directionsState.originAutoAttempted) {
-            directionsState.originAutoAttempted = true;
-            if (typeof isFeatureEnabled !== 'function' || isFeatureEnabled('geolocation')) {
-                requestDirectionsOriginGPS({ auto: true });
+            if (!directionsState.origin.label || directionsState.origin.label === 'Mi ubicación') {
+                reverseGeocodePoint(directionsState.origin.lat, directionsState.origin.lon, 'origin');
+            }
+        } else {
+            if (staleKnown) {
+                centerMapOnDirectionsPoint(staleKnown.lat, staleKnown.lon, 14);
+            }
+            if (!directionsState.origin && autoLocate && !directionsState.originAutoAttempted) {
+                directionsState.originAutoAttempted = true;
+                if (typeof isFeatureEnabled !== 'function' || isFeatureEnabled('geolocation')) {
+                    requestDirectionsOriginGPS({ auto: true });
+                }
             }
         }
     }
@@ -1597,6 +1645,11 @@
             cancelOriginGpsLocate();
             directionsState.originManualEdited = true;
             directionsState.origin = payload;
+            try {
+                const stored = { lat: item.lat, lon: item.lon, label: item.title, timestamp: Date.now() };
+                if (globalThis.cache) globalThis.cache.userLocation = stored;
+                if (typeof persistUserLocation === 'function') persistUserLocation(stored);
+            } catch {}
             setFieldStatus('origin', `Salida elegida: ${item.title} · Ajustá cuántas cuadras caminás y seguí.`, 'success');
             renderDirectionsInputs();
             drawDirectionsPreviewMarkers();
