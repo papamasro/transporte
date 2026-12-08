@@ -19,6 +19,9 @@ const statusBannerState = {
     errors: new Map(),
     offline: false,
     offlineDismissed: false,
+    updateAvailable: false,
+    updateDismissed: false,
+    updateAction: null,
     tickTimer: null
 };
 
@@ -88,38 +91,55 @@ function retryStatusSource(source) {
     if (typeof retryDataSource === 'function') retryDataSource(source);
 }
 
-function buildStatusBanner(key, { tone, icon, title, detail, retryable }) {
+function buildStatusBanner(key, { tone, icon, title, detail, retryable, actionLabel, actionType }) {
     const banner = document.createElement('div');
     banner.className = `status-banner is-${tone}`;
     banner.dataset.banner = key;
     banner.setAttribute('role', 'group');
     banner.setAttribute('aria-label', title);
+    const resolvedActionType = actionType || (retryable ? 'retry' : '');
+    const resolvedActionLabel = actionLabel || (retryable ? 'Reintentar' : '');
     banner.innerHTML = `
         <i aria-hidden="true" data-lucide="${icon}" class="status-banner-icon w-4 h-4"></i>
         <div class="status-banner-text"><strong class="status-banner-title"></strong><span class="status-banner-detail"></span></div>
         <div class="status-banner-actions">
-            ${retryable ? '<button type="button" class="status-banner-retry" data-banner-action="retry">Reintentar</button>' : ''}
+            ${resolvedActionType ? `<button type="button" class="status-banner-retry" data-banner-action="${resolvedActionType}"></button>` : ''}
             <button type="button" class="status-banner-close" data-banner-action="dismiss" aria-label="Cerrar aviso">×</button>
         </div>`;
     banner.querySelector('.status-banner-title').textContent = title;
     banner.querySelector('.status-banner-detail').textContent = detail;
+    const actionBtn = banner.querySelector('.status-banner-retry');
+    if (actionBtn) actionBtn.textContent = resolvedActionLabel;
     if (typeof createLucideIconsIn === 'function') createLucideIconsIn(banner);
     return banner;
 }
 
 function getVisibleStatusBanners() {
-    if (statusBannerState.offline) {
-        if (statusBannerState.offlineDismissed) return [];
-        return [{
-            key: 'offline',
-            tone: 'offline',
-            icon: 'wifi-off',
-            title: 'Sin conexión — mostrando lo último que cargamos',
-            detail: formatDataAgeText(getMapStatusUpdatedAt()).replace('Mostrando datos', 'Datos'),
-            retryable: false
-        }];
-    }
     const banners = [];
+    if (statusBannerState.updateAvailable && !statusBannerState.updateDismissed) {
+        banners.push({
+            key: 'update',
+            tone: 'update',
+            icon: 'refresh-cw',
+            title: 'Nueva versión disponible',
+            detail: 'Tocá Actualizar para cargar las mejoras',
+            actionLabel: 'Actualizar',
+            actionType: 'apply-update'
+        });
+    }
+    if (statusBannerState.offline) {
+        if (!statusBannerState.offlineDismissed) {
+            banners.push({
+                key: 'offline',
+                tone: 'offline',
+                icon: 'wifi-off',
+                title: 'Sin conexión — mostrando lo último que cargamos',
+                detail: formatDataAgeText(getMapStatusUpdatedAt()).replace('Mostrando datos', 'Datos'),
+                retryable: false
+            });
+        }
+        return banners;
+    }
     statusBannerState.errors.forEach((entry, source) => {
         if (entry.dismissed || !isStatusSourceRelevant(source)) return;
         const config = STATUS_BANNER_SOURCES[source];
@@ -171,16 +191,32 @@ function syncStatusBannerTicker(active) {
     }
 }
 
+function reportAppUpdateAvailable(onApply) {
+    statusBannerState.updateAction = typeof onApply === 'function' ? onApply : null;
+    const wasAvailable = statusBannerState.updateAvailable && !statusBannerState.updateDismissed;
+    statusBannerState.updateAvailable = true;
+    statusBannerState.updateDismissed = false;
+    if (!wasAvailable && typeof announce === 'function') {
+        announce('Hay una nueva versión de Radar AMBA disponible.');
+    }
+    renderStatusBanners();
+}
+
 function handleStatusBannerClick(event) {
     const action = event.target.closest('[data-banner-action]');
     if (!action) return;
     const key = action.closest('.status-banner')?.dataset.banner;
     if (!key) return;
+    if (action.dataset.bannerAction === 'apply-update') {
+        statusBannerState.updateAction?.();
+        return;
+    }
     if (action.dataset.bannerAction === 'retry') {
         retryStatusSource(key);
         return;
     }
-    if (key === 'offline') statusBannerState.offlineDismissed = true;
+    if (key === 'update') statusBannerState.updateDismissed = true;
+    else if (key === 'offline') statusBannerState.offlineDismissed = true;
     else if (statusBannerState.errors.has(key)) statusBannerState.errors.get(key).dismissed = true;
     renderStatusBanners();
 }
@@ -216,3 +252,4 @@ globalThis.reportSourceOk = reportSourceOk;
 globalThis.reportSourceResult = reportSourceResult;
 globalThis.clearSourceError = clearSourceError;
 globalThis.isAppOffline = isAppOffline;
+globalThis.reportAppUpdateAvailable = reportAppUpdateAvailable;

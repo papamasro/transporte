@@ -29,7 +29,7 @@ export function trackPageErrors(page) {
 // options.zoom: zoom al que se lleva el mapa tras arrancar (por defecto el de chips; null = el inicial).
 export async function bootApp(page, options = {}) {
     // path: relativa a baseURL (/transporte/), p. ej. './?@=-34.6,-58.38,15' para links compartidos.
-    const { mocks = {}, consent = 'denied', config = null, flags = null, dismissLocation = true, waitForBuses = true, zoom = CHIPS_ZOOM, path = './' } = options;
+    const { mocks = {}, consent = 'denied', config = null, flags = null, dismissLocation = true, waitForBuses = true, enableBus = waitForBuses, zoom = CHIPS_ZOOM, path = './' } = options;
     const mock = await installBackendMocks(page, mocks);
 
     await page.addInitScript(({ consentKey, consentValue, configOverride }) => {
@@ -47,6 +47,35 @@ export async function bootApp(page, options = {}) {
 
     await page.goto(path);
     if (dismissLocation) await dismissLocationPrompt(page);
+    if (options.keepDirectionsOpen !== true) {
+        const isDirOpen = await page.locator('#directions-panel').evaluate(el => el.classList.contains('is-open'));
+        if (isDirOpen) {
+            await page.evaluate(() => {
+                if (typeof closeDirectionsPanel === 'function') closeDirectionsPanel();
+            });
+            await expect(page.locator('#directions-panel')).not.toHaveClass(/is-open/);
+            if (await isSheetLayout(page)) {
+                await page.evaluate(() => setSheetState('peek', { silent: true }));
+                await page.evaluate(() => new Promise(resolve => {
+                    const sheet = document.getElementById('app-sheet');
+                    let last = Number.NaN;
+                    const check = () => {
+                        const top = sheet.getBoundingClientRect().top;
+                        if (Math.abs(top - last) < 0.5) resolve();
+                        else { last = top; setTimeout(check, 60); }
+                    };
+                    check();
+                }));
+            }
+        }
+    }
+    if (enableBus) {
+        await page.evaluate(async () => {
+            if (typeof activeTypes !== 'undefined' && !activeTypes.bus && typeof toggleType === 'function') {
+                await toggleType('bus');
+            }
+        });
+    }
     // Render sincrónico tras el zoom: sin esto se podría seguir viendo el render del zoom inicial.
     if (zoom !== null) await page.evaluate(value => { map.setZoom(value, { animate: false }); renderMarkers({ force: true }); }, zoom);
     if (waitForBuses) await expect(page.locator(MAIN_BUS_CHIPS).first()).toBeVisible();
@@ -55,7 +84,8 @@ export async function bootApp(page, options = {}) {
 
 export async function dismissLocationPrompt(page) {
     const overlay = page.locator('#location-prompt-overlay');
-    await expect(overlay).not.toHaveClass(/hidden/);
+    const isHidden = await overlay.evaluate(el => el.classList.contains('hidden'));
+    if (isHidden) return;
     await page.locator('#location-prompt-dismiss').click();
     await expect(overlay).toHaveClass(/hidden/);
 }

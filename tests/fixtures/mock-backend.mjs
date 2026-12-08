@@ -109,6 +109,58 @@ export async function installBackendMocks(target, overrides = {}) {
                     Number.isFinite(lon) ? lon : undefined
                 ));
             }
+            case '/planificar-colectivo': {
+                const oLat = Number(searchParams.get('origin_lat'));
+                const oLon = Number(searchParams.get('origin_lon'));
+                const dLat = Number(searchParams.get('destination_lat'));
+                const dLon = Number(searchParams.get('destination_lon'));
+                if (!Number.isFinite(oLat) || !Number.isFinite(dLat)) return json(route, { routes: [] });
+                const mid1Lat = oLat + (dLat - oLat) * 0.12;
+                const mid1Lon = oLon + (dLon - oLon) * 0.12;
+                const mid2Lat = oLat + (dLat - oLat) * 0.88;
+                const mid2Lon = oLon + (dLon - oLon) * 0.88;
+                const makeBusRoute = (id, line, durationMin, walk1, walk2) => ({
+                    id,
+                    type: 'bus',
+                    title: `Línea ${line}`,
+                    durationMin,
+                    distanceMeters: 2100,
+                    summaryPills: [
+                        { icon: '🚶', text: `${Math.max(1, Math.round(walk1 / 80))}m`, color: '#64748b' },
+                        { icon: '🚌', text: `Línea ${line}`, color: '#4f46e5' },
+                        { icon: '🚶', text: `${Math.max(1, Math.round(walk2 / 80))}m`, color: '#64748b' }
+                    ],
+                    legs: [
+                        { mode: 'walk', distanceMeters: walk1, durationMin: Math.max(1, Math.round(walk1 / 80)), coords: [[oLat, oLon], [mid1Lat, mid1Lon]] },
+                        {
+                            mode: 'bus',
+                            lineName: `Línea ${line}`,
+                            directionId: 0,
+                            distanceMeters: 1700,
+                            durationMin: Math.max(4, durationMin - 5),
+                            fromName: 'Av. Corrientes 1200',
+                            toName: 'Av. Santa Fe 2400',
+                            coords: [[mid1Lat, mid1Lon], [mid2Lat, mid2Lon]],
+                            stops: [
+                                { name: 'Av. Corrientes 1200', lat: mid1Lat, lon: mid1Lon, role: 'board' },
+                                { name: 'Av. Santa Fe 2400', lat: mid2Lat, lon: mid2Lon, role: 'alight' }
+                            ]
+                        },
+                        { mode: 'walk', distanceMeters: walk2, durationMin: Math.max(1, Math.round(walk2 / 80)), coords: [[mid2Lat, mid2Lon], [dLat, dLon]] }
+                    ],
+                    steps: [
+                        { icon: '🚶', text: `Caminar ${walk1} m hasta Av. Corrientes 1200` },
+                        { icon: '🚌', text: `Tomar Línea ${line} hasta Av. Santa Fe 2400` },
+                        { icon: '🚶', text: `Bajar y caminar ${walk2} m hasta destino` }
+                    ]
+                });
+                return json(route, {
+                    routes: [
+                        makeBusRoute('bus-60a', '60A', 16, 180, 140),
+                        makeBusRoute('bus-39b', '39B', 19, 240, 190)
+                    ]
+                });
+            }
             case '/client-errors':
                 return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*' } });
             default:

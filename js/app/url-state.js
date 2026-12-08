@@ -235,7 +235,11 @@ function initUrlState() {
         const zoom = Math.min(parsed.view.zoom, map.getMaxZoom?.() || URL_STATE_ZOOM_RANGE[1]);
         map.setView(getVisibleMapCenter([parsed.view.lat, parsed.view.lng], zoom), zoom, { animate: false });
     }
-    const sharedTypes = parsed.types ?? (!parsed.station && parsed.type ? (parsed.type === 'none' ? [] : [parsed.type]) : null);
+    // Un link compartido con vista o búsqueda sin capa explícita asume colectivos (buildShareSearch omite capa=colectivos).
+    const sharedTypes = parsed.types
+        ?? (!parsed.station && parsed.type
+            ? (parsed.type === 'none' ? [] : [parsed.type])
+            : (!parsed.station && (parsed.view || parsed.query) ? ['bus'] : null));
     if (sharedTypes) {
         for (const type of Object.keys(activeTypes)) {
             const shouldBeActive = sharedTypes.includes(type) && isTransportTypeEnabled(type);

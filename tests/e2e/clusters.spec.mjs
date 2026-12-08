@@ -20,7 +20,7 @@ const statusCount = async page => Number((await page.locator('#unit-count').text
 test.describe('agrupación de colectivos', () => {
     test('zoom 13: burbujas con cantidad, sin perder colectivos', async ({ page }) => {
         const errors = trackPageErrors(page);
-        await bootApp(page, { zoom: 13, waitForBuses: false });
+        await bootApp(page, { zoom: 13, enableBus: true, waitForBuses: false });
         const clusters = page.locator(BUS_CLUSTERS);
         await expect(clusters.first()).toBeVisible();
         const labels = await clusters.allTextContents();
@@ -32,7 +32,7 @@ test.describe('agrupación de colectivos', () => {
     });
 
     test('tocar una burbuja acerca el mapa a sus colectivos', async ({ page }) => {
-        await bootApp(page, { zoom: 13, waitForBuses: false });
+        await bootApp(page, { zoom: 13, enableBus: true, waitForBuses: false });
         await expect(page.locator(BUS_CLUSTERS).first()).toBeVisible();
         const target = await page.evaluate(() => {
             const insets = getMapObscuredInsets();
@@ -69,7 +69,7 @@ test.describe('agrupación de colectivos', () => {
     });
 
     test('con búsqueda de línea se ven chips aunque el zoom sea bajo', async ({ page }) => {
-        await bootApp(page, { zoom: 13, waitForBuses: false });
+        await bootApp(page, { zoom: 13, enableBus: true, waitForBuses: false });
         await expect(page.locator(BUS_CLUSTERS).first()).toBeVisible();
         const unfilteredClusters = await page.locator(BUS_CLUSTERS).count();
         await openSearchPanel(page);
@@ -119,7 +119,7 @@ test.describe('agrupación de colectivos', () => {
     test('2000 colectivos agrupados: render inicial dentro del presupuesto', async ({ page }, testInfo) => {
         test.skip(testInfo.project.name !== 'desktop', 'medición en desktop');
         test.setTimeout(90_000);
-        await bootApp(page, { mocks: { busCount: 2000 }, zoom: 13, waitForBuses: false });
+        await bootApp(page, { mocks: { busCount: 2000 }, zoom: 13, enableBus: true, waitForBuses: false });
         await expect.poll(() => page.evaluate(() => globalThis.cache.bus.length)).toBe(2000);
         const results = [];
         for (const zoom of [12, 13, 14, 15]) {

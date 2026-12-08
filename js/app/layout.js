@@ -30,6 +30,7 @@ const layoutState = {
     // Con cercanos abierto la capa principal está apagada: la línea de estado cuenta lo cercano.
     nearbyCount: null,
     nearbyLoading: false,
+    directionsContext: null,
     remeasureFrame: 0
 };
 
@@ -169,6 +170,7 @@ function setSheetState(state, options = {}) {
     }
     syncSheetA11y();
     applySheetInsets();
+    if (typeof globalThis.updateDirectionsMapBanner === 'function') globalThis.updateDirectionsMapBanner();
     if (!options.silent) closeAppMenu();
 }
 
@@ -339,7 +341,7 @@ function syncSheetViews() {
 
     const previous = SHEET_VIEWS.find(view => view.name === layoutState.view);
     const previousPanel = previous ? document.getElementById(previous.panelId) : mainView;
-    const focusWasInPrevious = isFocusLost(previousPanel);
+    const focusWasInsidePrevious = !!previousPanel && document.activeElement !== document.body && previousPanel.contains(document.activeElement);
     const focusWasInOpener = !!openView?.openerId && document.activeElement?.id === openView.openerId;
     layoutState.view = nextView;
     if (sheet) sheet.dataset.view = nextView;
@@ -350,14 +352,14 @@ function syncSheetViews() {
     if (body) body.scrollTop = 0;
 
     if (nextView === 'main') {
-        if (focusWasInPrevious && previous) {
+        if (focusWasInsidePrevious && previous) {
             const opener = document.getElementById(previous.openerId);
             if (opener && opener.getClientRects().length > 0 && !opener.closest('[inert]')) opener.focus({ preventScroll: true });
             else focusAppHome();
         }
     } else {
         expandSheetIfCollapsed();
-        if (focusWasInPrevious || focusWasInOpener) {
+        if (focusWasInsidePrevious || focusWasInOpener) {
             document.querySelector(`#${openView.panelId} .back-btn`)?.focus({ preventScroll: true });
         }
     }
@@ -552,10 +554,12 @@ function renderMapStatusTime() {
 
 // Sin aria-live: se reescribe en cada render/tick. Los cambios de estado los anuncia #status-text.
 function renderMapStatusCount() {
-    const { statusCount, statusHiddenByZoom, nearbyCount, nearbyLoading } = layoutState;
+    const { statusCount, statusHiddenByZoom, nearbyCount, nearbyLoading, directionsContext } = layoutState;
     let text;
     if (nearbyCount !== null) {
         text = nearbyLoading && nearbyCount === 0 ? 'Buscando cerca…' : `${mapStatusNumberFormat.format(nearbyCount)} cerca`;
+    } else if (directionsContext) {
+        text = directionsContext;
     } else {
         const countText = `${mapStatusNumberFormat.format(statusCount || 0)} en vista`;
         text = countText;
@@ -563,7 +567,14 @@ function renderMapStatusCount() {
     }
     setTextIfChanged(document.getElementById('unit-count'), text);
     const hint = document.getElementById('map-hint');
-    if (hint) hint.hidden = !(statusHiddenByZoom && nearbyCount === null);
+    if (hint) hint.hidden = !(statusHiddenByZoom && nearbyCount === null && !directionsContext);
+}
+
+function setMapStatusDirectionsContext(text) {
+    const normalized = text ? String(text) : null;
+    if (layoutState.directionsContext === normalized) return;
+    layoutState.directionsContext = normalized;
+    renderMapStatusCount();
 }
 
 function setMapStatusCount(count, hiddenByZoom = false) {
@@ -706,6 +717,7 @@ globalThis.getVisibleViewCenter = getVisibleViewCenter;
 globalThis.focusAppHome = focusAppHome;
 globalThis.setMapStatusCount = setMapStatusCount;
 globalThis.setMapStatusNearbyCount = setMapStatusNearbyCount;
+globalThis.setMapStatusDirectionsContext = setMapStatusDirectionsContext;
 globalThis.setMapStatusUpdated = setMapStatusUpdated;
 globalThis.getLastDataUpdateAt = getLastDataUpdateAt;
 globalThis.remeasureSheet = remeasureSheet;

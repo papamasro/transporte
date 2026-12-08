@@ -1,10 +1,81 @@
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import { bootApp, dismissLocationPrompt } from './helpers.mjs';
 
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const swSource = readFileSync(new URL('../../sw.js', import.meta.url), 'utf8');
 const CACHE_VERSION = swSource.match(/const CACHE_VERSION = '([^']+)'/)[1];
 const PRECACHE_PATHS = [...swSource.match(/const PRECACHE_PATHS = \[([\s\S]*?)\];/)[1].matchAll(/'([^']+)'/g)].map(match => match[1]);
+
+const MIME = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.webmanifest': 'application/manifest+json; charset=utf-8',
+    '.png': 'image/png',
+    '.svg': 'image/svg+xml',
+    '.woff2': 'font/woff2'
+};
+
+// Servidor efímero por test para cambiar sw.js en vivo: Chromium ignora page/context.route en scripts de SW.
+async function startDynamicSwServer() {
+    let swVersion = CACHE_VERSION;
+    const server = createServer(async (req, res) => {
+        const url = new URL(req.url, 'http://localhost');
+        const base = '/transporte/';
+        if (!url.pathname.startsWith(base)) {
+            res.writeHead(404);
+            res.end('Not found');
+            return;
+        }
+        let relative = decodeURIComponent(url.pathname.slice(base.length));
+        if (relative === '' || relative.endsWith('/')) relative += 'index.html';
+        if (relative === 'sw.js') {
+            const body = Buffer.from(
+                swSource.replace(`const CACHE_VERSION = '${CACHE_VERSION}';`, `const CACHE_VERSION = '${swVersion}';`)
+            );
+            res.writeHead(200, {
+                'Content-Type': 'text/javascript; charset=utf-8',
+                'Content-Length': body.length,
+                'Cache-Control': 'no-store'
+            });
+            res.end(body);
+            return;
+        }
+        const filePath = path.resolve(REPO_ROOT, relative);
+        if (!filePath.startsWith(REPO_ROOT + path.sep)) {
+            res.writeHead(404);
+            res.end('Not found');
+            return;
+        }
+        try {
+            const info = await stat(filePath);
+            if (!info.isFile()) throw new Error('not file');
+            const body = await readFile(filePath);
+            res.writeHead(200, {
+                'Content-Type': MIME[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+                'Content-Length': body.length,
+                'Cache-Control': 'no-cache'
+            });
+            res.end(body);
+        } catch {
+            res.writeHead(404);
+            res.end('Not found');
+        }
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    return {
+        baseUrl: `http://127.0.0.1:${port}/transporte/`,
+        setSwVersion(version) { swVersion = version; },
+        close: () => new Promise(resolve => server.close(resolve))
+    };
+}
 
 test.describe('service worker', () => {
     test.use({ serviceWorkers: 'allow' });
@@ -25,7 +96,7 @@ test.describe('service worker', () => {
         await context.setOffline(true);
         await page.reload();
         await expect(page.locator('#app-sheet')).toBeVisible();
-        await expect(page.locator('#action-directions')).toBeVisible();
+        await expect(page.locator('#directions-panel')).toBeVisible();
         await expect(page.locator('#map.leaflet-container')).toBeVisible();
         expect(await page.evaluate(() => typeof L === 'object' && typeof busAnimGetStats === 'function')).toBe(true);
         expect(await page.evaluate(() => document.fonts.check('700 16px Outfit'))).toBe(true);
@@ -39,6 +110,54 @@ test.describe('service worker', () => {
         await expect(page.locator('.status-banner[data-banner="offline"]')).toContainText('Sin conexión');
         await expect(page.locator('#status-dot')).toHaveAttribute('data-status', 'OFFLINE');
         await context.setOffline(false);
+    });
+
+    test('actualiza automáticamente la PWA cuando aparece una versión nueva del SW', async ({ page }) => {
+        const srv = await startDynamicSwServer();
+        try {
+            await bootApp(page, { path: srv.baseUrl, waitForBuses: false });
+            await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+
+            // Marcador en window para confirmar que la página efectivamente se recargó.
+            await page.evaluate(() => { globalThis.__beforeSwUpdate = true; });
+            srv.setSwVersion(`${CACHE_VERSION}-next`);
+
+            const reloaded = page.waitForEvent('load');
+            await page.evaluate(() => checkForAppUpdate({ force: true }));
+            await reloaded;
+
+            await expect.poll(() => page.evaluate(() => globalThis.__beforeSwUpdate)).toBeUndefined();
+            const cacheNames = await page.evaluate(() => caches.keys());
+            expect(cacheNames).toContain(`radar-amba-shell-${CACHE_VERSION}-next`);
+            expect(cacheNames).not.toContain(`radar-amba-shell-${CACHE_VERSION}`);
+        } finally {
+            await srv.close();
+        }
+    });
+
+    test('muestra banner de nueva versión si el usuario está escribiendo al activarse un SW nuevo', async ({ page }) => {
+        const srv = await startDynamicSwServer();
+        try {
+            await bootApp(page, { path: srv.baseUrl, waitForBuses: false, keepDirectionsOpen: true });
+            await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
+
+            const originInput = page.locator('#directions-origin');
+            await originInput.focus();
+            await originInput.fill('Corrientes 1234');
+
+            srv.setSwVersion(`${CACHE_VERSION}-typing`);
+            await page.evaluate(() => checkForAppUpdate({ force: true }));
+
+            const updateBanner = page.locator('.status-banner[data-banner="update"]');
+            await expect(updateBanner).toBeVisible();
+            await expect(originInput).toHaveValue('Corrientes 1234');
+
+            const reloaded = page.waitForEvent('load');
+            await updateBanner.locator('[data-banner-action="apply-update"]').click();
+            await reloaded;
+        } finally {
+            await srv.close();
+        }
     });
 });
 

@@ -3,18 +3,30 @@
 // y calcula las mejores alternativas en Subte, Tren, Colectivo, Ecobici y Caminando.
 
 (() => {
+    const DIRECTIONS_STEPS = ['origin', 'destination', 'options', 'route'];
+
     const directionsState = {
         isOpen: false,
-        origin: null, // { lat: number, lon: number, label: string, isUserLocation?: boolean }
+        step: 'origin', // 'origin' | 'destination' | 'options' | 'route'
+        origin: null, // { lat: number, lon: number, label: string, isUserLocation?: boolean, accuracy?: number }
         destination: null, // { lat: number, lon: number, label: string }
         routes: [],
-        selectedRouteIndex: 0,
+        selectedRouteIndex: null,
         activeField: null,
         mapPickField: null,
         mapPickHandler: null,
+        mapInteractionCancelHandler: null,
+        originGpsCancel: null,
+        originGpsLoading: false,
+        originAutoAttempted: false,
+        originManualEdited: false,
+        originStatus: { text: 'Tocá el mapa para marcar tu salida o escribí una dirección.', tone: 'info' },
+        destStatus: { text: 'Tocá el mapa para marcar el destino o escribí una dirección.', tone: 'info' },
+        reverseAbort: { origin: null, destination: null },
         searchDebounceTimer: null,
         searchAbortController: null,
         searchRequestId: 0,
+        lastSuggestions: [],
         isRouting: false,
         walkBlocks: 10, // cuadras máximas a caminar en total (origen + destino)
         timingRefreshTimer: null
@@ -108,6 +120,715 @@
         layer?.clearLayers?.();
     }
 
+    function isMobileSheetViewport() {
+        return globalThis.matchMedia?.('(max-width: 767px)')?.matches === true;
+    }
+
+    function isTouchPointer() {
+        return !globalThis.matchMedia?.('(hover: hover) and (pointer: fine)')?.matches;
+    }
+
+    function mapTapVerb(capitalized = true) {
+        const text = isTouchPointer() ? 'tocá el mapa' : 'hacé clic en el mapa';
+        return capitalized ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+    }
+
+    function getMapFitPadding() {
+        const isMobile = isMobileSheetViewport();
+        if (isMobile) {
+            const insets = typeof getMapObscuredInsets === 'function' ? getMapObscuredInsets() : { top: 0, bottom: 0 };
+            return {
+                paddingTopLeft: [44, 72 + (insets.top || 0)],
+                paddingBottomRight: [44, 48 + (insets.bottom || 0)],
+                maxZoom: 16
+            };
+        }
+        let leftPad = 50;
+        const sheet = document.getElementById('app-sheet');
+        if (sheet && typeof sheet.getBoundingClientRect === 'function' && sheet.dataset?.panelMinimized !== 'true') {
+            const rect = sheet.getBoundingClientRect();
+            if (rect.width > 0 && rect.right < (globalThis.innerWidth || 1200) * 0.65) {
+                leftPad = Math.round(rect.right + 36);
+            }
+        }
+        return {
+            paddingTopLeft: [leftPad, 64],
+            paddingBottomRight: [48, 48],
+            maxZoom: 16
+        };
+    }
+
+    function centerMapOnDirectionsPoint(lat, lon, targetZoom = 15) {
+        const mapInstance = typeof map !== 'undefined' ? map : null;
+        if (!mapInstance || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        try {
+            const zoom = Math.max(mapInstance.getZoom?.() || 0, targetZoom);
+            let center = [lat, lon];
+            if (isMobileSheetViewport() && typeof getVisibleMapCenter === 'function') {
+                center = getVisibleMapCenter([lat, lon], zoom);
+            } else if (!isMobileSheetViewport() && typeof mapInstance.project === 'function' && typeof mapInstance.unproject === 'function') {
+                const sheet = document.getElementById('app-sheet');
+                if (sheet && typeof sheet.getBoundingClientRect === 'function' && sheet.dataset?.panelMinimized !== 'true') {
+                    const rect = sheet.getBoundingClientRect();
+                    if (rect.width > 0 && rect.right < (globalThis.innerWidth || 1200) * 0.65) {
+                        const pt = mapInstance.project(L.latLng(lat, lon), zoom).subtract([rect.right / 2, 0]);
+                        center = mapInstance.unproject(pt, zoom);
+                    }
+                }
+            }
+            if (typeof moveMapTo === 'function') {
+                moveMapTo(mapInstance, center, zoom, { animate: true, duration: 0.75 });
+            } else if (typeof mapInstance.setView === 'function') {
+                mapInstance.setView(center, zoom);
+            }
+        } catch {}
+    }
+
+    function cancelOriginGpsLocate() {
+        const mapInstance = typeof map !== 'undefined' ? map : null;
+        if (directionsState.mapInteractionCancelHandler && mapInstance && typeof mapInstance.off === 'function') {
+            mapInstance.off('dragstart', directionsState.mapInteractionCancelHandler);
+            mapInstance.off('zoomstart', directionsState.mapInteractionCancelHandler);
+            directionsState.mapInteractionCancelHandler = null;
+        }
+        if (typeof directionsState.originGpsCancel === 'function') {
+            try { directionsState.originGpsCancel(); } catch {}
+        }
+        directionsState.originGpsCancel = null;
+        if (directionsState.originGpsLoading) {
+            directionsState.originGpsLoading = false;
+            syncDirectionsGpsButtonUI();
+        }
+    }
+
+    function setFieldStatus(field, text, tone = 'info') {
+        if (field === 'origin') {
+            directionsState.originStatus = { text, tone };
+        } else {
+            directionsState.destStatus = { text, tone };
+        }
+        const statusEl = document.getElementById(field === 'origin' ? 'directions-origin-status' : 'directions-dest-status');
+        const textEl = document.getElementById(field === 'origin' ? 'directions-origin-status-text' : 'directions-dest-status-text');
+        if (statusEl?.dataset) statusEl.dataset.tone = tone;
+        if (textEl) textEl.textContent = text;
+    }
+
+    function syncDirectionsGpsButtonUI() {
+        const btn = document.getElementById('directions-origin-gps-btn');
+        const inlineBtn = document.getElementById('directions-origin-gps');
+        const label = document.getElementById('directions-origin-gps-label');
+        if (btn) {
+            btn.classList?.toggle('is-loading', !!directionsState.originGpsLoading);
+            btn.setAttribute?.('aria-busy', String(!!directionsState.originGpsLoading));
+        }
+        if (inlineBtn) {
+            inlineBtn.classList?.toggle('is-loading', !!directionsState.originGpsLoading);
+            inlineBtn.setAttribute?.('aria-busy', String(!!directionsState.originGpsLoading));
+        }
+        if (label) {
+            label.textContent = directionsState.originGpsLoading ? 'Buscando GPS…' : 'Usar mi ubicación';
+        }
+    }
+
+    function updateDirectionsMapBanner() {
+        const banner = document.getElementById('directions-map-banner');
+        const textEl = document.getElementById('directions-map-banner-text');
+        const actionBtn = document.getElementById('directions-map-banner-action');
+        if (!banner) return;
+
+        const isPickingStage = directionsState.isOpen
+            && (directionsState.step === 'origin' || directionsState.step === 'destination');
+
+        if (!isPickingStage) {
+            banner.hidden = true;
+            return;
+        }
+
+        const field = directionsState.step;
+        if (banner.dataset) banner.dataset.field = field;
+        const point = field === 'origin' ? directionsState.origin : directionsState.destination;
+        const sheetIsPeek = isMobileSheetViewport() && typeof getSheetState === 'function' && getSheetState() === 'peek';
+
+        if (field === 'origin') {
+            if (textEl) {
+                textEl.textContent = point
+                    ? 'Salida marcada · Arrastrá el pin A para ajustar'
+                    : `${mapTapVerb()} para marcar desde dónde salís`;
+            }
+            if (actionBtn) {
+                actionBtn.hidden = !(point && sheetIsPeek);
+                actionBtn.textContent = 'Siguiente →';
+                actionBtn.onclick = () => {
+                    if (typeof setSheetState === 'function') setSheetState('half', { silent: true });
+                    confirmDirectionsOriginStep();
+                };
+            }
+        } else {
+            if (textEl) {
+                textEl.textContent = point
+                    ? 'Destino marcado · Arrastrá el pin B para ajustar'
+                    : `${mapTapVerb()} para marcar a dónde vas`;
+            }
+            if (actionBtn) {
+                actionBtn.hidden = !(point && sheetIsPeek);
+                actionBtn.textContent = 'Ver 3 opciones →';
+                actionBtn.onclick = () => {
+                    if (typeof setSheetState === 'function') setSheetState('half', { silent: true });
+                    confirmDirectionsDestinationStep();
+                };
+            }
+        }
+
+        banner.hidden = false;
+    }
+
+    function syncDirectionsHeaderStatus() {
+        if (typeof setMapStatusDirectionsContext !== 'function') return;
+        if (!directionsState.isOpen) {
+            setMapStatusDirectionsContext(null);
+            return;
+        }
+        const routeCount = directionsState.routes.length;
+        const labels = {
+            origin: 'Elegí tu salida',
+            destination: 'Elegí tu destino',
+            options: directionsState.isRouting
+                ? 'Buscando opciones…'
+                : `${routeCount} ${routeCount === 1 ? 'opción' : 'opciones'}`,
+            route: 'Recorrido en mapa'
+        };
+        setMapStatusDirectionsContext(labels[directionsState.step] || 'Cómo llegar');
+    }
+
+    function renderDirectionsTripSummary() {
+        const container = document.getElementById('directions-trip-summary');
+        if (!container) return;
+
+        if (!directionsState.isOpen || directionsState.step === 'origin') {
+            container.hidden = true;
+            container.innerHTML = '';
+            return;
+        }
+
+        const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
+        const originLabel = safeHtml(directionsState.origin?.label || 'Punto A');
+        const destLabel = safeHtml(directionsState.destination?.label || 'Elegir destino');
+        const showDestRow = directionsState.step === 'options' || directionsState.step === 'route';
+        const showInlineWalk = directionsState.step === 'options';
+
+        const walkChipsHtml = showInlineWalk
+            ? `<div class="dir-inline-walk-bar" role="radiogroup" aria-label="Cuadras máximas a caminar">
+                <span class="dir-summary-walk-badge">🚶 Caminata máx.: <strong>${directionsState.walkBlocks} cuadras</strong></span>
+                <div class="dir-inline-walk-chips">
+                    ${WALK_BLOCK_OPTIONS.map(val => `<button type="button" role="radio" aria-checked="${val === directionsState.walkBlocks}" class="dir-inline-walk-chip" data-inline-blocks="${val}" aria-label="${val} cuadras">${val}</button>`).join('')}
+                </div>
+               </div>`
+            : '';
+
+        container.innerHTML = `
+            <div class="dir-summary-row">
+                <span class="directions-dot origin-dot" aria-hidden="true"></span>
+                <span class="dir-summary-text">Desde: <strong>${originLabel}</strong></span>
+                <button type="button" class="dir-summary-edit" onclick="goToDirectionsStep('origin')">Cambiar</button>
+            </div>
+            ${showDestRow ? `
+            <div class="dir-summary-row">
+                <span class="directions-dot dest-dot" aria-hidden="true"></span>
+                <span class="dir-summary-text">Hasta: <strong>${destLabel}</strong></span>
+                <button type="button" class="dir-summary-edit" onclick="goToDirectionsStep('destination')">Cambiar</button>
+            </div>` : ''}
+            ${!showInlineWalk ? `
+            <div class="dir-summary-meta">
+                <span class="dir-summary-walk-badge">🚶 Caminata máx.: <strong>${directionsState.walkBlocks} cuadras</strong></span>
+                <div class="dir-summary-actions">
+                    ${showDestRow ? `<button type="button" class="dir-summary-edit" onclick="swapDirectionsLocations()">Invertir A↔B</button>` : `<button type="button" class="dir-summary-edit" onclick="goToDirectionsStep('origin')">Ajustar</button>`}
+                </div>
+            </div>` : walkChipsHtml}
+        `;
+
+        if (showInlineWalk && typeof container.querySelectorAll === 'function') {
+            container.querySelectorAll('[data-inline-blocks]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const val = Number(btn.dataset?.inlineBlocks ?? btn.getAttribute?.('data-inline-blocks'));
+                    if (Number.isFinite(val)) setWalkBlocks(val);
+                });
+            });
+        }
+
+        container.hidden = false;
+    }
+
+    function syncDirectionsStepperUI() {
+        const panel = document.getElementById('directions-panel');
+        if (panel?.dataset) panel.dataset.step = directionsState.step;
+
+        const currentIndex = DIRECTIONS_STEPS.indexOf(directionsState.step);
+        const canReach = {
+            origin: true,
+            destination: !!directionsState.origin,
+            options: !!(directionsState.origin && directionsState.destination && (directionsState.routes.length > 0 || directionsState.isRouting)),
+            route: Number.isInteger(directionsState.selectedRouteIndex) && !!directionsState.routes[directionsState.selectedRouteIndex]
+        };
+
+        const stepper = document.getElementById('directions-stepper');
+        if (stepper && typeof stepper.querySelectorAll === 'function') {
+            stepper.querySelectorAll('[data-dir-step]').forEach(btn => {
+                const stepName = btn.dataset?.dirStep ?? btn.getAttribute?.('data-dir-step');
+                const idx = DIRECTIONS_STEPS.indexOf(stepName);
+                const status = idx === currentIndex ? 'current' : (idx < currentIndex && canReach[stepName] ? 'done' : 'todo');
+                if (btn.dataset) btn.dataset.status = status;
+                btn.disabled = !canReach[stepName];
+                if (status === 'current') btn.setAttribute?.('aria-current', 'step');
+                else btn.removeAttribute?.('aria-current');
+            });
+        }
+
+        const stageOrigin = document.getElementById('directions-stage-origin');
+        const stageDest = document.getElementById('directions-stage-destination');
+        const resultsEl = document.getElementById('directions-results');
+        if (stageOrigin) stageOrigin.hidden = directionsState.step !== 'origin';
+        if (stageDest) stageDest.hidden = directionsState.step !== 'destination';
+        if (resultsEl) resultsEl.hidden = !(directionsState.step === 'options' || directionsState.step === 'route');
+
+        const nextBtn = document.getElementById('directions-next-dest');
+        if (nextBtn) nextBtn.disabled = !directionsState.origin;
+
+        const findBtn = document.getElementById('directions-find-routes');
+        if (findBtn) findBtn.disabled = !(directionsState.origin && directionsState.destination);
+
+        const backLabel = document.getElementById('directions-back-label');
+        if (backLabel) {
+            backLabel.textContent = directionsState.step === 'origin' ? 'Explorar' : 'Atrás';
+        }
+
+        renderDirectionsTripSummary();
+        updateDirectionsMapBanner();
+        syncDirectionsHeaderStatus();
+        syncDirectionsGpsButtonUI();
+
+        if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) {
+            remeasureSheet();
+        }
+    }
+
+    function createDraggableDirectionsPin(lat, lon, role, label) {
+        const isOrigin = role === 'origin';
+        const letter = isOrigin ? 'A' : 'B';
+        const cls = isOrigin ? 'is-origin' : 'is-dest';
+        const pinCls = isOrigin ? 'directions-pin-origin' : 'directions-pin-dest';
+        const canDrag = directionsState.step === 'origin' || directionsState.step === 'destination';
+        const marker = L.marker([lat, lon], {
+            draggable: canDrag,
+            zIndexOffset: isOrigin ? 400 : 420,
+            icon: L.divIcon({
+                className: pinCls,
+                html: `<div class="dir-map-pin ${cls}"><span class="dir-map-pin-pulse"></span><span>${letter}</span></div>`,
+                iconSize: [32, 32],
+                iconAnchor: [16, 16]
+            })
+        });
+        const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
+        marker.bindTooltip(`<b>${isOrigin ? 'Salida' : 'Destino'}:</b> ${safeHtml(label || (isOrigin ? 'Punto A' : 'Punto B'))}`, {
+            direction: 'top',
+            offset: [0, -16]
+        });
+
+        if (canDrag && typeof marker.on === 'function') {
+            marker.on('dragstart', () => {
+                if (isOrigin) cancelOriginGpsLocate();
+            });
+            marker.on('dragend', () => {
+                const pos = marker.getLatLng?.();
+                if (!pos) return;
+                applyMapPickedPoint(role, pos.lat, pos.lng, { fromDrag: true });
+            });
+        }
+
+        return marker;
+    }
+
+    function drawDirectionsPreviewMarkers({ fitBounds = false } = {}) {
+        // En pasos 1, 2 y 3 no filtramos ni volcamos colectivos/subte/tren sobre el mapa.
+        globalThis._directionsActiveTransit = null;
+        if (typeof scheduleRenderMarkers === 'function') {
+            scheduleRenderMarkers(50, { force: true });
+        }
+
+        const layer = getDirectionsLayer();
+        if (!layer) return;
+        layer.clearLayers();
+
+        const points = [];
+        const { origin, destination } = directionsState;
+
+        if (origin && destination && typeof L?.polyline === 'function') {
+            L.polyline([[origin.lat, origin.lon], [destination.lat, destination.lon]], {
+                color: '#818cf8',
+                weight: 3,
+                dashArray: '6, 8',
+                opacity: 0.7
+            }).addTo(layer);
+        }
+
+        if (origin && typeof L?.marker === 'function') {
+            points.push([origin.lat, origin.lon]);
+            createDraggableDirectionsPin(origin.lat, origin.lon, 'origin', origin.label).addTo(layer);
+        }
+
+        if (destination && typeof L?.marker === 'function') {
+            points.push([destination.lat, destination.lon]);
+            createDraggableDirectionsPin(destination.lat, destination.lon, 'destination', destination.label).addTo(layer);
+        }
+
+        const mapInstance = typeof map !== 'undefined' ? map : null;
+        if (fitBounds && mapInstance && points.length >= 2 && typeof L?.latLngBounds === 'function') {
+            try {
+                mapInstance.fitBounds(L.latLngBounds(points), getMapFitPadding());
+            } catch {}
+        }
+    }
+
+    async function reverseGeocodePoint(lat, lon, field) {
+        if (typeof fetch !== 'function' || typeof AbortController !== 'function') return;
+        directionsState.reverseAbort[field]?.abort();
+        const controller = new AbortController();
+        directionsState.reverseAbort[field] = controller;
+        const timer = setTimeout(() => controller.abort(), 3500);
+        try {
+            const url = `https://photon.komoot.io/reverse?lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lon)}`;
+            const resp = await fetch(url, { signal: controller.signal });
+            if (!resp?.ok) return;
+            const data = await resp.json();
+            const props = data?.features?.[0]?.properties;
+            if (!props) return;
+            const streetAddress = [props.street, props.housenumber].filter(Boolean).join(' ');
+            const niceLabel = streetAddress || props.name || '';
+            if (!niceLabel) return;
+            const target = field === 'origin' ? directionsState.origin : directionsState.destination;
+            if (!target) return;
+            if (Math.abs(target.lat - lat) > 0.0002 || Math.abs(target.lon - lon) > 0.0002) return;
+            target.label = niceLabel;
+            renderDirectionsInputs();
+            renderDirectionsTripSummary();
+        } catch {
+            // fallback silencioso a la etiqueta actual
+        } finally {
+            clearTimeout(timer);
+            if (directionsState.reverseAbort[field] === controller) {
+                directionsState.reverseAbort[field] = null;
+            }
+        }
+    }
+
+    function applyMapPickedPoint(field, lat, lon, { fromDrag = false } = {}) {
+        const defaultLabel = field === 'origin'
+            ? `Salida marcada (${lat.toFixed(4)}, ${lon.toFixed(4)})`
+            : `Destino marcado (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
+
+        if (field === 'origin') {
+            cancelOriginGpsLocate();
+            directionsState.originManualEdited = true;
+            directionsState.origin = { lat, lon, label: defaultLabel, isUserLocation: false };
+            setFieldStatus(
+                'origin',
+                fromDrag
+                    ? 'Pin A ajustado · Elegí cuántas cuadras caminás y tocá Siguiente.'
+                    : 'Salida marcada en el mapa · Podés arrastrar el pin A o tocar Siguiente.',
+                'success'
+            );
+            // Guardar como ubicación conocida para conveniencia
+            try {
+                if (globalThis.cache) {
+                    globalThis.cache.userLocation = { lat, lon, timestamp: Date.now() };
+                }
+                if (typeof persistUserLocation === 'function') {
+                    persistUserLocation({ lat, lon, timestamp: Date.now() });
+                }
+            } catch {}
+        } else {
+            directionsState.destination = { lat, lon, label: defaultLabel };
+            setFieldStatus(
+                'destination',
+                fromDrag
+                    ? 'Pin B ajustado · Tocá Ver 3 opciones para comparar rutas.'
+                    : 'Destino marcado en el mapa · Podés arrastrar el pin B o tocar Ver 3 opciones.',
+                'success'
+            );
+        }
+
+        renderDirectionsInputs();
+        drawDirectionsPreviewMarkers();
+        syncDirectionsStepperUI();
+        reverseGeocodePoint(lat, lon, field);
+    }
+
+    function attachInteractiveMapPick(field) {
+        stopDirectionsMapPick();
+        if (!directionsState.isOpen) return;
+        if (field !== 'origin' && field !== 'destination') return;
+
+        directionsState.mapPickField = field;
+        document.body?.classList?.add('is-picking-directions');
+        updateDirectionsMapBanner();
+
+        const mapInstance = typeof map !== 'undefined' ? map : null;
+        if (!mapInstance || typeof mapInstance.on !== 'function') return;
+
+        directionsState.mapPickHandler = (e) => {
+            if (!directionsState.isOpen) return;
+            if (directionsState.step !== field) return;
+            if (!e?.latlng) return;
+            applyMapPickedPoint(field, e.latlng.lat, e.latlng.lng);
+        };
+
+        mapInstance.on('click', directionsState.mapPickHandler);
+    }
+
+    // ─── Navegación entre los 4 pasos ────────────────────────────────────────────
+
+    function goToDirectionsStep(step, options = {}) {
+        if (!DIRECTIONS_STEPS.includes(step)) return;
+
+        if (step === 'destination' && !directionsState.origin) {
+            setFieldStatus('origin', 'Primero marcá tu salida en el mapa o escribí una dirección.', 'warning');
+            return;
+        }
+        if (step === 'options' && (!directionsState.origin || !directionsState.destination)) {
+            return;
+        }
+        if (step === 'route' && !(Number.isInteger(directionsState.selectedRouteIndex) && directionsState.routes[directionsState.selectedRouteIndex])) {
+            return;
+        }
+
+        hideSuggestions();
+        directionsState.step = step;
+        const sheetBody = document.getElementById('sheet-body');
+        if (sheetBody) sheetBody.scrollTop = 0;
+
+        if (step === 'origin') {
+            stopDirectionsTimingLoop();
+            directionsState.selectedRouteIndex = null;
+            drawDirectionsPreviewMarkers();
+            attachInteractiveMapPick('origin');
+        } else if (step === 'destination') {
+            cancelOriginGpsLocate();
+            stopDirectionsTimingLoop();
+            directionsState.selectedRouteIndex = null;
+            drawDirectionsPreviewMarkers({ fitBounds: !!(directionsState.origin && directionsState.destination) });
+            attachInteractiveMapPick('destination');
+            if (!options.skipFocus && !isMobileSheetViewport() && typeof setTimeout === 'function') {
+                setTimeout(() => document.getElementById('directions-dest')?.focus?.(), 80);
+            }
+        } else if (step === 'options') {
+            cancelOriginGpsLocate();
+            stopDirectionsMapPick();
+            directionsState.selectedRouteIndex = null;
+            drawDirectionsPreviewMarkers({ fitBounds: true });
+            if (directionsState.routes.length > 0) {
+                renderDirectionsResults();
+                startDirectionsTimingLoop();
+            }
+        } else if (step === 'route') {
+            cancelOriginGpsLocate();
+            stopDirectionsMapPick();
+            const chosen = directionsState.routes[directionsState.selectedRouteIndex];
+            if (chosen) {
+                renderSelectedRouteDetail(chosen, directionsState.selectedRouteIndex);
+                drawDirectionsRoute(chosen);
+                startDirectionsTimingLoop();
+            }
+        }
+
+        syncDirectionsStepperUI();
+        if (typeof createLucideIconsIn === 'function') {
+            createLucideIconsIn(document.getElementById('directions-panel'));
+        }
+    }
+
+    function confirmDirectionsOriginStep() {
+        if (!directionsState.origin) {
+            setFieldStatus('origin', `Primero marcá desde dónde salís (${mapTapVerb(false)} o escribí tu dirección).`, 'warning');
+            return;
+        }
+        goToDirectionsStep('destination');
+    }
+
+    function confirmDirectionsDestinationStep() {
+        if (!directionsState.origin) {
+            goToDirectionsStep('origin');
+            return;
+        }
+        if (!directionsState.destination) {
+            setFieldStatus('destination', `Indicá a dónde vas (${mapTapVerb(false)} o elegí una sugerencia).`, 'warning');
+            return;
+        }
+        calculateDirectionsRoutes();
+    }
+
+    function backToDirectionsOptions() {
+        goToDirectionsStep('options');
+    }
+
+    function handleDirectionsBack() {
+        if (directionsState.step === 'route') {
+            goToDirectionsStep('options');
+            return;
+        }
+        if (directionsState.step === 'options') {
+            goToDirectionsStep('destination');
+            return;
+        }
+        if (directionsState.step === 'destination') {
+            goToDirectionsStep('origin');
+            return;
+        }
+        closeDirectionsPanel();
+    }
+
+    function toggleDirectionsMapPeek() {
+        if (!isMobileSheetViewport() || typeof setSheetState !== 'function' || typeof getSheetState !== 'function') return;
+        setSheetState(getSheetState() === 'peek' ? 'half' : 'peek');
+    }
+
+    // ─── Auto-localización inteligente y discreta (sin saltos ni errores gruesos) ─
+
+    function requestDirectionsOriginGPS({ auto = false } = {}) {
+        if (directionsState.originGpsLoading && auto) return;
+        cancelOriginGpsLocate();
+
+        if (typeof acquireUserLocationOnce !== 'function') {
+            if (!auto) {
+                setFieldStatus('origin', `No pudimos acceder al GPS. ${mapTapVerb()} para marcar tu salida.`, 'warning');
+            }
+            return;
+        }
+
+        directionsState.originGpsLoading = true;
+        syncDirectionsGpsButtonUI();
+        setFieldStatus(
+            'origin',
+            auto
+                ? `Buscando tu ubicación… También podés ${mapTapVerb(false)} o escribir una dirección.`
+                : 'Buscando tu ubicación exacta… No movemos el mapa hasta tenerla.',
+            'loading'
+        );
+
+        // Si el usuario mueve o hace zoom en el mapa mientras buscamos en automático, cancelamos al instante.
+        const mapInstance = typeof map !== 'undefined' ? map : null;
+        if (auto && mapInstance && typeof mapInstance.on === 'function') {
+            directionsState.mapInteractionCancelHandler = () => {
+                cancelOriginGpsLocate();
+                if (!directionsState.origin) {
+                    setFieldStatus('origin', `${mapTapVerb()} para marcar tu salida o escribí una dirección.`, 'info');
+                }
+            };
+            mapInstance.on('dragstart', directionsState.mapInteractionCancelHandler);
+            mapInstance.on('zoomstart', directionsState.mapInteractionCancelHandler);
+        }
+
+        const handle = acquireUserLocationOnce({
+            auto,
+            timeoutMs: auto ? 7000 : 12000,
+            refineMs: auto ? 2200 : 2800,
+            maxAcceptableAccuracy: auto ? 250 : 5000
+        });
+        directionsState.originGpsCancel = handle.cancel;
+
+        handle.promise.then(res => {
+            const wasCancelled = res?.reason === 'cancelled';
+            cancelOriginGpsLocate();
+            if (wasCancelled || !directionsState.isOpen) return;
+            if (auto && (directionsState.originManualEdited || directionsState.origin || directionsState.step !== 'origin')) {
+                return;
+            }
+
+            if (!res?.ok) {
+                const accText = (res?.accuracy && typeof formatLocationAccuracy === 'function')
+                    ? formatLocationAccuracy(res.accuracy)
+                    : (res?.accuracy ? `${Math.round(res.accuracy)} m` : '');
+
+                if (res?.reason === 'insecure') {
+                    setFieldStatus(
+                        'origin',
+                        `El navegador bloquea el GPS sin HTTPS. Abrilo por HTTPS/localhost o ${mapTapVerb(false)}.`,
+                        'warning'
+                    );
+                } else if (res?.reason === 'imprecise') {
+                    setFieldStatus(
+                        'origin',
+                        auto
+                            ? `Tu dispositivo solo dio una ubicación aproximada (±${accText}). ${mapTapVerb()} o escribí tu esquina.`
+                            : `Señal demasiado imprecisa (±${accText}). Mejor ${mapTapVerb(false)} o escribí tu dirección.`,
+                        'warning'
+                    );
+                } else if (res?.reason === 'outside-amba') {
+                    setFieldStatus('origin', `La ubicación detectada está fuera del AMBA. ${mapTapVerb()} para marcar tu salida.`, 'warning');
+                } else if (res?.reason === 'denied') {
+                    setFieldStatus('origin', `Sin permiso de ubicación. Activalo en el navegador o ${mapTapVerb(false)}.`, auto ? 'info' : 'warning');
+                } else if (res?.reason === 'timeout') {
+                    setFieldStatus(
+                        'origin',
+                        auto
+                            ? `${mapTapVerb()} para marcar tu salida o escribí una dirección.`
+                            : `El GPS tardó demasiado en responder. Reintentá o ${mapTapVerb(false)}.`,
+                        auto ? 'info' : 'warning'
+                    );
+                } else {
+                    setFieldStatus(
+                        'origin',
+                        auto
+                            ? `${mapTapVerb()} para marcar tu salida o escribí una dirección.`
+                            : `No pudimos obtener señal GPS. Revisá la ubicación del dispositivo o ${mapTapVerb(false)}.`,
+                        auto ? 'info' : 'warning'
+                    );
+                }
+                return;
+            }
+
+            const locationPayload = { lat: res.lat, lon: res.lon, timestamp: Date.now() };
+            try {
+                if (globalThis.cache) globalThis.cache.userLocation = locationPayload;
+                if (typeof persistUserLocation === 'function') persistUserLocation(locationPayload);
+            } catch {}
+
+            directionsState.origin = {
+                lat: res.lat,
+                lon: res.lon,
+                label: 'Mi ubicación',
+                isUserLocation: true,
+                accuracy: res.accuracy
+            };
+
+            const accText = (res.accuracy && typeof formatLocationAccuracy === 'function')
+                ? formatLocationAccuracy(res.accuracy)
+                : (res.accuracy ? `${Math.round(res.accuracy)} m` : '');
+
+            if (res.precision === 'approximate' && accText) {
+                setFieldStatus(
+                    'origin',
+                    `Ubicación aproximada (±${accText}). Si no es exacta, arrastrá el pin A en el mapa.`,
+                    'warning'
+                );
+            } else {
+                setFieldStatus(
+                    'origin',
+                    accText
+                        ? `Ubicación detectada (±${accText}) · Si querés, arrastrá el pin A para afinar.`
+                        : 'Ubicación detectada · Podés arrastrar el pin A o seguir al destino.',
+                    'success'
+                );
+            }
+
+            renderDirectionsInputs();
+            drawDirectionsPreviewMarkers();
+            centerMapOnDirectionsPoint(res.lat, res.lon, res.precision === 'approximate' ? 14 : 15);
+            syncDirectionsStepperUI();
+            reverseGeocodePoint(res.lat, res.lon, 'origin');
+        }).catch(() => {
+            cancelOriginGpsLocate();
+        });
+    }
+
     // ─── Control de apertura y cierre del panel ───────────────────────────────────
 
     function toggleDirectionsPanel() {
@@ -122,11 +843,18 @@
         }
     }
 
-    async function openDirectionsPanel() {
+    async function openDirectionsPanel(options = {}) {
         if (typeof isFeatureEnabled === 'function' && !isFeatureEnabled('directionsPanel')) return;
+
+        const { autoLocate = true } = options;
 
         // Si otros paneles estaban abiertos, cerrarlos
         if (typeof closeNearbyPanel === 'function') closeNearbyPanel({ restoreFilters: false });
+        const livePanel = document.getElementById('live-panel');
+        if (livePanel?.classList?.contains('is-open')) {
+            livePanel.classList.remove('is-open');
+            if (typeof setDashboardActionActive === 'function') setDashboardActionActive('live', false);
+        }
         const alertsPanel = document.getElementById('alerts-panel');
         if (alertsPanel?.classList?.contains('is-open') && typeof toggleAlertPanel === 'function') {
             await toggleAlertPanel();
@@ -143,39 +871,53 @@
             panel.inert = false;
         }
 
-        // Si no hay origen definido, intentar usar la ubicación conocida del usuario
+        renderWalkBlocksControl();
+
+        // Si ya había un recorrido elegido o rutas listas, restaurar ese paso.
+        if (directionsState.origin && directionsState.destination && directionsState.routes.length > 0) {
+            const targetStep = Number.isInteger(directionsState.selectedRouteIndex) ? 'route' : 'options';
+            renderDirectionsInputs();
+            goToDirectionsStep(targetStep, { skipFocus: true });
+            return;
+        }
+
+        // Paso 1: si ya hay ubicación reciente guardada, usarla sin saltar el mapa;
+        // si no, intentar una única auto-localización silenciosa y precisa.
+        let usedCached = false;
         if (!directionsState.origin) {
             const known = typeof getKnownUserLocation === 'function' ? getKnownUserLocation() : null;
-            if (known && Number.isFinite(known.lat) && Number.isFinite(known.lon)) {
+            const isFresh = known && (typeof isLocationCacheFresh !== 'function' || isLocationCacheFresh(known));
+            if (isFresh && Number.isFinite(known.lat) && Number.isFinite(known.lon)) {
                 directionsState.origin = {
                     lat: known.lat,
                     lon: known.lon,
                     label: 'Mi ubicación',
                     isUserLocation: true
                 };
+                setFieldStatus('origin', 'Usamos tu última ubicación confirmada · Podés mover el pin A o cambiarla.', 'success');
+                usedCached = true;
             }
         }
 
         renderDirectionsInputs();
+        goToDirectionsStep('origin', { skipFocus: true });
 
-        if (directionsState.origin && directionsState.destination) {
-            await calculateDirectionsRoutes();
-        } else {
-            renderDirectionsInitialPrompt();
-        }
-
-        // Foco automático en el destino si está vacío
-        setTimeout(() => {
-            if (!directionsState.destination) {
-                document.getElementById('directions-dest')?.focus();
+        if (usedCached && directionsState.origin) {
+            centerMapOnDirectionsPoint(directionsState.origin.lat, directionsState.origin.lon, 15);
+            reverseGeocodePoint(directionsState.origin.lat, directionsState.origin.lon, 'origin');
+        } else if (!directionsState.origin && autoLocate && !directionsState.originAutoAttempted) {
+            directionsState.originAutoAttempted = true;
+            if (typeof isFeatureEnabled !== 'function' || isFeatureEnabled('geolocation')) {
+                requestDirectionsOriginGPS({ auto: true });
             }
-        }, 120);
+        }
     }
 
     function closeDirectionsPanel() {
         directionsState.isOpen = false;
         directionsState.routingRequestId = (directionsState.routingRequestId || 0) + 1;
         directionsState.isRouting = false;
+        cancelOriginGpsLocate();
         stopDirectionsTimingLoop();
         if (typeof setDashboardActionActive === 'function') {
             setDashboardActionActive('directions', false);
@@ -191,6 +933,8 @@
         hideSuggestions();
         stopDirectionsMapPick();
         clearDirectionsMapOverlay();
+        updateDirectionsMapBanner();
+        syncDirectionsHeaderStatus();
         if (typeof scheduleRenderMarkers === 'function') {
             scheduleRenderMarkers(50, { force: true });
         }
@@ -204,11 +948,13 @@
         const originClear = document.getElementById('directions-origin-clear');
         const destClear = document.getElementById('directions-dest-clear');
 
-        if (originInput && directionsState.origin) {
-            originInput.value = directionsState.origin.label || 'Mi ubicación';
+        if (originInput) {
+            if (directionsState.origin) originInput.value = directionsState.origin.label || 'Mi ubicación';
+            else if (document.activeElement !== originInput) originInput.value = '';
         }
-        if (destInput && directionsState.destination) {
-            destInput.value = directionsState.destination.label || '';
+        if (destInput) {
+            if (directionsState.destination) destInput.value = directionsState.destination.label || '';
+            else if (document.activeElement !== destInput) destInput.value = '';
         }
 
         if (originClear) originClear.hidden = !directionsState.origin;
@@ -216,6 +962,11 @@
     }
 
     function setOriginToCurrentLocation() {
+        if (typeof acquireUserLocationOnce === 'function') {
+            directionsState.originManualEdited = false;
+            requestDirectionsOriginGPS({ auto: false });
+            return;
+        }
         const known = typeof getKnownUserLocation === 'function' ? getKnownUserLocation() : null;
         if (known && Number.isFinite(known.lat) && Number.isFinite(known.lon)) {
             directionsState.origin = {
@@ -225,9 +976,10 @@
                 isUserLocation: true
             };
             renderDirectionsInputs();
-            if (directionsState.destination) calculateDirectionsRoutes();
+            drawDirectionsPreviewMarkers();
+            syncDirectionsStepperUI();
         } else if (typeof locateUser === 'function') {
-            locateUser({ autoActivateNearby: false }).then(loc => {
+            locateUser({ autoActivateNearby: false, fromDirections: true }).then(loc => {
                 if (loc && Number.isFinite(loc.lat) && Number.isFinite(loc.lon)) {
                     directionsState.origin = {
                         lat: loc.lat,
@@ -236,7 +988,8 @@
                         isUserLocation: true
                     };
                     renderDirectionsInputs();
-                    if (directionsState.destination) calculateDirectionsRoutes();
+                    drawDirectionsPreviewMarkers();
+                    syncDirectionsStepperUI();
                 }
             }).catch(() => {});
         }
@@ -250,37 +1003,60 @@
         if (directionsState.origin && directionsState.destination) {
             calculateDirectionsRoutes();
         } else {
+            drawDirectionsPreviewMarkers();
+            syncDirectionsStepperUI();
             renderDirectionsInitialPrompt();
-            clearDirectionsMapOverlay();
         }
     }
 
     function clearDirectionsField(field) {
         if (field === 'origin') {
+            cancelOriginGpsLocate();
+            directionsState.originManualEdited = true;
             directionsState.origin = null;
             const el = document.getElementById('directions-origin');
             if (el) el.value = '';
+            setFieldStatus('origin', `${mapTapVerb()} para marcar tu salida o escribí una dirección.`, 'info');
         } else {
             directionsState.destination = null;
             const el = document.getElementById('directions-dest');
             if (el) el.value = '';
+            setFieldStatus('destination', `${mapTapVerb()} para marcar el destino o escribí una dirección.`, 'info');
         }
-        renderDirectionsInputs();
-        hideSuggestions();
-        clearDirectionsMapOverlay();
-        renderDirectionsInitialPrompt();
-    }
-
-    function resetDirectionsForm() {
-        directionsState.origin = null;
-        directionsState.destination = null;
         directionsState.routes = [];
+        directionsState.selectedRouteIndex = null;
         stopDirectionsTimingLoop();
         globalThis._directionsActiveTransit = null;
         renderDirectionsInputs();
         hideSuggestions();
+        drawDirectionsPreviewMarkers();
+        syncDirectionsStepperUI();
+        renderDirectionsInitialPrompt();
+    }
+
+    function resetDirectionsForm() {
+        cancelOriginGpsLocate();
+        directionsState.origin = null;
+        directionsState.destination = null;
+        directionsState.routes = [];
+        directionsState.selectedRouteIndex = null;
+        directionsState.originManualEdited = true;
+        directionsState.step = 'origin';
+        stopDirectionsTimingLoop();
+        globalThis._directionsActiveTransit = null;
+        setFieldStatus('origin', `${mapTapVerb()} para marcar tu salida o escribí una dirección.`, 'info');
+        setFieldStatus('destination', `${mapTapVerb()} para marcar el destino o escribí una dirección.`, 'info');
+        const originEl = document.getElementById('directions-origin');
+        const destEl = document.getElementById('directions-dest');
+        if (originEl) originEl.value = '';
+        if (destEl) destEl.value = '';
+        renderDirectionsInputs();
+        hideSuggestions();
         clearDirectionsMapOverlay();
         renderDirectionsInitialPrompt();
+        if (directionsState.isOpen) {
+            goToDirectionsStep('origin', { skipFocus: true });
+        }
         if (typeof scheduleRenderMarkers === 'function') {
             scheduleRenderMarkers(50, { force: true });
         }
@@ -300,67 +1076,307 @@
             sugg.hidden = true;
             sugg.innerHTML = '';
         }
+        directionsState.lastSuggestions = [];
     }
 
     // ─── Selección de punto en el mapa ───────────────────────────────────────────
 
     function startDirectionsMapPick(field = 'destination') {
-        stopDirectionsMapPick();
-        directionsState.mapPickField = field;
-
-        if (typeof showToast === 'function') {
-            const label = field === 'origin' ? 'origen' : 'destino';
-            showToast(`Tocá el mapa para indicar el punto de ${label}`);
+        if (directionsState.step !== field && (field === 'origin' || (field === 'destination' && directionsState.origin))) {
+            directionsState.step = field;
         }
+        attachInteractiveMapPick(field);
+        syncDirectionsStepperUI();
 
         // En mobile, contraer la hoja para dejar ver el mapa al elegir el punto.
-        if (globalThis.matchMedia?.('(max-width: 767px)')?.matches && typeof setSheetState === 'function') {
+        if (isMobileSheetViewport() && typeof setSheetState === 'function') {
             setSheetState('peek', { silent: true });
+            updateDirectionsMapBanner();
         }
-
-        const mapInstance = typeof map !== 'undefined' ? map : null;
-        if (!mapInstance) return;
-
-        directionsState.mapPickHandler = (e) => {
-            const lat = e.latlng.lat;
-            const lon = e.latlng.lng;
-            const label = `Punto en el mapa (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
-
-            if (field === 'origin') {
-                directionsState.origin = { lat, lon, label };
-            } else {
-                directionsState.destination = { lat, lon, label };
-            }
-
-            renderDirectionsInputs();
-            stopDirectionsMapPick();
-
-            if (globalThis.matchMedia?.('(max-width: 767px)')?.matches && typeof setSheetState === 'function') {
-                setSheetState('half', { silent: true });
-            }
-
-            if (directionsState.origin && directionsState.destination) {
-                calculateDirectionsRoutes();
-            } else {
-                renderDirectionsInitialPrompt();
-            }
-        };
-
-        mapInstance.once('click', directionsState.mapPickHandler);
     }
 
     function stopDirectionsMapPick() {
-        if (directionsState.mapPickHandler && typeof map !== 'undefined' && map) {
+        if (directionsState.mapPickHandler && typeof map !== 'undefined' && map && typeof map.off === 'function') {
             map.off('click', directionsState.mapPickHandler);
         }
         directionsState.mapPickHandler = null;
         directionsState.mapPickField = null;
+        document.body?.classList?.remove('is-picking-directions');
     }
 
-    // ─── Búsqueda de direcciones y estaciones (Geocoding & Autocomplete) ────────
+    // ─── Búsqueda de direcciones y estaciones (USIG AMBA + Photon OSM) ─────────
 
-    function handleDirectionsInput(field, query) {
+    const USIG_NORMALIZAR_URL = 'https://servicios.usig.buenosaires.gob.ar/normalizar/';
+    const CABA_BARRIOS_PATTERN = /\s+(caba|capital federal|capital|ciudad autonoma de buenos aires|palermo|belgrano|colegiales|caballito|recoleta|almagro|flores|floresta|boedo|chacarita|villa crespo|villa urquiza|villa devoto|villa del parque|villa pueyrredon|villa ortuzar|nunez|nuñez|saavedra|coghlan|retiro|san telmo|monserrat|san nicolas|balvanera|once|constitucion|barracas|la boca|parque patricios|parque chacabuco|parque avellaneda|mataderos|liniers|versalles|monte castro|velez sarsfield|villa luro|paternal|agronomia|puerto madero|san cristobal|pompeya|nueva pompeya|soldati|villa lugano|villa riachuelo|villa santa rita|villa general mitre|villa real)\s*$/i;
+    const SPANISH_LOWER_WORDS = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y', 'e', 'en', 'al', 'a', 'san', 'santa']);
+    const USIG_ABBREV_MAP = {
+        'AV.': 'Av.',
+        'AV': 'Av.',
+        'PJE.': 'Pje.',
+        'DIAG.': 'Diag.',
+        'BV.': 'Bv.',
+        'AU.': 'Au.',
+        'CAP.': 'Cap.',
+        'GRAL.': 'Gral.',
+        'CNEL.': 'Cnel.',
+        'MCAL.': 'Mcal.',
+        'PTE.': 'Pte.',
+        'DR.': 'Dr.',
+        'DRA.': 'Dra.',
+        'ING.': 'Ing.',
+        'TTE.': 'Tte.',
+        'ALMTE.': 'Almte.',
+        'BG.': 'Brig.',
+        'GDOR.': 'Gdor.',
+        'PROF.': 'Prof.',
+        'STA.': 'Sta.',
+        'STO.': 'Sto.'
+    };
+
+    function titleCaseSpanishWord(word, index) {
+        if (!word) return '';
+        const upper = word.toUpperCase();
+        if (USIG_ABBREV_MAP[upper]) return USIG_ABBREV_MAP[upper];
+        if (/^[IVXLCDM]+\.?$/i.test(word) && word.length <= 4 && index > 0) return upper;
+        const lower = word.toLowerCase();
+        if (index > 0 && SPANISH_LOWER_WORDS.has(lower)) return lower;
+        return lower.charAt(0).toUpperCase() + lower.slice(1);
+    }
+
+    // Formatea nombres del nomenclador USIG CABA ("FREIRE, RAMON, CAP. GRAL." -> "Cap. Gral. Ramon Freire",
+    // "CORRIENTES AV." -> "Av. Corrientes") manteniendo intactos los nombres ya capitalizados del GBA.
+    function formatUsigStreetName(rawName) {
+        const raw = String(rawName || '').trim().replace(/\s+/g, ' ');
+        if (!raw) return '';
+        const hasLowercase = /[a-záéíóúñü]/.test(raw);
+        if (hasLowercase) return raw;
+
+        let working = raw;
+        let prefix = '';
+        const suffixMatch = working.match(/\s+(AV\.|PJE\.|DIAG\.|BV\.|AU\.)$/);
+        if (suffixMatch) {
+            prefix = USIG_ABBREV_MAP[suffixMatch[1]] || suffixMatch[1];
+            working = working.slice(0, suffixMatch.index).trim();
+        }
+
+        if (working.includes(',')) {
+            const commaParts = working.split(',').map(p => p.trim()).filter(Boolean);
+            working = commaParts.reverse().join(' ');
+        }
+
+        const formattedWords = working
+            .split(/\s+/)
+            .map((word, idx) => titleCaseSpanishWord(word, prefix ? idx + 1 : idx))
+            .join(' ');
+
+        return [prefix, formattedWords].filter(Boolean).join(' ').trim();
+    }
+
+    function prepareUsigQuery(rawQuery) {
+        const trimmed = String(rawQuery || '').trim().replace(/\s+/g, ' ');
+        if (!trimmed) return '';
+        if (trimmed.includes(',')) return trimmed;
+        // Si el usuario escribe "freire 535 caba" o "freire 535 colegiales", USIG espera coma antes del partido.
+        const barrioMatch = trimmed.match(CABA_BARRIOS_PATTERN);
+        if (barrioMatch && /\d/.test(trimmed.slice(0, barrioMatch.index))) {
+            const base = trimmed.slice(0, barrioMatch.index).trim();
+            if (base.length >= 3) return `${base}, caba`;
+        }
+        return trimmed;
+    }
+
+    function isInsideAmbaCoords(lat, lon) {
+        return Number.isFinite(lat) && Number.isFinite(lon)
+            && lat >= -35.2 && lat <= -34.0 && lon >= -59.3 && lon <= -57.8;
+    }
+
+    function buildUsigSubtitle(item) {
+        const localidad = String(item?.nombre_localidad || '').trim();
+        const partido = String(item?.nombre_partido || '').trim();
+        if (item?.cod_partido === 'caba' || partido.toUpperCase() === 'CABA') return 'CABA';
+        if (localidad && partido && localidad.toLowerCase() !== partido.toLowerCase()) {
+            return `${localidad}, ${partido}`;
+        }
+        return partido || localidad || 'AMBA';
+    }
+
+    async function searchUsigLocations(query, signal, requestedHouseNumber) {
+        if (typeof fetch !== 'function') return { matches: [], streetPrompts: [], error: false };
+        const usigQuery = prepareUsigQuery(query);
+        if (!usigQuery) return { matches: [], streetPrompts: [], error: false };
+
+        try {
+            const url = `${USIG_NORMALIZAR_URL}?direccion=${encodeURIComponent(usigQuery)}&geocodificar=true&maxOptions=10`;
+            const resp = await fetch(url, { signal });
+            if (!resp?.ok) return { matches: [], streetPrompts: [], error: true };
+            const data = await resp.json();
+            const items = Array.isArray(data?.direccionesNormalizadas) ? data.direccionesNormalizadas : [];
+            if (items.length === 0) return { matches: [], streetPrompts: [], error: false };
+
+            const matches = [];
+            const streetPrompts = [];
+            const seenKeys = new Set();
+
+            for (const item of items) {
+                const tipo = String(item?.tipo || '');
+                const street = formatUsigStreetName(item?.nombre_calle || '');
+                const cross = formatUsigStreetName(item?.nombre_calle_cruce || '');
+                const altura = item?.altura !== null && item?.altura !== undefined && String(item.altura).trim() !== ''
+                    ? String(item.altura).trim()
+                    : '';
+                const subtitle = buildUsigSubtitle(item);
+                const isCaba = item?.cod_partido === 'caba' || subtitle === 'CABA';
+
+                const lat = Number(item?.coordenadas?.y);
+                const lon = Number(item?.coordenadas?.x);
+
+                if (isInsideAmbaCoords(lat, lon)) {
+                    let title = '';
+                    if (tipo === 'calle_y_calle' && street && cross) {
+                        title = `${street} y ${cross}`;
+                    } else if (street && altura) {
+                        title = `${street} ${altura}`;
+                    } else {
+                        title = street || String(item?.direccion || '').trim();
+                    }
+                    if (!title) continue;
+                    const dedupKey = `${title.toLowerCase()}|${subtitle.toLowerCase()}`;
+                    if (seenKeys.has(dedupKey)) continue;
+                    seenKeys.add(dedupKey);
+
+                    const hasRequestedHouseNumber = !!requestedHouseNumber && altura.toLowerCase() === requestedHouseNumber;
+                    matches.push({
+                        type: 'address',
+                        source: 'usig',
+                        title,
+                        subtitle,
+                        lat,
+                        lon,
+                        icon: '📍',
+                        hasRequestedHouseNumber,
+                        isCaba
+                    });
+                } else if (tipo === 'calle' && street && !requestedHouseNumber) {
+                    const dedupKey = `street|${street.toLowerCase()}|${subtitle.toLowerCase()}`;
+                    if (seenKeys.has(dedupKey)) continue;
+                    seenKeys.add(dedupKey);
+                    streetPrompts.push({
+                        type: 'street_prompt',
+                        source: 'usig',
+                        title: street,
+                        subtitle: `${subtitle} · Agregá altura (ej. 535) o esquina`,
+                        fillText: `${street} `,
+                        icon: '🛣️',
+                        isCaba
+                    });
+                }
+            }
+
+            matches.sort((a, b) =>
+                Number(b.hasRequestedHouseNumber) - Number(a.hasRequestedHouseNumber)
+                || Number(b.isCaba) - Number(a.isCaba)
+            );
+            streetPrompts.sort((a, b) => Number(b.isCaba) - Number(a.isCaba));
+
+            return { matches, streetPrompts, error: false };
+        } catch (error) {
+            if (error?.name === 'AbortError') return { matches: [], streetPrompts: [], error: false };
+            return { matches: [], streetPrompts: [], error: true };
+        }
+    }
+
+    async function searchPhotonLocations(query, signal, requestedHouseNumber) {
+        if (typeof fetch !== 'function') return { matches: [], error: false };
+        try {
+            const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=-34.6037&lon=-58.3816&limit=10&lang=default`;
+            const resp = await fetch(photonUrl, { signal });
+            if (!resp?.ok) return { matches: [], error: true };
+
+            const data = await resp.json();
+            const features = Array.isArray(data?.features) ? data.features : [];
+            const matches = [];
+            for (const feat of features) {
+                const props = feat.properties || {};
+                const coords = feat.geometry?.coordinates;
+                if (!coords || coords.length < 2) continue;
+
+                const lon = Number(coords[0]);
+                const lat = Number(coords[1]);
+                if (!isInsideAmbaCoords(lat, lon)) continue;
+
+                const streetAddress = [props.street, props.housenumber].filter(Boolean).join(' ');
+                const featureName = String(props.name || '');
+                const isIntersection = /\s(?:y|&|\/|con)\s/i.test(query) &&
+                    /\s(?:y|&|\/|con)\s/i.test(featureName);
+                const title = (isIntersection && featureName) || streetAddress || featureName || props.city || '';
+                const hasRequestedHouseNumber = !!requestedHouseNumber &&
+                    String(props.housenumber || '').toLowerCase() === requestedHouseNumber;
+
+                const parts = [];
+                if (isIntersection && streetAddress) parts.push(streetAddress);
+                else if (streetAddress && featureName && featureName !== props.street) parts.push(featureName);
+                if (props.city || props.district || props.county) parts.push(props.city || props.district || props.county);
+                if (props.state) parts.push(props.state);
+                const subtitle = parts.join(', ') || 'Buenos Aires';
+
+                if (title) {
+                    matches.push({
+                        type: 'address',
+                        source: 'photon',
+                        title,
+                        subtitle,
+                        lat,
+                        lon,
+                        icon: '📍',
+                        hasRequestedHouseNumber
+                    });
+                }
+            }
+
+            matches.sort((a, b) => Number(b.hasRequestedHouseNumber) - Number(a.hasRequestedHouseNumber));
+            return { matches, error: false };
+        } catch (error) {
+            if (error?.name !== 'AbortError') {
+                console.warn('No se pudieron cargar sugerencias de OpenStreetMap:', error);
+                return { matches: [], error: true };
+            }
+            return { matches: [], error: false };
+        }
+    }
+
+    function mergeGeocoderMatches(usigMatches, photonMatches) {
+        const merged = [];
+        const normVal = value => (typeof normalizeText === 'function' ? normalizeText(value) : String(value || '').toLowerCase().trim());
+
+        const isDuplicate = (candidate) => merged.some(existing => {
+            const sameTitle = normVal(existing.title) === normVal(candidate.title);
+            const sameSub = normVal(existing.subtitle) === normVal(candidate.subtitle);
+            if (sameTitle && sameSub) return true;
+            // Deduplicar entre USIG y Photon si apuntan al mismo punto exacto (ej. "Cap. Gral. Ramon Freire 535" y "Capitán General Ramón Freire 535")
+            if (existing.source !== candidate.source
+                && Number.isFinite(existing.lat) && Number.isFinite(candidate.lat)
+                && typeof haversineMeters === 'function'
+                && haversineMeters(existing.lat, existing.lon, candidate.lat, candidate.lon) <= 120) {
+                return true;
+            }
+            return false;
+        });
+
+        for (const item of usigMatches) {
+            if (!isDuplicate(item)) merged.push(item);
+        }
+        for (const item of photonMatches) {
+            if (!isDuplicate(item)) merged.push(item);
+        }
+        return merged.map(({ hasRequestedHouseNumber, isCaba, source, ...clean }) => clean);
+    }
+
+    function handleDirectionsInput(field, query, { immediate = false } = {}) {
         directionsState.activeField = field;
+        if (field === 'origin') {
+            cancelOriginGpsLocate();
+            directionsState.originManualEdited = true;
+        }
         if (directionsState.searchDebounceTimer) {
             clearTimeout(directionsState.searchDebounceTimer);
             directionsState.searchDebounceTimer = null;
@@ -375,13 +1391,20 @@
             return;
         }
 
-        directionsState.searchDebounceTimer = setTimeout(async () => {
+        const runSearch = async () => {
             const result = await searchLocations(trimmed);
             if (requestId !== directionsState.searchRequestId || field !== directionsState.activeField) return;
             directionsState.searchDebounceTimer = null;
             directionsState.searchAbortController = null;
             renderDirectionsSuggestions(result.suggestions, field, trimmed, result.error);
-        }, 400);
+        };
+
+        if (immediate) {
+            runSearch();
+            return;
+        }
+
+        directionsState.searchDebounceTimer = setTimeout(runSearch, 280);
     }
 
     async function searchLocations(query) {
@@ -394,7 +1417,6 @@
         for (const [stopId, station] of Object.entries(subteStations)) {
             const sNameNorm = typeof normalizeText === 'function' ? normalizeText(station.name) : station.name?.toLowerCase();
             if (sNameNorm && sNameNorm.includes(norm)) {
-                // Averiguar línea
                 let lineShort = '';
                 for (const [lId, line] of Object.entries(subteLines)) {
                     const stList = line.stations || line.stationIds || [];
@@ -441,79 +1463,58 @@
             }
         }
 
-        // 3. Geocodificación Photon (OpenStreetMap AMBA)
+        // 3. Geocodificación híbrida en paralelo:
+        //    - USIG GCBA/AMBA (nomenclador oficial: todas las calles, alturas exactas interpoladas y esquinas)
+        //    - Photon OpenStreetMap (POIs, plazas, edificios, hospitales y respaldo de direcciones)
         if (directionsState.searchAbortController) {
             directionsState.searchAbortController.abort();
         }
         directionsState.searchAbortController = new AbortController();
         const signal = directionsState.searchAbortController.signal;
-        const addressSuggestions = [];
-        let lookupError = false;
-        const requestedHouseNumber = query.match(/(?:^|\s)(\d+[a-z]?)\s*$/i)?.[1]?.toLowerCase() || '';
+        const requestedHouseNumber = query.match(/(?:^|\s)(\d+[a-z]?)(?:\s*,|\s*$)/i)?.[1]?.toLowerCase() || '';
 
-        try {
-            const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=-34.6037&lon=-58.3816&limit=10&lang=default`;
-            const resp = await fetch(photonUrl, { signal });
-            if (resp.ok) {
-                const data = await resp.json();
-                const features = Array.isArray(data?.features) ? data.features : [];
-                const matches = [];
-                for (const feat of features) {
-                    const props = feat.properties || {};
-                    const coords = feat.geometry?.coordinates;
-                    if (!coords || coords.length < 2) continue;
+        const withTimeout = (promise, ms, fallbackValue) => {
+            if (typeof setTimeout !== 'function') return promise;
+            let timerId = null;
+            return Promise.race([
+                promise.finally(() => { if (timerId !== null) clearTimeout(timerId); }),
+                new Promise(resolve => {
+                    timerId = setTimeout(() => resolve(fallbackValue), ms);
+                })
+            ]);
+        };
 
-                    const lon = coords[0];
-                    const lat = coords[1];
+        const usigPromise = withTimeout(
+            searchUsigLocations(query, signal, requestedHouseNumber),
+            4000,
+            { matches: [], streetPrompts: [], error: true }
+        );
+        const photonPromise = withTimeout(
+            searchPhotonLocations(query, signal, requestedHouseNumber),
+            3000,
+            { matches: [], error: true }
+        );
 
-                    // Filtrar aproximado al AMBA (lat entre -35.2 y -34.0, lon entre -59.3 y -57.8)
-                    if (lat < -35.2 || lat > -34.0 || lon < -59.3 || lon > -57.8) continue;
+        const usigRes = await usigPromise;
+        // Si USIG (oficial AMBA, ~60 ms) ya devolvió calles o alturas exactas,
+        // esperamos solo una ventana corta a Photon para no trabar el autocomplete si OSM está lento.
+        const usigHasResults = usigRes.matches.length > 0 || usigRes.streetPrompts.length > 0;
+        const photonRes = usigHasResults
+            ? await withTimeout(photonPromise, 250, { matches: [], error: false })
+            : await photonPromise;
 
-                    const streetAddress = [props.street, props.housenumber].filter(Boolean).join(' ');
-                    const featureName = String(props.name || '');
-                    const isIntersection = /\s(?:y|&|\/|con)\s/i.test(query) &&
-                        /\s(?:y|&|\/|con)\s/i.test(featureName);
-                    const title = (isIntersection && featureName) || streetAddress || featureName || props.city || '';
-                    const hasRequestedHouseNumber = !!requestedHouseNumber &&
-                        String(props.housenumber || '').toLowerCase() === requestedHouseNumber;
+        const addressSuggestions = mergeGeocoderMatches(usigRes.matches, photonRes.matches).slice(0, 8);
+        const streetPrompts = (!requestedHouseNumber && usigRes.streetPrompts.length > 0)
+            ? usigRes.streetPrompts.slice(0, 3).map(({ isCaba, source, ...clean }) => clean)
+            : [];
+        const lookupError = usigRes.error && photonRes.error;
 
-                    const parts = [];
-                    if (isIntersection && streetAddress) parts.push(streetAddress);
-                    else if (streetAddress && featureName && featureName !== props.street) parts.push(featureName);
-                    if (props.city || props.district || props.county) parts.push(props.city || props.district || props.county);
-                    if (props.state) parts.push(props.state);
-                    const subtitle = parts.join(', ') || 'Buenos Aires';
-
-                    if (title) {
-                        matches.push({
-                            type: 'address',
-                            title,
-                            subtitle,
-                            lat,
-                            lon,
-                            icon: '📍',
-                            hasRequestedHouseNumber
-                        });
-                    }
-                }
-
-                matches.sort((a, b) => Number(b.hasRequestedHouseNumber) - Number(a.hasRequestedHouseNumber));
-                for (const match of matches.slice(0, 6)) {
-                    delete match.hasRequestedHouseNumber;
-                    addressSuggestions.push(match);
-                }
-            } else {
-                lookupError = true;
-            }
-        } catch (error) {
-            if (error?.name !== 'AbortError') {
-                console.warn('No se pudieron cargar sugerencias de OpenStreetMap:', error);
-                lookupError = true;
-            }
-        }
+        const combined = requestedHouseNumber
+            ? [...addressSuggestions, ...stationSuggestions]
+            : [...streetPrompts, ...addressSuggestions, ...stationSuggestions];
 
         return {
-            suggestions: [...addressSuggestions, ...stationSuggestions].slice(0, 8),
+            suggestions: combined.slice(0, 10),
             error: lookupError
         };
     }
@@ -521,6 +1522,15 @@
     function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
         const container = document.getElementById('directions-suggestions');
         if (!container) return;
+
+        directionsState.lastSuggestions = Array.isArray(suggestions) ? suggestions : [];
+
+        // Ubicar el desplegable justo debajo del campo activo (paso 1 o paso 2).
+        const anchorId = field === 'origin' ? 'directions-origin-anchor' : 'directions-dest-anchor';
+        const anchor = document.getElementById(anchorId);
+        if (anchor && typeof anchor.appendChild === 'function' && container.parentElement !== anchor) {
+            anchor.appendChild(container);
+        }
 
         if (!suggestions || suggestions.length === 0) {
             const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
@@ -535,7 +1545,7 @@
         const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
 
         const suggestionHtml = suggestions.map((item, index) => `
-            <button type="button" class="directions-suggestion-item" data-index="${index}">
+            <button type="button" class="directions-suggestion-item ${item.type === 'street_prompt' ? 'is-street-prompt' : ''}" data-index="${index}">
                 <span class="suggestion-icon" aria-hidden="true">${safeHtml(item.icon || '📍')}</span>
                 <span class="suggestion-text">
                     <span class="suggestion-title">${safeHtml(item.title)}</span>
@@ -560,6 +1570,22 @@
     }
 
     function selectSuggestion(field, item) {
+        // Si el usuario tocó una calle sin altura todavía, completamos el nombre para que escriba el número o esquina.
+        if (item?.type === 'street_prompt') {
+            const input = document.getElementById(field === 'origin' ? 'directions-origin' : 'directions-dest');
+            if (input) {
+                input.value = item.fillText || `${item.title} `;
+                input.focus?.();
+                try {
+                    const end = input.value.length;
+                    input.setSelectionRange?.(end, end);
+                } catch {}
+            }
+            hideSuggestions();
+            setFieldStatus(field, `Escribí la altura (ej. ${item.title} 535) o la calle de cruce.`, 'info');
+            return;
+        }
+
         hideSuggestions();
         const payload = {
             lat: item.lat,
@@ -568,17 +1594,24 @@
         };
 
         if (field === 'origin') {
+            cancelOriginGpsLocate();
+            directionsState.originManualEdited = true;
             directionsState.origin = payload;
+            setFieldStatus('origin', `Salida elegida: ${item.title} · Ajustá cuántas cuadras caminás y seguí.`, 'success');
+            renderDirectionsInputs();
+            drawDirectionsPreviewMarkers();
+            centerMapOnDirectionsPoint(item.lat, item.lon, 15);
+            syncDirectionsStepperUI();
         } else {
             directionsState.destination = payload;
-        }
-
-        renderDirectionsInputs();
-
-        if (directionsState.origin && directionsState.destination) {
-            calculateDirectionsRoutes();
-        } else {
-            renderDirectionsInitialPrompt();
+            setFieldStatus('destination', `Destino elegido: ${item.title}.`, 'success');
+            renderDirectionsInputs();
+            if (directionsState.origin && directionsState.destination) {
+                calculateDirectionsRoutes();
+            } else {
+                drawDirectionsPreviewMarkers();
+                syncDirectionsStepperUI();
+            }
         }
     }
 
@@ -595,7 +1628,15 @@
         const routingId = (directionsState.routingRequestId || 0) + 1;
         directionsState.routingRequestId = routingId;
         directionsState.isRouting = true;
+        directionsState.step = 'options';
+        directionsState.selectedRouteIndex = null;
+        stopDirectionsMapPick();
+        drawDirectionsPreviewMarkers({ fitBounds: true });
+        syncDirectionsStepperUI();
         renderDirectionsLoading();
+        if (isMobileSheetViewport() && typeof setSheetState === 'function') {
+            setSheetState('half', { silent: true });
+        }
 
         try {
             // Asegurar datos estáticos y en tiempo real de subte, tren y ecobici cargados
@@ -687,9 +1728,11 @@
             }
 
             directionsState.routes = routes;
-            directionsState.selectedRouteIndex = 0;
+            directionsState.selectedRouteIndex = null;
             directionsState.isRouting = false;
+            directionsState.step = 'options';
 
+            syncDirectionsStepperUI();
             renderDirectionsResults();
             if (directionsState.isOpen && routes.length > 0) {
                 startDirectionsTimingLoop();
@@ -700,8 +1743,9 @@
                 enrichAccessWalkingLegsForRoutes(routes.slice(1, 5), routingId);
             }
 
+            // En el paso 3 mostramos los puntos A y B limpios; el recorrido se dibuja cuando el usuario elige una opción.
             if (routes.length > 0) {
-                drawDirectionsRoute(routes[0]);
+                drawDirectionsPreviewMarkers({ fitBounds: true });
             } else {
                 clearDirectionsMapOverlay();
             }
@@ -2935,6 +3979,13 @@
         }
     }
 
+    function formatWalkSummaryBlocks(route) {
+        const meters = getRouteTotalWalkMeters(route);
+        if (!Number.isFinite(meters) || meters <= 0) return 'Sin caminata';
+        const blocks = Math.max(1, Math.round(meters / WALK_BLOCK_METERS));
+        return `${blocks} ${blocks === 1 ? 'cuadra' : 'cuadras'} a pie`;
+    }
+
     function renderDirectionsResults() {
         const container = document.getElementById('directions-results');
         if (!container) return;
@@ -2942,22 +3993,29 @@
         const routes = directionsState.routes;
         if (!routes || routes.length === 0) {
             container.innerHTML = `
-                <p class="directions-empty">No se encontraron rutas directas para los puntos seleccionados.</p>
+                <p class="directions-empty">No encontramos rutas dentro de ${directionsState.walkBlocks} cuadras a pie. Probá subir el límite de cuadras arriba.</p>
             `;
             return;
         }
 
         const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
         const nowMs = Date.now();
+        const headerHtml = `
+            <div class="dir-options-header">
+                <h3 class="dir-options-title">Elegí una opción</h3>
+                <span class="dir-options-subtitle">${routes.length} ${routes.length === 1 ? 'opción' : 'opciones'} · tocá para ver el recorrido</span>
+            </div>
+        `;
 
-        container.innerHTML = routes.map((route, index) => {
+        const cardsHtml = routes.map((route, index) => {
             const isActive = index === directionsState.selectedRouteIndex;
             const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
             const timing = computeRouteDepartureTiming(route, nowMs);
             route._timing = timing;
             const timingHtml = buildRouteTimingHtml(timing);
+            const walkSummary = formatWalkSummaryBlocks(route);
 
-            const pillsHtml = route.summaryPills.map((pill, pIdx) => `
+            const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => `
                 ${pIdx > 0 ? '<span class="leg-arrow" aria-hidden="true">➔</span>' : ''}
                 <span class="leg-pill" style="background-color: ${safeHtml(pill.color)}15; color: ${safeHtml(pill.color)}; border: 1px solid ${safeHtml(pill.color)}40;">
                     <span aria-hidden="true">${safeHtml(pill.icon)}</span>
@@ -2965,21 +4023,18 @@
                 </span>
             `).join('');
 
-            const stepsHtml = route.steps.map(step => `
-                <div class="step-item">
-                    <span class="step-icon" aria-hidden="true">${safeHtml(step.icon)}</span>
-                    <span class="step-desc">${safeHtml(step.text)}</span>
-                </div>
-            `).join('');
-
             return `
                 <div class="directions-card ${isActive ? 'is-active' : ''}" data-route-index="${index}" role="button" tabindex="0" aria-pressed="${isActive}">
+                    <div class="dir-option-badge-row">
+                        <span class="dir-option-index">Opción ${index + 1}</span>
+                        ${tagBadge}
+                    </div>
                     <div class="card-header-row">
                         <div class="card-duration-wrap">
                             <span class="card-duration">⏱️ ${route.durationMin} min</span>
                             <span class="card-distance">(${formatDistanceText(route.distanceMeters)})</span>
                         </div>
-                        ${tagBadge}
+                        <span class="dir-walk-pill">🚶 ${safeHtml(walkSummary)}</span>
                     </div>
                     <div class="card-legs-flow">
                         ${pillsHtml}
@@ -2987,12 +4042,15 @@
                     <div class="card-timing-slot" data-timing-slot="${index}">
                         ${timingHtml}
                     </div>
-                    <div class="card-steps-list">
-                        ${stepsHtml}
+                    <div class="dir-card-cta">
+                        <span>Ver recorrido en el mapa</span>
+                        <span aria-hidden="true">→</span>
                     </div>
                 </div>
             `;
         }).join('');
+
+        container.innerHTML = headerHtml + cardsHtml;
 
         container.querySelectorAll('.directions-card').forEach(card => {
             card.addEventListener('click', () => {
@@ -3007,6 +4065,75 @@
                 }
             });
         });
+    }
+
+    function renderSelectedRouteDetail(route, index) {
+        const container = document.getElementById('directions-results');
+        if (!container || !route) return;
+
+        const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
+        const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
+        const timing = computeRouteDepartureTiming(route, Date.now());
+        route._timing = timing;
+        const timingHtml = buildRouteTimingHtml(timing);
+        const walkSummary = formatWalkSummaryBlocks(route);
+
+        const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => `
+            ${pIdx > 0 ? '<span class="leg-arrow" aria-hidden="true">➔</span>' : ''}
+            <span class="leg-pill" style="background-color: ${safeHtml(pill.color)}15; color: ${safeHtml(pill.color)}; border: 1px solid ${safeHtml(pill.color)}40;">
+                <span aria-hidden="true">${safeHtml(pill.icon)}</span>
+                <span>${safeHtml(pill.text)}</span>
+            </span>
+        `).join('');
+
+        const stepsHtml = (route.steps || []).map(step => `
+            <li class="dir-timeline-step">
+                <span class="dir-timeline-icon" aria-hidden="true">${safeHtml(step.icon)}</span>
+                <span class="dir-timeline-text">${safeHtml(step.text)}</span>
+            </li>
+        `).join('');
+
+        container.innerHTML = `
+            <div class="dir-route-detail">
+                <div class="dir-route-toolbar">
+                    <button type="button" id="directions-back-options" onclick="backToDirectionsOptions()" class="dir-route-back-btn">
+                        <span aria-hidden="true">←</span>
+                        <span>${directionsState.routes.length > 1 ? `Ver las ${directionsState.routes.length} opciones` : 'Volver a opciones'}</span>
+                    </button>
+                    <button type="button" onclick="toggleDirectionsMapPeek()" class="dir-route-map-btn">
+                        <span>Ver mapa</span>
+                    </button>
+                </div>
+
+                <div class="dir-route-hero">
+                    <div class="dir-option-badge-row">
+                        <span class="dir-option-index">Opción ${index + 1} elegida</span>
+                        ${tagBadge}
+                    </div>
+                    <div class="card-header-row">
+                        <div class="card-duration-wrap">
+                            <span class="card-duration">⏱️ ${route.durationMin} min</span>
+                            <span class="card-distance">(${formatDistanceText(route.distanceMeters)})</span>
+                        </div>
+                        <span class="dir-walk-pill">🚶 ${safeHtml(walkSummary)}</span>
+                    </div>
+                    <div class="card-legs-flow">
+                        ${pillsHtml}
+                    </div>
+                    <div class="card-timing-slot" data-timing-slot="${index}">
+                        ${timingHtml}
+                    </div>
+                </div>
+
+                <ol class="dir-timeline" aria-label="Paso a paso del recorrido">
+                    ${stepsHtml}
+                </ol>
+
+                <button type="button" onclick="resetDirectionsForm()" class="dir-new-trip-btn">
+                    <span>Planificar otro viaje</span>
+                </button>
+            </div>
+        `;
     }
 
     // ─── Ruteo peatonal por calles (OSRM foot / OpenStreetMap) ───────────────────
@@ -3138,16 +4265,17 @@
         const route = directionsState.routes[index];
         if (!route) return;
         directionsState.selectedRouteIndex = index;
+        directionsState.step = 'route';
+        stopDirectionsMapPick();
 
-        // Actualizar visual de tarjetas
-        const cards = document.querySelectorAll('.directions-card');
-        cards.forEach((c, i) => {
-            const active = i === index;
-            c.classList.toggle('is-active', active);
-            c.setAttribute('aria-pressed', String(active));
-        });
+        renderSelectedRouteDetail(route, index);
+        syncDirectionsStepperUI();
 
-        // Dibujar en el mapa
+        if (isMobileSheetViewport() && typeof setSheetState === 'function') {
+            setSheetState('half', { silent: true });
+        }
+
+        // Dibujar el recorrido elegido en el mapa
         drawDirectionsRoute(route);
 
         // Enriquecer tramos a pie por calles si aún no fueron ruteados
@@ -3157,6 +4285,7 @@
             if (!directionsState.isOpen) return;
             if (directionsState.routingRequestId !== routingId) return;
             if (directionsState.routes[directionsState.selectedRouteIndex] !== route) return;
+            if (directionsState.step !== 'route') return;
             refreshDirectionsTimings();
             drawDirectionsRoute(route, { fitBounds: false });
         }).catch(() => {});
@@ -3396,12 +4525,12 @@
             destMarker.bindTooltip(`<b>Destino:</b> ${dest.label || 'Llegada'}`, { direction: 'top', offset: [0, -14] });
         }
 
-        // 4. Ajustar vista del mapa para encuadrar todo el trayecto
+        // 4. Ajustar vista del mapa para encuadrar todo el trayecto respetando el panel/hoja
         const mapInstance = typeof map !== 'undefined' ? map : null;
         if (fitBounds && mapInstance && allLatLngs.length > 0) {
             try {
                 const bounds = L.latLngBounds(allLatLngs);
-                mapInstance.fitBounds(bounds, { padding: [50, 50], maxZoom: 16 });
+                mapInstance.fitBounds(bounds, getMapFitPadding());
             } catch {}
         }
     }
@@ -3433,7 +4562,9 @@
         directionsState.walkBlocks = blocks;
         writeStoredWalkBlocks(blocks);
         renderWalkBlocksControl();
-        if (changed && directionsState.origin && directionsState.destination) {
+        renderDirectionsTripSummary();
+        if (changed && directionsState.origin && directionsState.destination
+            && (directionsState.step === 'options' || directionsState.step === 'route')) {
             calculateDirectionsRoutes();
         }
     }
@@ -3452,11 +4583,26 @@
         const originInput = document.getElementById('directions-origin');
         const destInput = document.getElementById('directions-dest');
 
+        const bindEnterSelect = (inputEl, field) => {
+            inputEl.addEventListener('keydown', (e) => {
+                if (e.key !== 'Enter') return;
+                const firstValid = (directionsState.lastSuggestions || []).find(item => Number.isFinite(item?.lat) && Number.isFinite(item?.lon));
+                if (firstValid && !document.getElementById('directions-suggestions')?.hidden) {
+                    e.preventDefault();
+                    selectSuggestion(field, firstValid);
+                } else if (inputEl.value.trim().length >= 2) {
+                    e.preventDefault();
+                    handleDirectionsInput(field, inputEl.value, { immediate: true });
+                }
+            });
+        };
+
         if (originInput) {
             originInput.addEventListener('input', (e) => handleDirectionsInput('origin', e.target.value));
             originInput.addEventListener('focus', () => {
                 if (originInput.value.trim().length >= 2) handleDirectionsInput('origin', originInput.value);
             });
+            bindEnterSelect(originInput, 'origin');
         }
 
         if (destInput) {
@@ -3464,6 +4610,7 @@
             destInput.addEventListener('focus', () => {
                 if (destInput.value.trim().length >= 2) handleDirectionsInput('destination', destInput.value);
             });
+            bindEnterSelect(destInput, 'destination');
         }
 
         // Cerrar sugerencias al hacer click fuera
@@ -3498,6 +4645,13 @@
     globalThis.toggleDirectionsPanel = toggleDirectionsPanel;
     globalThis.openDirectionsPanel = openDirectionsPanel;
     globalThis.closeDirectionsPanel = closeDirectionsPanel;
+    globalThis.handleDirectionsBack = handleDirectionsBack;
+    globalThis.goToDirectionsStep = goToDirectionsStep;
+    globalThis.confirmDirectionsOriginStep = confirmDirectionsOriginStep;
+    globalThis.confirmDirectionsDestinationStep = confirmDirectionsDestinationStep;
+    globalThis.backToDirectionsOptions = backToDirectionsOptions;
+    globalThis.toggleDirectionsMapPeek = toggleDirectionsMapPeek;
+    globalThis.updateDirectionsMapBanner = updateDirectionsMapBanner;
     globalThis.setOriginToCurrentLocation = setOriginToCurrentLocation;
     globalThis.swapDirectionsLocations = swapDirectionsLocations;
     globalThis.clearDirectionsField = clearDirectionsField;

@@ -752,8 +752,8 @@ function drawUserMarker(lat, lon, tooltipPosition = null) {
         persistUserLocation(payload);
         userMarker.setTooltipContent(buildUserLocationTooltip({ coords: { latitude: pos.lat, longitude: pos.lng } }));
         try {
-            if (typeof activateNearbyFromLocation === 'function') {
-                activateNearbyFromLocation().catch(() => {});
+            if (globalThis.nearbyState?.active && typeof refreshNearbyTransport === 'function') {
+                refreshNearbyTransport({ silent: true }).catch(() => {});
             }
         } catch {}
     });
@@ -843,9 +843,15 @@ async function getGeolocationPermissionState() {
 }
 
 const LOCATION_GPS_DESIRED_ACCURACY_M = 65;
-const LOCATION_GPS_MAX_USABLE_ACCURACY_M = 2000;
-const LOCATION_GPS_REFINE_MS = 5000;
+const LOCATION_GPS_AUTO_MAX_ACCURACY_M = 250;
+const LOCATION_GPS_MAX_USABLE_ACCURACY_M = 5000;
+const LOCATION_GPS_REFINE_MS = 2800;
 const AMBA_BOUNDS = { minLat: -35.2, maxLat: -34.1, minLon: -59.2, maxLon: -57.7 };
+
+function _isGeolocationContextSecure() {
+    if (typeof globalThis.isSecureContext === 'boolean') return globalThis.isSecureContext;
+    return true;
+}
 
 function _isInsideAmba(lat, lon) {
     return Number.isFinite(lat) && Number.isFinite(lon)
@@ -862,9 +868,10 @@ function _isBetterPositionSample(candidate, currentBest) {
     return Number.isFinite(candAcc) && !Number.isFinite(bestAcc);
 }
 
-// Usa watchPosition (maximumAge: 0) para afinar la primera lectura: si llega una posición precisa
-// (<= 65 m) resuelve enseguida; si la primera es aproximada (Wi-Fi/antena), espera unos segundos
-// quedándose con la de menor error. Devuelve una función para cancelar.
+// Usa watchPosition para afinar la primera lectura: si llega una posición precisa (<= 65 m)
+// resuelve enseguida; si la primera es aproximada (Wi-Fi/antena), espera unos segundos quedándose
+// con la de menor error. Si alta precisión falla o vence (típico en escritorio o interiores),
+// reintenta automáticamente con ubicación por red (enableHighAccuracy: false).
 function _watchPrecisePosition({
     timeoutMs = 12000,
     refineMs = LOCATION_GPS_REFINE_MS,
@@ -873,6 +880,10 @@ function _watchPrecisePosition({
     onDone,
     onError
 }) {
+    if (!_isGeolocationContextSecure()) {
+        onError?.({ code: 1, insecure: true });
+        return () => {};
+    }
     if (!navigator.geolocation) {
         onError?.({ code: 2 });
         return () => {};
@@ -883,12 +894,17 @@ function _watchPrecisePosition({
     let watchId = null;
     let refineTimer = null;
     let hardTimer = null;
+    let triedLowAccuracyFallback = false;
 
-    const cleanup = () => {
+    const clearCurrentWatch = () => {
         if (watchId !== null && typeof navigator.geolocation.clearWatch === 'function') {
             try { navigator.geolocation.clearWatch(watchId); } catch {}
         }
         watchId = null;
+    };
+
+    const cleanup = () => {
+        clearCurrentWatch();
         clearTimeout(refineTimer);
         clearTimeout(hardTimer);
         refineTimer = null;
@@ -915,13 +931,37 @@ function _watchPrecisePosition({
             onUpdate?.(pos);
         }
 
-        if (!Number.isFinite(accuracy) || accuracy <= desiredAccuracy) {
+        // Si ya venimos del fallback de baja precisión, aceptamos de inmediato sin esperar afinado GPS.
+        if (triedLowAccuracyFallback || !Number.isFinite(accuracy) || accuracy <= desiredAccuracy) {
             finishWithBest();
             return;
         }
 
         if (!refineTimer) {
             refineTimer = setTimeout(finishWithBest, refineMs);
+        }
+    };
+
+    const startLowAccuracyFallback = () => {
+        if (settled || triedLowAccuracyFallback) return false;
+        if (typeof navigator.geolocation.getCurrentPosition !== 'function') return false;
+        triedLowAccuracyFallback = true;
+        clearCurrentWatch();
+        clearTimeout(hardTimer);
+        const fallbackTimeout = Math.max(4000, Math.min(8000, timeoutMs));
+        hardTimer = setTimeout(() => {
+            if (best) finishWithBest();
+            else handleError({ code: 3 });
+        }, fallbackTimeout + 1500);
+        try {
+            navigator.geolocation.getCurrentPosition(handlePosition, handleError, {
+                enableHighAccuracy: false,
+                timeout: fallbackTimeout,
+                maximumAge: 120000
+            });
+            return true;
+        } catch {
+            return false;
         }
     };
 
@@ -932,17 +972,25 @@ function _watchPrecisePosition({
             finishWithBest();
             return;
         }
+        // En escritorio o interiores el GPS de alta precisión suele fallar (code 2) o vencer (code 3):
+        // probamos una lectura por Wi-Fi/red antes de rendirnos.
+        if (err?.code !== 1 && startLowAccuracyFallback()) {
+            return;
+        }
         settled = true;
         cleanup();
         onError?.(err);
     };
 
+    const hasFallback = typeof navigator.geolocation.getCurrentPosition === 'function';
+    const highAccTimeout = hasFallback ? Math.min(timeoutMs, 6500) : timeoutMs;
+
     hardTimer = setTimeout(() => {
         if (best) finishWithBest();
-        else handleError({ code: 3 });
-    }, timeoutMs + 2500);
+        else if (!startLowAccuracyFallback()) handleError({ code: 3 });
+    }, highAccTimeout + 2000);
 
-    const geoOptions = { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 0 };
+    const geoOptions = { enableHighAccuracy: true, timeout: highAccTimeout, maximumAge: 15000 };
     try {
         if (typeof navigator.geolocation.watchPosition === 'function') {
             const id = navigator.geolocation.watchPosition(handlePosition, handleError, geoOptions);
@@ -967,9 +1015,93 @@ function _watchPrecisePosition({
     };
 }
 
+// Toma una única lectura confiable de ubicación sin mover el mapa en lecturas intermedias.
+// Devuelve { promise, cancel }. Al resolver, entrega { ok, lat, lon, accuracy, precision } o
+// { ok: false, reason, accuracy }.
+function acquireUserLocationOnce({
+    auto = false,
+    timeoutMs = 10000,
+    refineMs = LOCATION_GPS_REFINE_MS,
+    desiredAccuracy = LOCATION_GPS_DESIRED_ACCURACY_M,
+    maxAcceptableAccuracy = auto ? LOCATION_GPS_AUTO_MAX_ACCURACY_M : LOCATION_GPS_MAX_USABLE_ACCURACY_M
+} = {}) {
+    if (!_isGeolocationContextSecure()) {
+        return {
+            promise: Promise.resolve({ ok: false, reason: 'insecure', accuracy: null }),
+            cancel: () => {}
+        };
+    }
+    if (!navigator?.geolocation) {
+        return {
+            promise: Promise.resolve({ ok: false, reason: 'unavailable', accuracy: null }),
+            cancel: () => {}
+        };
+    }
+
+    let cancelled = false;
+    let stopWatch = () => {};
+    let resolvePromise = () => {};
+
+    const promise = new Promise(resolve => {
+        resolvePromise = resolve;
+        stopWatch = _watchPrecisePosition({
+            timeoutMs,
+            refineMs,
+            desiredAccuracy,
+            onUpdate: null,
+            onDone: (pos) => {
+                if (cancelled) return;
+                const lat = Number(pos?.coords?.latitude);
+                const lon = Number(pos?.coords?.longitude);
+                const rawAcc = pos?.coords?.accuracy;
+                const accuracy = Number.isFinite(Number(rawAcc)) ? Number(rawAcc) : null;
+
+                if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+                    resolve({ ok: false, reason: 'unavailable', accuracy: null });
+                    return;
+                }
+                if (!_isInsideAmba(lat, lon)) {
+                    resolve({ ok: false, reason: 'outside-amba', accuracy });
+                    return;
+                }
+                if (accuracy !== null && accuracy > maxAcceptableAccuracy) {
+                    resolve({ ok: false, reason: 'imprecise', accuracy });
+                    return;
+                }
+                const precision = (accuracy === null || accuracy <= 180) ? 'exact' : 'approximate';
+                resolve({ ok: true, lat, lon, accuracy, precision });
+            },
+            onError: (err) => {
+                if (cancelled) return;
+                const reason = err?.insecure
+                    ? 'insecure'
+                    : (err?.code === 1 ? 'denied' : (err?.code === 3 ? 'timeout' : 'unavailable'));
+                resolve({ ok: false, reason, accuracy: null });
+            }
+        });
+    });
+
+    const cancel = () => {
+        if (cancelled) return;
+        cancelled = true;
+        try { stopWatch(); } catch {}
+        resolvePromise({ ok: false, reason: 'cancelled', accuracy: null });
+    };
+
+    return { promise, cancel };
+}
+
 async function locateUser(options = {}) {
+    if (!options.fromDirections
+        && globalThis.directionsState?.isOpen
+        && (globalThis.directionsState.step === 'origin' || !globalThis.directionsState.origin)
+        && typeof setOriginToCurrentLocation === 'function') {
+        setOriginToCurrentLocation();
+        return null;
+    }
+
     const {
-        autoActivateNearby = true,
+        autoActivateNearby = false,
         refreshNearby = true,
         skipPromptIfCached = false,
         maxCachedAgeMs = USER_LOCATION_CACHE_MAX_AGE_MS
@@ -996,7 +1128,7 @@ async function locateUser(options = {}) {
         map?.stop?.();
         moveMapTo(map, getVisibleMapCenter([lat, lon], 15), 15, {
             animate: true,
-            duration: 1.05,
+            duration: 0.9,
             easeLinearity: 0.15,
             noMoveStart: true
         });
@@ -1033,45 +1165,45 @@ async function locateUser(options = {}) {
         return applyUserLocation(knownLocation, tooltipData, false);
     }
 
-    return new Promise(resolve => {
-        _watchPrecisePosition({
-            timeoutMs: 10000,
-            onDone: async pos => {
-                const { latitude, longitude, accuracy } = pos.coords;
-                const latNum = Number(latitude);
-                const lonNum = Number(longitude);
-                const accNum = Number(accuracy);
-                const unusable = !_isInsideAmba(latNum, lonNum)
-                    || (Number.isFinite(accNum) && accNum > LOCATION_GPS_MAX_USABLE_ACCURACY_M);
-                if (unusable && knownLocation) {
-                    const tooltipData = { coords: { latitude: knownLocation.lat, longitude: knownLocation.lon } };
-                    const restored = await applyUserLocation(knownLocation, tooltipData, false);
-                    resolve(restored);
-                    return;
-                }
-                const liveLocation = {
-                    lat: latNum,
-                    lon: lonNum,
-                    timestamp: Date.now()
-                };
-
-                const resolvedLocation = await applyUserLocation(liveLocation, pos, true);
-                resolve(resolvedLocation);
-            },
-            onError: async (err) => {
-                console.warn('Geolocation error', err);
-
-                if (knownLocation) {
-                    const tooltipData = { coords: { latitude: knownLocation.lat, longitude: knownLocation.lon } };
-                    const restored = await applyUserLocation(knownLocation, tooltipData, false);
-                    resolve(restored);
-                    return;
-                }
-
-                resolve(null);
+    const locateBtn = document.getElementById('map-locate-fab');
+    locateBtn?.classList.add('is-loading');
+    const { promise } = acquireUserLocationOnce({ auto: false, timeoutMs: 12000 });
+    let result;
+    try {
+        result = await promise;
+    } finally {
+        locateBtn?.classList.remove('is-loading');
+    }
+    if (!result.ok) {
+        if (typeof showToast === 'function') {
+            if (result.reason === 'insecure') {
+                showToast('El GPS requiere abrir la app por HTTPS o localhost.', { id: 'geo-warn' });
+            } else if (result.reason === 'imprecise') {
+                showToast(`Ubicación poco precisa (±${_formatLocationAccuracy(result.accuracy)}). Tocá el mapa para marcarte.`, { id: 'geo-warn' });
+            } else if (result.reason === 'denied') {
+                showToast('Sin permiso de ubicación. Activalo en el navegador o marcá tu punto en el mapa.', { id: 'geo-warn' });
+            } else if (result.reason === 'outside-amba') {
+                showToast('Tu ubicación aparece fuera del AMBA. Marcá un punto en el mapa.', { id: 'geo-warn' });
+            } else if (result.reason === 'timeout') {
+                showToast('El GPS tardó demasiado en responder. Reintentá o marcá tu ubicación en el mapa.', { id: 'geo-warn' });
+            } else {
+                showToast('No pudimos obtener tu ubicación GPS. Activá la ubicación del dispositivo o marcá en el mapa.', { id: 'geo-warn' });
             }
-        });
-    });
+        }
+        if (knownLocation) {
+            const tooltipData = { coords: { latitude: knownLocation.lat, longitude: knownLocation.lon } };
+            return applyUserLocation(knownLocation, tooltipData, false);
+        }
+        return null;
+    }
+
+    const liveLocation = {
+        lat: result.lat,
+        lon: result.lon,
+        timestamp: Date.now()
+    };
+    const pos = { coords: { latitude: result.lat, longitude: result.lon, accuracy: result.accuracy } };
+    return applyUserLocation(liveLocation, pos, true);
 }
 
 // --- Location prompt flow ---
@@ -1359,6 +1491,9 @@ function _cancelPromptGPS() {
 }
 
 function _describeLocationError(err, hasPin) {
+    if (err?.insecure) {
+        return 'El navegador bloquea el GPS sin HTTPS. Abrí la app por HTTPS o localhost, o marcá tu punto en el mapa.';
+    }
     if (hasPin) {
         return err?.code === 1
             ? 'No tenemos permiso para usar el GPS. Podés arrastrar el pin hasta donde estás y confirmar.'
@@ -1366,7 +1501,7 @@ function _describeLocationError(err, hasPin) {
     }
     if (err?.code === 1) return `No tenemos permiso para usar tu ubicación. Activalo en el navegador o ${_lpMapAction(false)} para marcarla.`;
     if (err?.code === 3) return `El GPS está tardando demasiado. Reintentá o ${_lpMapAction(false)} para marcar dónde estás.`;
-    return `No pudimos detectar tu ubicación. ${_lpMapAction()} para marcar dónde estás.`;
+    return `No pudimos detectar tu ubicación. Verificá que la ubicación del dispositivo esté activa o ${_lpMapAction(false)}.`;
 }
 
 function _requestPromptGPS({ auto = false } = {}) {
@@ -1405,31 +1540,8 @@ function _requestPromptGPS({ auto = false } = {}) {
         return 13;
     };
 
-    const onUpdate = (pos) => {
-        if (!isCurrent() || (auto && _locationPrompt.manual)) return;
-        const latitude = Number(pos?.coords?.latitude);
-        const longitude = Number(pos?.coords?.longitude);
-        const accuracy = Number(pos?.coords?.accuracy);
-        if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return;
-        if (!_isInsideAmba(latitude, longitude)) return;
-        // Si la lectura es demasiado imprecisa (> 2 km, típica de IP/antena), esperamos unos segundos antes de fijarla.
-        if (Number.isFinite(accuracy) && accuracy > LOCATION_GPS_MAX_USABLE_ACCURACY_M) {
-            _setLocationPromptMessage(
-                `Señal muy aproximada (±${_formatLocationAccuracy(accuracy)}). Buscando mejor precisión… también podés ${_lpMapAction(false)}.`,
-                'info'
-            );
-            return;
-        }
-        _locationPrompt.manual = false;
-        _placePickMarker(latitude, longitude, { accuracy });
-        _centerMapOnPick(latitude, longitude, getPickZoomForAccuracy(accuracy));
-        if (Number.isFinite(accuracy) && accuracy > LOCATION_GPS_DESIRED_ACCURACY_M) {
-            _setLocationPromptMessage(
-                `Afinando tu ubicación (±${_formatLocationAccuracy(accuracy)})… También podés arrastrar el pin.`,
-                'info'
-            );
-        }
-    };
+    // No movemos el mapa ni ponemos pins en lecturas intermedias: esperamos una única mejor posición.
+    const onUpdate = null;
 
     const onSuccess = (pos) => {
         if (!isCurrent()) return;
@@ -1442,13 +1554,17 @@ function _requestPromptGPS({ auto = false } = {}) {
             return;
         }
         if (!_isInsideAmba(latitude, longitude)) {
-            // Nunca teletransportar el pin fuera de AMBA por una IP mal geolocalizada.
-            if (!_locationPrompt.picked) {
-                const center = (typeof getVisibleViewCenter === 'function' ? getVisibleViewCenter() : null) || map?.getCenter?.();
-                if (center) _placePickMarker(center.lat, center.lng);
-            }
             _setLocationPromptMessage(
-                `Tu dispositivo devolvió una ubicación fuera de AMBA. Arrastrá el pin o ${_lpMapAction(false)} para marcar dónde estás.`,
+                `Tu dispositivo devolvió una ubicación fuera de AMBA. ${_lpMapAction()} para marcar dónde estás.`,
+                'warning'
+            );
+            _syncLocationPromptUI();
+            return;
+        }
+        const maxAllowed = auto ? LOCATION_GPS_AUTO_MAX_ACCURACY_M : LOCATION_GPS_MAX_USABLE_ACCURACY_M;
+        if (Number.isFinite(accuracy) && accuracy > maxAllowed) {
+            _setLocationPromptMessage(
+                `La señal GPS es muy aproximada (±${_formatLocationAccuracy(accuracy)}). ${_lpMapAction()} para marcar tu esquina exacta.`,
                 'warning'
             );
             _syncLocationPromptUI();
@@ -1457,7 +1573,7 @@ function _requestPromptGPS({ auto = false } = {}) {
         _locationPrompt.manual = false;
         _placePickMarker(latitude, longitude, { accuracy });
         _centerMapOnPick(latitude, longitude, getPickZoomForAccuracy(accuracy));
-        const precise = !Number.isFinite(accuracy) || accuracy <= 150;
+        const precise = !Number.isFinite(accuracy) || accuracy <= 180;
         _setLocationPromptMessage(
             precise
                 ? '¡Te encontramos! Revisá que el pin esté bien y confirmá.'
@@ -1591,8 +1707,8 @@ function locationPromptConfirm() {
     try { if (typeof announce === 'function') announce('Ubicación confirmada'); } catch {}
 
     try {
-        if (typeof activateNearbyFromLocation === 'function') {
-            Promise.resolve(activateNearbyFromLocation()).catch(() => {});
+        if (globalThis.nearbyState?.active && typeof refreshNearbyTransport === 'function') {
+            Promise.resolve(refreshNearbyTransport({ silent: true })).catch(() => {});
         }
     } catch {}
 
@@ -1605,6 +1721,12 @@ function locationPromptDismiss() {
 }
 
 function startRelocateUser() {
+    if (globalThis.directionsState?.isOpen && typeof goToDirectionsStep === 'function') {
+        goToDirectionsStep('origin');
+        if (typeof startDirectionsMapPick === 'function') startDirectionsMapPick('origin');
+        return;
+    }
+
     // Ya abierta (p. ej. el prompt inicial): no se reinicia, solo se lleva el foco a la tarjeta.
     if (_isLocationPromptVisible()) {
         _lpEl('modal')?.focus({ preventScroll: true });
@@ -1662,5 +1784,7 @@ globalThis.addEventListener('keydown', (e) => {
 
 globalThis.startRelocateUser = startRelocateUser;
 globalThis._watchPrecisePosition = _watchPrecisePosition;
+globalThis.acquireUserLocationOnce = acquireUserLocationOnce;
+globalThis.formatLocationAccuracy = _formatLocationAccuracy;
 
 purgeExpiredStoredUserLocation();

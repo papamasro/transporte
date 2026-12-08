@@ -1,6 +1,6 @@
 // Subir CACHE_VERSION en cada deploy que cambie archivos del app shell: el SW nuevo precachea todo
 // de nuevo y borra los caches de versiones anteriores al activarse.
-const CACHE_VERSION = 'v22';
+const CACHE_VERSION = 'v23';
 const CACHE_PREFIX = 'radar-amba-shell-';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const NAVIGATION_TIMEOUT_MS = 5000;
@@ -88,6 +88,12 @@ globalThis.addEventListener('activate', (event) => {
     })());
 });
 
+globalThis.addEventListener('message', (event) => {
+    if (event.data?.type === 'SKIP_WAITING') {
+        globalThis.skipWaiting();
+    }
+});
+
 function isCacheableResponse(response) {
     return !!response && response.ok && response.type === 'basic';
 }
@@ -101,7 +107,11 @@ async function handleNavigation(event) {
     const cache = await caches.open(CACHE_NAME);
     const url = new URL(event.request.url);
 
-    const networkPromise = fetch(event.request).then(response => {
+    // cache: 'no-cache' revalida con ETag/Last-Modified y evita servir un index.html viejo del cache HTTP (GitHub Pages ~10 min).
+    const navRequest = isAppShellNavigation(url)
+        ? new Request(event.request.url, { cache: 'no-cache', credentials: 'same-origin' })
+        : event.request;
+    const networkPromise = fetch(navRequest).then(response => {
         if (isCacheableResponse(response) && isAppShellNavigation(url)) {
             const copy = response.clone();
             event.waitUntil(cache.put(indexUrl(), copy).catch(() => {}));
@@ -132,7 +142,8 @@ async function handleStaticAsset(event) {
     const cache = await caches.open(CACHE_NAME);
     const cached = await cache.match(event.request);
 
-    const networkPromise = fetch(event.request).then(response => {
+    // cache: 'no-cache' evita que la revalidación en segundo plano vuelva a guardar una copia vieja del cache HTTP.
+    const networkPromise = fetch(new Request(event.request, { cache: 'no-cache' })).then(response => {
         if (isCacheableResponse(response)) {
             const copy = response.clone();
             return cache.put(event.request, copy).catch(() => {}).then(() => response);

@@ -1131,3 +1131,135 @@ test('computeDirectionsRoutes limita los resultados a las 3 mejores opciones y a
     assert.equal(timing.walkToStopMin, 3);
     assert.equal(timing.leaveInMin, 2);
 });
+
+test('flujo guiado de 4 pasos: origen -> destino -> 3 opciones (sin dibujar ruta) -> recorrido elegido', async () => {
+    const { app, mockElements } = createDirectionsApp({
+        trainStatic: { lines: {}, stations: {} },
+        bike: []
+    });
+
+    app.directionsState.isOpen = true;
+    assert.equal(app.directionsState.step, 'origin');
+
+    // No avanza a destino si falta el origen
+    app.confirmDirectionsOriginStep();
+    assert.equal(app.directionsState.step, 'origin');
+
+    // Definir origen y cuadras a caminar, luego pasar a paso 2 (destino)
+    app.directionsState.origin = { lat: -34.6020, lon: -58.3850, label: 'Teatro Colón' };
+    app.setDirectionsWalkBlocks(15);
+    app.confirmDirectionsOriginStep();
+    assert.equal(app.directionsState.step, 'destination');
+    assert.equal(mockElements.get('directions-stage-origin').hidden, true);
+    assert.equal(mockElements.get('directions-stage-destination').hidden, false);
+
+    // Definir destino y calcular: muestra opciones (paso 3) sin elegir ni activar filtro de tránsito todavía
+    app.directionsState.destination = { lat: -34.5980, lon: -58.3990, label: 'Facultad de Medicina' };
+    await app.calculateDirectionsRoutes();
+    assert.equal(app.directionsState.step, 'options');
+    assert.equal(app.directionsState.selectedRouteIndex, null);
+    assert.equal(app._directionsActiveTransit, null);
+    assert.ok(app.directionsState.routes.length >= 1 && app.directionsState.routes.length <= 3);
+    assert.match(mockElements.get('directions-results').innerHTML, /Ver recorrido en el mapa/);
+
+    // Elegir una opción: pasa al paso 4 (recorrido) y muestra el detalle paso a paso
+    app.selectDirectionsRoute(0);
+    assert.equal(app.directionsState.step, 'route');
+    assert.equal(app.directionsState.selectedRouteIndex, 0);
+    assert.match(mockElements.get('directions-results').innerHTML, /dir-route-detail/);
+    assert.match(mockElements.get('directions-results').innerHTML, /dir-timeline/);
+
+    // Volver a las 3 opciones limpia la selección
+    app.backToDirectionsOptions();
+    assert.equal(app.directionsState.step, 'options');
+    assert.equal(app.directionsState.selectedRouteIndex, null);
+});
+
+test('autocomplete híbrido USIG + Photon encuentra calles y alturas exactas como freire 535 aunque Photon no las tenga', async () => {
+    const requestedUrls = [];
+    const { mockElements } = createDirectionsApp({}, {
+        fetch: async url => {
+            const href = String(url);
+            requestedUrls.push(href);
+            if (href.includes('servicios.usig.buenosaires.gob.ar')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        direccionesNormalizadas: [
+                            {
+                                tipo: 'calle_altura',
+                                altura: 535,
+                                cod_partido: 'caba',
+                                nombre_calle: 'FREIRE, RAMON, CAP. GRAL.',
+                                nombre_localidad: 'CABA',
+                                nombre_partido: 'CABA',
+                                coordenadas: { x: '-58.447544', y: '-34.577537' }
+                            },
+                            {
+                                tipo: 'calle_altura',
+                                altura: 535,
+                                cod_partido: 'avellaneda',
+                                nombre_calle: 'J. M. Freire',
+                                nombre_localidad: 'Piñeyro',
+                                nombre_partido: 'Avellaneda',
+                                coordenadas: { x: -58.38742, y: -34.66837 }
+                            }
+                        ]
+                    })
+                };
+            }
+            // Photon vacío (simula altura sin mapear en OSM)
+            return { ok: true, json: async () => ({ features: [] }) };
+        },
+        AbortController,
+        setTimeout,
+        clearTimeout
+    });
+
+    mockElements.get('directions-origin').listeners.input({ target: { value: 'freire 535' } });
+    await new Promise(resolve => setTimeout(resolve, 350));
+
+    const suggestions = mockElements.get('directions-suggestions');
+    assert.equal(suggestions.hidden, false);
+    assert.ok(requestedUrls.some(u => u.includes('servicios.usig.buenosaires.gob.ar/normalizar/')));
+    assert.match(suggestions.innerHTML, /Cap\. Gral\. Ramon Freire 535/);
+    assert.match(suggestions.innerHTML, /CABA/);
+    assert.match(suggestions.innerHTML, /J\. M\. Freire 535/);
+    assert.match(suggestions.innerHTML, /Piñeyro, Avellaneda/);
+});
+
+test('autocomplete muestra sugerencias de calle USIG cuando todavía no se escribió la altura', async () => {
+    const { mockElements } = createDirectionsApp({}, {
+        fetch: async url => {
+            if (String(url).includes('servicios.usig.buenosaires.gob.ar')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        direccionesNormalizadas: [
+                            {
+                                tipo: 'calle',
+                                altura: null,
+                                cod_partido: 'caba',
+                                nombre_calle: 'FREIRE, RAMON, CAP. GRAL.',
+                                nombre_localidad: 'CABA',
+                                nombre_partido: 'CABA'
+                            }
+                        ]
+                    })
+                };
+            }
+            return { ok: true, json: async () => ({ features: [] }) };
+        },
+        AbortController,
+        setTimeout,
+        clearTimeout
+    });
+
+    mockElements.get('directions-origin').listeners.input({ target: { value: 'freire' } });
+    await new Promise(resolve => setTimeout(resolve, 350));
+
+    const suggestions = mockElements.get('directions-suggestions');
+    assert.equal(suggestions.hidden, false);
+    assert.match(suggestions.innerHTML, /Cap\. Gral\. Ramon Freire/);
+    assert.match(suggestions.innerHTML, /Agregá altura/);
+});

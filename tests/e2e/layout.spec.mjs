@@ -135,8 +135,8 @@ test.describe('panel flotante (desktop)', () => {
         const viewport = page.viewportSize();
         expect(sheet.left).toBe(16);
         expect(sheet.top).toBe(16);
-        expect(sheet.width).toBeGreaterThanOrEqual(360);
-        expect(sheet.width).toBeLessThanOrEqual(400);
+        expect(sheet.width).toBeGreaterThanOrEqual(400);
+        expect(sheet.width).toBeLessThanOrEqual(500);
         expect(sheet.height).toBeLessThan(viewport.height);
         expect(sheet.bottom).toBeLessThanOrEqual(viewport.height - 16);
         expect(mapRect.left).toBe(0);

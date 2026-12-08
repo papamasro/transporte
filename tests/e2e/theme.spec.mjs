@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { bootApp, trackPageErrors, BUS_CLUSTERS, MAIN_BUS_CHIPS } from './helpers.mjs';
+import { bootApp, dismissLocationPrompt, trackPageErrors, BUS_CLUSTERS, MAIN_BUS_CHIPS } from './helpers.mjs';
 
 const streetTileRequests = mock => mock.count(item => item.tile && item.pathname.includes('World_Street_Map'));
 const darkGrayTileRequests = mock => mock.count(item => item.tile && item.pathname.includes('World_Dark_Gray'));
@@ -40,7 +40,7 @@ test.describe('tema del mapa', () => {
         }).toBeGreaterThanOrEqual(18);
 
         await page.goto('./');
-        await page.locator('#location-prompt-dismiss').click();
+        await dismissLocationPrompt(page);
         await expect(page.locator('html')).toHaveAttribute('data-map-theme', 'dark');
         await expect(page.locator('html')).toHaveAttribute('data-map-dark-filter', 'true');
         await page.locator('#app-menu-btn').click();
