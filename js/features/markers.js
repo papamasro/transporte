@@ -244,6 +244,37 @@ function clusterBusItems(items, grid, seenClusterKeys) {
     return individual;
 }
 
+function matchesDirectionsActiveBus(vehicle, activeTransit) {
+    if (!activeTransit?.busLines?.size) return false;
+    const line = getBusDisplayLine(vehicle);
+    const lineBase = line.replace(/[^0-9]/g, '') || line;
+    const routeShort = getVehicleRouteShortNameForSearch(vehicle);
+    const routeBase = routeShort.replace(/[^0-9]/g, '') || routeShort;
+    const candidateKeys = [line, lineBase, routeShort, routeBase].filter(Boolean);
+    const matchedKeys = candidateKeys.filter(key => activeTransit.busLines.has(key));
+    if (matchedKeys.length === 0) return false;
+
+    const dirMap = activeTransit.busLineDirections;
+    const withoutDir = activeTransit.busLinesWithoutDirection;
+    if (dirMap instanceof Map && dirMap.size > 0) {
+        const hasUnrestrictedMatch = withoutDir instanceof Set && matchedKeys.some(key => withoutDir.has(key));
+        if (!hasUnrestrictedMatch) {
+            const allowedDirs = new Set();
+            for (const key of matchedKeys) {
+                const dirs = dirMap.get(key);
+                if (dirs) dirs.forEach(d => allowedDirs.add(d));
+            }
+            if (allowedDirs.size > 0) {
+                const rawDir = vehicle?.direction;
+                if (rawDir !== null && rawDir !== undefined && rawDir !== '' && Number.isFinite(Number(rawDir))) {
+                    if (!allowedDirs.has(Number(rawDir))) return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 function renderBusLayer(filter, bounds) {
     const store = markerStores.bus;
     const seenKeys = new Set();
@@ -266,15 +297,7 @@ function renderBusLayer(filter, bounds) {
             const vehicle = vehicles[index];
 
             if (hasDirectionsTransit) {
-                const line = getBusDisplayLine(vehicle);
-                const lineBase = line.replace(/[^0-9]/g, '') || line;
-                const routeShort = getVehicleRouteShortNameForSearch(vehicle);
-                const routeBase = routeShort.replace(/[^0-9]/g, '') || routeShort;
-                const matchesRoute = globalThis._directionsActiveTransit.busLines.has(line) ||
-                                     globalThis._directionsActiveTransit.busLines.has(lineBase) ||
-                                     globalThis._directionsActiveTransit.busLines.has(routeShort) ||
-                                     globalThis._directionsActiveTransit.busLines.has(routeBase);
-                if (!matchesRoute) continue;
+                if (!matchesDirectionsActiveBus(vehicle, globalThis._directionsActiveTransit)) continue;
             } else if (filter && (!filterToken || !matchesBusLineFilter(vehicle, filterToken))) {
                 continue;
             }

@@ -929,7 +929,9 @@ test('computeRouteDepartureTiming avisa si no llegás al próximo y calcula sali
     assert.equal(timing.missedNext, true);
     assert.equal(timing.status, 'leave-later-next');
     assert.match(timing.headline, /Salí en 4 min/);
-    assert.match(timing.nextLabel, /2 min \(no llegás\).*10 min/);
+    assert.match(timing.subline, /hay uno muy cerca/i);
+    assert.match(timing.nextLabel, /2 min · sig\. 10 min/);
+    assert.doesNotMatch(timing.nextLabel, /no llegás/i);
 });
 
 test('computeRouteDepartureTiming estima el próximo colectivo por GPS sobre approachCoords e ignora los que ya pasaron o van en sentido contrario', () => {
@@ -1262,4 +1264,120 @@ test('autocomplete muestra sugerencias de calle USIG cuando todavía no se escri
     assert.equal(suggestions.hidden, false);
     assert.match(suggestions.innerHTML, /Cap\. Gral\. Ramon Freire/);
     assert.match(suggestions.innerHTML, /Agregá altura/);
+});
+
+test('getActiveRouteTransitIds + matchesDirectionsActiveBus ocultan colectivos en sentido contrario', () => {
+    const ctx = loadScripts(['js/shared/utils.js', 'js/features/markers-bus-overlay.js', 'js/features/markers-ui.js', 'js/features/markers.js', 'js/features/directions.js'], {
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        L: { marker: () => ({}), layerGroup: () => ({}) },
+        activeTypes: { bus: false, subte: false, train: false, bike: false },
+        layers: {},
+        cache: { bus: [] }
+    });
+
+    const route = {
+        type: 'bus',
+        legs: [{ mode: 'bus', lineName: 'Línea 19A', directionId: 1 }]
+    };
+    const active = ctx.getActiveRouteTransitIds(route, [route]);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', direction: 1 }, active), true);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', direction: 0 }, active), false);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19' }, active), true);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60', direction: 1 }, active), false);
+
+    // Si la ruta no trae directionId, permite ambos sentidos.
+    const routeNoDir = {
+        type: 'bus',
+        legs: [{ mode: 'bus', lineName: 'Línea 19A' }]
+    };
+    const activeNoDir = ctx.getActiveRouteTransitIds(routeNoDir, [routeNoDir]);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', direction: 0 }, activeNoDir), true);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', direction: 1 }, activeNoDir), true);
+});
+
+test('colectivo muy cercano muestra distancia sin decir "no llegás" y enfoca el mapa en colectivo + usuario', () => {
+    const nowMs = Date.UTC(2026, 11, 6, 15, 0, 0);
+    const nowTs = Math.floor(nowMs / 1000);
+    let fittedPoints = null;
+
+    const { app, mockElements } = createDirectionsApp({
+        bus: [
+            {
+                id: 'bus-19-near',
+                route_short_name: '19',
+                direction: 1,
+                latitude: -34.6030,
+                longitude: -58.4000,
+                timestamp: nowTs - 10
+            }
+        ]
+    }, {
+        layers: { directionsRoute: { clearLayers() {} } },
+        map: {
+            fitBounds(bounds) {
+                fittedPoints = bounds.points;
+            },
+            getSize: () => ({ x: 1000, y: 800 })
+        },
+        L: {
+            polyline: () => ({ addTo() { return this; } }),
+            circleMarker: () => ({ addTo() { return this; }, bindTooltip() { return this; } }),
+            marker: () => ({ addTo() { return this; }, bindTooltip() { return this; } }),
+            divIcon: () => ({}),
+            latLngBounds: pts => ({ points: pts })
+        }
+    });
+
+    app.directionsState.origin = { lat: -34.5980, lon: -58.4020, label: 'Mi salida' };
+    app.directionsState.destination = { lat: -34.5500, lon: -58.4500, label: 'Destino lejano' };
+    const route = {
+        id: 'bus-19a',
+        type: 'bus',
+        title: 'Línea 19A',
+        durationMin: 30,
+        distanceMeters: 6000,
+        summaryPills: [],
+        steps: [],
+        legs: [
+            { mode: 'walk', distanceMeters: 480, durationMin: 6, coords: [[-34.5980, -58.4020], [-34.6000, -58.4000]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 19A',
+                directionId: 1,
+                fromName: 'Parada A',
+                toName: 'Destino',
+                approachCoords: [[-34.6100, -58.4000], [-34.6000, -58.4000]],
+                coords: [[-34.6000, -58.4000], [-34.5500, -58.4500]],
+                stops: [
+                    { name: 'Parada A', lat: -34.6000, lon: -58.4000, role: 'board' },
+                    { name: 'Destino', lat: -34.5500, lon: -58.4500, role: 'alight' }
+                ]
+            }
+        ]
+    };
+
+    const timing = app.computeRouteDepartureTiming(route, nowMs);
+    assert.equal(timing.status, 'missed');
+    assert.doesNotMatch(timing.headline, /no llegás/i);
+    assert.match(timing.headline, /Colectivo a ~\d+ min de tu parada/);
+    assert.match(timing.subline, /Viene a \d+ m · caminás 6 min/);
+    assert.equal(timing.trackedVehicle?.lat, -34.6030);
+    assert.equal(timing.trackedVehicle?.lon, -58.4000);
+
+    app.directionsState.routes = [route];
+    app.directionsState.isOpen = true;
+    app.selectDirectionsRoute(0);
+
+    const html = mockElements.get('directions-results').innerHTML;
+    assert.match(html, /Ver dónde viene el colectivo y tu ubicación/);
+    assert.doesNotMatch(html, /no llegás/i);
+    assert.ok(Array.isArray(fittedPoints));
+    assert.deepEqual(JSON.parse(JSON.stringify(fittedPoints)), [
+        [-34.6030, -58.4000],
+        [-34.5980, -58.4020],
+        [-34.6000, -58.4000]
+    ]);
 });

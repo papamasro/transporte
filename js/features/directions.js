@@ -3083,6 +3083,8 @@
     const BUS_COMMERCIAL_SPEED_MS = 220 / 60; // ~13.2 km/h promedio AMBA (consistente con el planificador)
     const BUS_APPROACH_MAX_OFFSET_M = 250;
     const BUS_APPROACH_MAX_DISTANCE_M = 6000;
+    const BUS_NEAR_FOCUS_DISTANCE_M = 2500;
+    const BUS_NEAR_FOCUS_MAX_ETA_MIN = 10;
     const BUS_PASSED_TOLERANCE_M = 60;
     const DIRECTIONS_TIMING_TICK_MS = 15000;
 
@@ -3405,7 +3407,7 @@
             const exactBranch = !legParts.branch || !vParts.branch || legParts.branch === vParts.branch;
 
             const vDir = vehicle?.direction;
-            if (hasLegDirection && vDir !== null && vDir !== undefined && Number.isFinite(Number(vDir))) {
+            if (hasLegDirection && vDir !== null && vDir !== undefined && vDir !== '' && Number.isFinite(Number(vDir))) {
                 if (Number(vDir) !== legDirection) continue;
             }
 
@@ -3472,6 +3474,9 @@
                 etaMin: Math.max(0, Math.round(etaSec / 60)),
                 arrivalTs: nowTs + etaSec,
                 remainingMeters: Math.round(remainingMeters),
+                lat: vLat,
+                lon: vLon,
+                vehicleKey: vKey,
                 destination: vehicle?.trip_headsign || leg.headsign || '',
                 isAtPlatform: remainingMeters <= 80,
                 source: 'gps',
@@ -3626,6 +3631,19 @@
         const nextArrivalMin = first.etaMin;
         const nextText = formatArrivalEtaShort(nextArrivalMin, source);
         const catchableIndex = arrivals.findIndex(a => a.etaMin >= walkToStopMin);
+        const firstWithCoords = arrivals.find(a => Number.isFinite(a?.lat) && Number.isFinite(a?.lon));
+        const boardStopObj = firstTransit.stops?.find(s => s.role === 'board');
+        const boardLat = Number(boardStopObj?.lat ?? firstTransit.coords?.[0]?.[0]);
+        const boardLon = Number(boardStopObj?.lon ?? firstTransit.coords?.[0]?.[1]);
+        const trackedVehicle = firstWithCoords ? {
+            lat: firstWithCoords.lat,
+            lon: firstWithCoords.lon,
+            remainingMeters: firstWithCoords.remainingMeters,
+            etaMin: firstWithCoords.etaMin,
+            vehicleKey: firstWithCoords.vehicleKey || null,
+            boardLat: Number.isFinite(boardLat) ? boardLat : null,
+            boardLon: Number.isFinite(boardLon) ? boardLon : null
+        } : null;
 
         // Caso 0: ya estás en la parada (< 30 m)
         if (walkToStopMin === 0) {
@@ -3639,6 +3657,7 @@
                 boardStopName,
                 source,
                 arrivals,
+                trackedVehicle,
                 nextArrivalMin,
                 catchableArrivalMin: nextArrivalMin,
                 followingArrivalMin,
@@ -3686,6 +3705,7 @@
                 boardStopName,
                 source,
                 arrivals,
+                trackedVehicle,
                 nextArrivalMin,
                 catchableArrivalMin: nextArrivalMin,
                 followingArrivalMin,
@@ -3700,7 +3720,7 @@
             };
         }
 
-        // Caso 2: no llegás al primero, pero sí a uno siguiente que ya figura en vivo
+        // Caso 2: viene uno muy pronto y ya figura uno siguiente alcanzable en vivo
         if (catchableIndex > 0) {
             const target = arrivals[catchableIndex];
             const catchableArrivalMin = target.etaMin;
@@ -3714,9 +3734,9 @@
                 ? `Salí ahora (para el de ${catchableText})`
                 : `Salí en ${leaveInMin} min`;
             const subline = leaveInMin === 0
-                ? `Al de ${nextText} no llegás`
-                : `a las ${leaveAtText} · para el de ${catchableText}`;
-            const nextLabel = `${nextText} (no llegás) · sig. ${catchableText}`;
+                ? `Hay uno muy cerca (${nextText})`
+                : `a las ${leaveAtText} · hay uno muy cerca (${nextText})`;
+            const nextLabel = `${nextText} · sig. ${catchableText}`;
 
             return {
                 kind: 'transit',
@@ -3727,6 +3747,7 @@
                 boardStopName,
                 source,
                 arrivals,
+                trackedVehicle,
                 nextArrivalMin,
                 catchableArrivalMin,
                 followingArrivalMin: catchableArrivalMin,
@@ -3753,6 +3774,7 @@
                 boardStopName,
                 source,
                 arrivals,
+                trackedVehicle,
                 nextArrivalMin,
                 catchableArrivalMin: nextArrivalMin,
                 followingArrivalMin: null,
@@ -3767,6 +3789,10 @@
             };
         }
 
+        const isBusWithDist = firstTransit.mode === 'bus' && Number.isFinite(first.remainingMeters);
+        const busHeadline = nextArrivalMin <= 0
+            ? 'Colectivo llegando a la parada'
+            : `Colectivo a ${nextText} de tu parada`;
         return {
             kind: 'transit',
             mode: firstTransit.mode,
@@ -3776,6 +3802,7 @@
             boardStopName,
             source,
             arrivals,
+            trackedVehicle,
             nextArrivalMin,
             catchableArrivalMin: null,
             followingArrivalMin: null,
@@ -3783,9 +3810,11 @@
             leaveAtTs: nowTs,
             leaveAtText: formatClockTimeAR(nowTs),
             missedNext: true,
-            headline: `No llegás al de ${nextText}`,
-            subline: 'Salí ahora para esperar el siguiente',
-            nextLabel: `${nextText} (no llegás)`,
+            headline: isBusWithDist ? busHeadline : `Próximo en ${nextText}`,
+            subline: isBusWithDist
+                ? `Viene a ${formatDistanceText(first.remainingMeters)} · caminás ${walkToStopMin} min`
+                : `Caminás ${walkToStopMin} min hasta la estación`,
+            nextLabel: nextText,
             walkLabel
         };
     }
@@ -3800,9 +3829,19 @@
         return 'is-unknown';
     }
 
-    function buildRouteTimingHtml(timing) {
+    function isTrackedBusNearForFocus(timing) {
+        const tv = timing?.trackedVehicle;
+        if (!tv || !Number.isFinite(tv.lat) || !Number.isFinite(tv.lon)) return false;
+        const dist = Number(tv.remainingMeters);
+        const eta = Number(tv.etaMin);
+        return (Number.isFinite(dist) && dist <= BUS_NEAR_FOCUS_DISTANCE_M)
+            || (Number.isFinite(eta) && eta <= BUS_NEAR_FOCUS_MAX_ETA_MIN);
+    }
+
+    function buildRouteTimingHtml(timing, options = {}) {
         if (!timing) return '';
         const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
+        const routeIndex = Number.isInteger(options.routeIndex) ? options.routeIndex : null;
 
         if (timing.kind === 'bike') {
             const bikesText = Number.isFinite(timing.bikesAvailable)
@@ -3824,7 +3863,18 @@
             : (timing.source === 'gps' ? '<span class="timing-live-dot is-gps" title="Estimado por GPS en vivo" aria-hidden="true"></span>' : '');
         const nextPrefix = timing.source === 'gps' ? 'Próximo (GPS): ' : 'Próximo: ';
         const actionIcon = timing.status === 'no-data' ? '🚶'
-            : (timing.status === 'missed' ? '⏳' : (timing.status === 'hurry' ? '🏃' : '🚪'));
+            : (timing.status === 'missed' ? (timing.mode === 'bus' ? '🚌' : '⏱️')
+                : (timing.status === 'hurry' ? '🏃' : '🚪'));
+        const hasTrackedBus = timing.mode === 'bus'
+            && timing.trackedVehicle
+            && Number.isFinite(timing.trackedVehicle.lat)
+            && Number.isFinite(timing.trackedVehicle.lon);
+        const focusBtnHtml = hasTrackedBus
+            ? `<button type="button" class="card-timing-focus-btn" onclick="event.stopPropagation(); focusDirectionsBusAndOrigin(${routeIndex !== null ? routeIndex : ''})">
+                   <span aria-hidden="true">📍</span>
+                   <span>Ver dónde viene el colectivo y tu ubicación</span>
+               </button>`
+            : '';
 
         return `
             <div class="card-timing-box ${toneClass}">
@@ -3841,6 +3891,7 @@
                         A la parada: <strong>${safeHtml(timing.walkLabel)}</strong>
                     </span>
                 </div>
+                ${focusBtnHtml}
             </div>
         `;
     }
@@ -3859,7 +3910,7 @@
             if (!route) return;
             const timing = computeRouteDepartureTiming(route, nowMs);
             route._timing = timing;
-            slot.innerHTML = buildRouteTimingHtml(timing);
+            slot.innerHTML = buildRouteTimingHtml(timing, { routeIndex: idx });
         });
     }
 
@@ -4012,7 +4063,7 @@
             const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
             const timing = computeRouteDepartureTiming(route, nowMs);
             route._timing = timing;
-            const timingHtml = buildRouteTimingHtml(timing);
+            const timingHtml = buildRouteTimingHtml(timing, { routeIndex: index });
             const walkSummary = formatWalkSummaryBlocks(route);
 
             const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => `
@@ -4075,7 +4126,7 @@
         const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
         const timing = computeRouteDepartureTiming(route, Date.now());
         route._timing = timing;
-        const timingHtml = buildRouteTimingHtml(timing);
+        const timingHtml = buildRouteTimingHtml(timing, { routeIndex: index });
         const walkSummary = formatWalkSummaryBlocks(route);
 
         const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => `
@@ -4100,8 +4151,8 @@
                         <span aria-hidden="true">←</span>
                         <span>${directionsState.routes.length > 1 ? `Ver las ${directionsState.routes.length} opciones` : 'Volver a opciones'}</span>
                     </button>
-                    <button type="button" onclick="toggleDirectionsMapPeek()" class="dir-route-map-btn">
-                        <span>Ver mapa</span>
+                    <button type="button" onclick="focusDirectionsFullRoute()" class="dir-route-map-btn">
+                        <span>Ver viaje completo</span>
                     </button>
                 </div>
 
@@ -4294,9 +4345,11 @@
     // ─── Dibujo en el mapa con Leaflet ──────────────────────────────────────────
 
     // Extrae los identificadores de líneas de la ruta activa para filtrar el mapa en tiempo real.
-    // Devuelve { busLines: Set<string>, subteLines: Set<string>, trainLines: Set<string>, hasBike: boolean }
+    // Devuelve { busLines, busLineDirections, busLinesWithoutDirection, subteLines, trainLines, hasBike, ... }
     function getActiveRouteTransitIds(route, allRoutes) {
         const busLines = new Set();
+        const busLineDirections = new Map();
+        const busLinesWithoutDirection = new Set();
         const subteLines = new Set();
         const trainLines = new Set();
         const bikeStationIds = new Set();
@@ -4316,9 +4369,22 @@
                         if (stop.id !== undefined && stop.id !== null) bikeStationIds.add(String(stop.id));
                     });
                 } else if (leg.mode === 'bus' && leg.lineName) {
-                    const base = leg.lineName.replace(/[^0-9]/g, '') || leg.lineName;
+                    const short = leg.lineName.replace(/Línea\s*/i, '').trim();
+                    const base = leg.lineName.replace(/[^0-9]/g, '') || short;
                     busLines.add(base);
-                    busLines.add(leg.lineName.replace(/Línea\s*/i, '').trim());
+                    busLines.add(short);
+                    const rawDir = leg.directionId;
+                    const hasDir = rawDir !== null && rawDir !== undefined && rawDir !== '' && Number.isFinite(Number(rawDir));
+                    if (hasDir) {
+                        const dirNum = Number(rawDir);
+                        for (const key of [base, short]) {
+                            if (!busLineDirections.has(key)) busLineDirections.set(key, new Set());
+                            busLineDirections.get(key).add(dirNum);
+                        }
+                    } else {
+                        busLinesWithoutDirection.add(base);
+                        busLinesWithoutDirection.add(short);
+                    }
                 } else if (leg.mode === 'subte' && leg.lineName) {
                     const sShort = leg.lineName.replace(/Línea\s*/i, '').trim();
                     subteLines.add(sShort);
@@ -4333,6 +4399,8 @@
         }
         return {
             busLines,
+            busLineDirections,
+            busLinesWithoutDirection,
             subteLines,
             trainLines,
             hasBike,
@@ -4525,13 +4593,114 @@
             destMarker.bindTooltip(`<b>Destino:</b> ${dest.label || 'Llegada'}`, { direction: 'top', offset: [0, -14] });
         }
 
-        // 4. Ajustar vista del mapa para encuadrar todo el trayecto respetando el panel/hoja
+        // 3b. Si viene un colectivo cerca, trazar línea punteada suave desde el colectivo hasta la parada
+        const routeTiming = route._timing || computeRouteDepartureTiming(route, Date.now());
+        route._timing = routeTiming;
+        const firstBusLeg = route.legs.find(leg => leg && leg.mode === 'bus');
+        const tv = routeTiming?.trackedVehicle;
+        if (firstBusLeg && tv && isTrackedBusNearForFocus(routeTiming) && typeof L?.polyline === 'function') {
+            let approachSegment = null;
+            if (Array.isArray(firstBusLeg.approachCoords) && firstBusLeg.approachCoords.length >= 2) {
+                let bestIdx = 0;
+                let bestDist = Infinity;
+                for (let i = 0; i < firstBusLeg.approachCoords.length; i += 1) {
+                    const pt = firstBusLeg.approachCoords[i];
+                    const d = haversineMeters(tv.lat, tv.lon, Number(pt[0]), Number(pt[1]));
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestIdx = i;
+                    }
+                }
+                approachSegment = [[tv.lat, tv.lon], ...firstBusLeg.approachCoords.slice(bestIdx)];
+            } else if (Number.isFinite(tv.boardLat) && Number.isFinite(tv.boardLon)) {
+                approachSegment = [[tv.lat, tv.lon], [tv.boardLat, tv.boardLon]];
+            }
+            if (approachSegment && approachSegment.length >= 2) {
+                L.polyline(approachSegment, {
+                    color: firstBusLeg.color || '#f59e0b',
+                    weight: 4,
+                    dashArray: '4, 7',
+                    lineCap: 'round',
+                    opacity: 0.65
+                }).addTo(layer);
+            }
+        }
+
+        // 4. Ajustar vista del mapa: si viene un colectivo cerca, enfocamos colectivo + parada + origen;
+        // si no, encuadramos todo el trayecto A -> B.
         const mapInstance = typeof map !== 'undefined' ? map : null;
         if (fitBounds && mapInstance && allLatLngs.length > 0) {
+            const focusPoints = getBusApproachFocusPoints(route, routeTiming);
             try {
-                const bounds = L.latLngBounds(allLatLngs);
-                mapInstance.fitBounds(bounds, getMapFitPadding());
+                if (focusPoints && isTrackedBusNearForFocus(routeTiming)) {
+                    const bounds = L.latLngBounds(focusPoints);
+                    mapInstance.fitBounds(bounds, { ...getMapFitPadding(), maxZoom: 16 });
+                } else {
+                    const bounds = L.latLngBounds(allLatLngs);
+                    mapInstance.fitBounds(bounds, getMapFitPadding());
+                }
             } catch {}
+        }
+    }
+
+    function getBusApproachFocusPoints(route, timing) {
+        const tv = timing?.trackedVehicle;
+        if (!tv || !Number.isFinite(tv.lat) || !Number.isFinite(tv.lon)) return null;
+        const points = [[tv.lat, tv.lon]];
+        if (directionsState.origin && Number.isFinite(directionsState.origin.lat) && Number.isFinite(directionsState.origin.lon)) {
+            points.push([directionsState.origin.lat, directionsState.origin.lon]);
+        }
+        if (Number.isFinite(tv.boardLat) && Number.isFinite(tv.boardLon)) {
+            points.push([tv.boardLat, tv.boardLon]);
+        }
+        return points.length >= 2 ? points : null;
+    }
+
+    function focusDirectionsBusAndOrigin(routeIndex) {
+        const idx = Number.isInteger(routeIndex) ? routeIndex : directionsState.selectedRouteIndex;
+        const route = Number.isInteger(idx) ? directionsState.routes[idx] : null;
+        if (!route) return false;
+        if (directionsState.selectedRouteIndex !== idx || directionsState.step !== 'route') {
+            selectDirectionsRoute(idx);
+        }
+        const timing = computeRouteDepartureTiming(route, Date.now());
+        route._timing = timing;
+        const points = getBusApproachFocusPoints(route, timing);
+        const mapInstance = typeof map !== 'undefined' ? map : null;
+        if (!points || !mapInstance) return false;
+        if (typeof setSheetState === 'function' && window.innerWidth < 768) {
+            setSheetState('peek');
+        }
+        try {
+            const bounds = L.latLngBounds(points);
+            mapInstance.fitBounds(bounds, { ...getMapFitPadding(), maxZoom: 16 });
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function focusDirectionsFullRoute() {
+        const route = Number.isInteger(directionsState.selectedRouteIndex)
+            ? directionsState.routes[directionsState.selectedRouteIndex]
+            : null;
+        const mapInstance = typeof map !== 'undefined' ? map : null;
+        if (!route || !mapInstance) return false;
+        const pts = [];
+        for (const leg of (route.legs || [])) {
+            for (const pt of (leg.coords || [])) pts.push(pt);
+        }
+        if (directionsState.origin) pts.push([directionsState.origin.lat, directionsState.origin.lon]);
+        if (directionsState.destination) pts.push([directionsState.destination.lat, directionsState.destination.lon]);
+        if (pts.length === 0) return false;
+        if (typeof setSheetState === 'function' && window.innerWidth < 768) {
+            setSheetState('peek');
+        }
+        try {
+            mapInstance.fitBounds(L.latLngBounds(pts), getMapFitPadding());
+            return true;
+        } catch {
+            return false;
         }
     }
 
@@ -4662,6 +4831,9 @@
     globalThis.computeDirectionsRoutes = computeRoutes;
     globalThis.computeRouteDepartureTiming = computeRouteDepartureTiming;
     globalThis.refreshDirectionsTimings = refreshDirectionsTimings;
+    globalThis.getActiveRouteTransitIds = getActiveRouteTransitIds;
+    globalThis.focusDirectionsBusAndOrigin = focusDirectionsBusAndOrigin;
+    globalThis.focusDirectionsFullRoute = focusDirectionsFullRoute;
     globalThis.directionsState = directionsState;
     globalThis.setDirectionsWalkBlocks = setWalkBlocks;
 })();
