@@ -78,6 +78,7 @@ function drawDirectionsPreviewMarkers({ fitBounds = false } = {}) {
 
 
 function applyMapPickedPoint(field, lat, lon, { fromDrag = false } = {}) {
+    if (typeof clearDirectionsAutoAdvance === 'function') clearDirectionsAutoAdvance();
     const defaultLabel = field === 'origin'
         ? `Salida marcada (${lat.toFixed(4)}, ${lon.toFixed(4)})`
         : `Destino marcado (${lat.toFixed(4)}, ${lon.toFixed(4)})`;
@@ -86,13 +87,7 @@ function applyMapPickedPoint(field, lat, lon, { fromDrag = false } = {}) {
         cancelOriginGpsLocate();
         directionsState.originManualEdited = true;
         directionsState.origin = { lat, lon, label: defaultLabel, isUserLocation: false };
-        setFieldStatus(
-            'origin',
-            fromDrag
-                ? 'Pin A ajustado · Elegí cuántas cuadras caminás y tocá Siguiente.'
-                : 'Salida marcada en el mapa · Podés arrastrar el pin A o tocar Siguiente.',
-            'success'
-        );
+        setFieldStatus('origin', fromDrag ? 'Punto ajustado' : 'Punto elegido', 'success');
         // Guardar como ubicación conocida para conveniencia
         try {
             if (globalThis.cache) {
@@ -104,13 +99,7 @@ function applyMapPickedPoint(field, lat, lon, { fromDrag = false } = {}) {
         } catch {}
     } else {
         directionsState.destination = { lat, lon, label: defaultLabel };
-        setFieldStatus(
-            'destination',
-            fromDrag
-                ? 'Pin B ajustado · Tocá Ver 3 opciones para comparar rutas.'
-                : 'Destino marcado en el mapa · Podés arrastrar el pin B o tocar Ver 3 opciones.',
-            'success'
-        );
+        setFieldStatus('destination', fromDrag ? 'Punto ajustado' : 'Punto elegido', 'success');
     }
 
     renderDirectionsInputs();
@@ -145,6 +134,8 @@ function attachInteractiveMapPick(field) {
 // ─── Selección de punto en el mapa ───────────────────────────────────────────
 
 function startDirectionsMapPick(field = 'destination') {
+    if (typeof clearDirectionsAutoAdvance === 'function') clearDirectionsAutoAdvance();
+    directionsState.mapPickExplicit = true;
     if (directionsState.step !== field && (field === 'origin' || (field === 'destination' && directionsState.origin))) {
         directionsState.step = field;
     }
@@ -176,6 +167,7 @@ function getActiveRouteTransitIds(route, allRoutes) {
     const busLines = new Set();
     const busLineDirections = new Map();
     const busLinesWithoutDirection = new Set();
+    const busLineBranches = new Map();
     const subteLines = new Set();
     const trainLines = new Set();
     const bikeStationIds = new Set();
@@ -196,9 +188,16 @@ function getActiveRouteTransitIds(route, allRoutes) {
                 });
             } else if (leg.mode === 'bus' && leg.lineName) {
                 const short = leg.lineName.replace(/Línea\s*/i, '').trim();
-                const base = leg.lineName.replace(/[^0-9]/g, '') || short;
+                const parts = typeof parseBusLineParts === 'function'
+                    ? parseBusLineParts(short)
+                    : { base: short.replace(/[^0-9]/g, '') || short, branch: short.replace(/^[0-9]+/, '').trim().toUpperCase() };
+                const base = parts.base || short.replace(/[^0-9]/g, '') || short;
                 busLines.add(base);
                 busLines.add(short);
+                if (parts.branch) {
+                    if (!busLineBranches.has(base)) busLineBranches.set(base, new Set());
+                    busLineBranches.get(base).add(parts.branch);
+                }
                 const rawDir = leg.directionId;
                 const hasDir = rawDir !== null && rawDir !== undefined && rawDir !== '' && Number.isFinite(Number(rawDir));
                 if (hasDir) {
@@ -218,6 +217,7 @@ function getActiveRouteTransitIds(route, allRoutes) {
             } else if (leg.mode === 'train' && leg.lineName) {
                 const tName = leg.lineName.trim();
                 trainLines.add(tName);
+                if (leg.lineId) trainLines.add(String(leg.lineId));
                 const clean = tName.toLowerCase().replace(/^tren\s*/, '');
                 trainLines.add(clean);
             }
@@ -227,6 +227,7 @@ function getActiveRouteTransitIds(route, allRoutes) {
         busLines,
         busLineDirections,
         busLinesWithoutDirection,
+        busLineBranches,
         subteLines,
         trainLines,
         hasBike,
@@ -297,9 +298,176 @@ function buildStationScheduleHtml(mode, stationName, stationId, lineId) {
     `;
 }
 
+function getPolylineMidpoint(coords) {
+    if (!Array.isArray(coords) || coords.length === 0) return null;
+    if (coords.length === 1) return coords[0];
+    let total = 0;
+    const segs = [];
+    for (let i = 1; i < coords.length; i += 1) {
+        const d = haversineMeters(Number(coords[i - 1][0]), Number(coords[i - 1][1]), Number(coords[i][0]), Number(coords[i][1]));
+        segs.push(d);
+        total += d;
+    }
+    if (total <= 0) return coords[Math.floor(coords.length / 2)];
+    let target = total / 2;
+    for (let i = 0; i < segs.length; i += 1) {
+        if (target <= segs[i] && segs[i] > 0) {
+            const frac = target / segs[i];
+            return [
+                Number(coords[i][0]) + (Number(coords[i + 1][0]) - Number(coords[i][0])) * frac,
+                Number(coords[i][1]) + (Number(coords[i + 1][1]) - Number(coords[i][1])) * frac
+            ];
+        }
+        target -= segs[i];
+    }
+    return coords[Math.floor(coords.length / 2)];
+}
+
+function getDirectionsLiveOverlayLayer() {
+    const baseLayer = getDirectionsLayer();
+    if (!baseLayer) return null;
+    if (typeof L?.layerGroup === 'function') {
+        if (!directionsState.liveOverlayLayer) {
+            directionsState.liveOverlayLayer = L.layerGroup().addTo(baseLayer);
+        } else if (typeof baseLayer.hasLayer === 'function' && !baseLayer.hasLayer(directionsState.liveOverlayLayer)) {
+            directionsState.liveOverlayLayer.addTo(baseLayer);
+        }
+        return directionsState.liveOverlayLayer;
+    }
+    return baseLayer;
+}
+
+// Actualiza solo los elementos en tiempo real sobre el mapa (línea bondi-vos + distancia, pulso y ETA vivo de subte/tren).
+function renderDirectionsLiveOverlay(route) {
+    const liveLayer = getDirectionsLiveOverlayLayer();
+    if (!liveLayer) return;
+    if (liveLayer !== getDirectionsLayer() && typeof liveLayer.clearLayers === 'function') {
+        liveLayer.clearLayers();
+    }
+    if (!route || !Array.isArray(route.legs)) return;
+
+    const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
+    const fmtDist = typeof formatDistanceText === 'function'
+        ? formatDistanceText
+        : m => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`);
+    const routeTiming = computeRouteDepartureTiming(route, Date.now());
+    route._timing = routeTiming;
+
+    const firstBusLeg = route.legs.find(leg => leg && leg.mode === 'bus');
+    const tv = routeTiming?.trackedVehicle;
+    const origin = directionsState.origin;
+
+    // Colectivo en vivo: recorrido de aproximación + línea directa entre vos y el bondi + distancia/ETA
+    if (firstBusLeg && tv && Number.isFinite(tv.lat) && Number.isFinite(tv.lon)) {
+        const busColor = firstBusLeg.color || '#f59e0b';
+        if (typeof L?.polyline === 'function') {
+            let approachSegment = null;
+            if (Array.isArray(firstBusLeg.approachCoords) && firstBusLeg.approachCoords.length >= 2) {
+                let bestIdx = 0;
+                let bestDist = Infinity;
+                for (let i = 0; i < firstBusLeg.approachCoords.length; i += 1) {
+                    const pt = firstBusLeg.approachCoords[i];
+                    const d = haversineMeters(tv.lat, tv.lon, Number(pt[0]), Number(pt[1]));
+                    if (d < bestDist) {
+                        bestDist = d;
+                        bestIdx = i;
+                    }
+                }
+                approachSegment = [[tv.lat, tv.lon], ...firstBusLeg.approachCoords.slice(bestIdx)];
+            } else if (Number.isFinite(tv.boardLat) && Number.isFinite(tv.boardLon)) {
+                approachSegment = [[tv.lat, tv.lon], [tv.boardLat, tv.boardLon]];
+            }
+            if (approachSegment && approachSegment.length >= 2) {
+                L.polyline(approachSegment, {
+                    color: busColor,
+                    weight: 4.5,
+                    dashArray: '5, 7',
+                    lineCap: 'round',
+                    opacity: 0.85,
+                    interactive: false
+                }).addTo(liveLayer);
+            }
+
+            if (origin && Number.isFinite(origin.lat) && Number.isFinite(origin.lon)) {
+                const busUserCoords = [[origin.lat, origin.lon], [tv.lat, tv.lon]];
+                L.polyline(busUserCoords, {
+                    color: '#4f46e5',
+                    weight: 3,
+                    dashArray: '6, 6',
+                    lineCap: 'round',
+                    opacity: 0.85,
+                    interactive: false,
+                    className: 'dir-bus-user-line'
+                }).addTo(liveLayer);
+
+                if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+                    const distToUser = Math.round(haversineMeters(origin.lat, origin.lon, tv.lat, tv.lon));
+                    const distAlong = Number.isFinite(tv.remainingMeters) ? tv.remainingMeters : distToUser;
+                    const etaShort = Number.isFinite(tv.etaMin)
+                        ? (tv.etaMin <= 0 ? 'Llegando' : `~${tv.etaMin} min`)
+                        : '';
+                    const mid = [(origin.lat + tv.lat) / 2, (origin.lon + tv.lon) / 2];
+                    const labelParts = [`A ${fmtDist(distAlong)}`];
+                    if (etaShort) labelParts.push(etaShort);
+                    L.marker(mid, {
+                        interactive: false,
+                        zIndexOffset: 520,
+                        icon: L.divIcon({
+                            className: 'dir-live-pill-wrap',
+                            html: `<div class="dir-live-pill dir-live-pill-bus"><span class="dir-live-dot" aria-hidden="true"></span><span>🚌 ${safeHtml(labelParts.join(' · '))}</span></div>`,
+                            iconSize: [0, 0],
+                            iconAnchor: [0, 0]
+                        })
+                    }).addTo(liveLayer);
+                }
+            }
+        }
+
+        // Pulso sobre el colectivo seguido para identificarlo al instante
+        if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+            L.marker([tv.lat, tv.lon], {
+                interactive: false,
+                zIndexOffset: 490,
+                icon: L.divIcon({
+                    className: 'dir-bus-target-wrap',
+                    html: `<span class="dir-bus-target-pulse" style="--bus-pulse-color:${safeHtml(busColor)}"></span>`,
+                    iconSize: [44, 44],
+                    iconAnchor: [22, 22]
+                })
+            }).addTo(liveLayer);
+        }
+    }
+
+    // Subte o Tren en vivo: etiqueta permanente sobre la estación donde subís mostrando cuándo viene
+    const firstRailLeg = route.legs.find(leg => leg && (leg.mode === 'subte' || leg.mode === 'train'));
+    if (firstRailLeg && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+        const boardStop = firstRailLeg.stops?.find(s => s.role === 'board') || firstRailLeg.stops?.[0];
+        if (boardStop && Number.isFinite(boardStop.lat) && Number.isFinite(boardStop.lon)
+            && routeTiming?.source === 'live' && routeTiming?.nextLabel) {
+            const railIcon = firstRailLeg.mode === 'subte' ? '🚇' : '🚆';
+            const etaText = routeTiming.nextLabel.toLowerCase() === 'ahora'
+                ? 'Llegando ahora'
+                : `Viene en ${routeTiming.nextLabel}`;
+            L.marker([boardStop.lat, boardStop.lon], {
+                interactive: false,
+                zIndexOffset: 540,
+                icon: L.divIcon({
+                    className: 'dir-live-pill-wrap',
+                    html: `<div class="dir-live-pill dir-live-pill-eta"><span class="dir-live-dot" aria-hidden="true"></span><span>${railIcon} ${safeHtml(etaText)}</span></div>`,
+                    iconSize: [0, 0],
+                    iconAnchor: [0, 34]
+                })
+            }).addTo(liveLayer);
+        }
+    }
+
+    return routeTiming;
+}
+
 function drawDirectionsRoute(route, { fitBounds = true } = {}) {
     const layer = getDirectionsLayer();
     if (!layer) return;
+    directionsState.liveOverlayLayer = null;
     layer.clearLayers();
 
     if (!route || !Array.isArray(route.legs)) {
@@ -313,6 +481,10 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
     globalThis._directionsActiveTransit = getActiveRouteTransitIds(route, directionsState.routes);
     if (typeof scheduleRenderMarkers === 'function') scheduleRenderMarkers(50, { force: true });
 
+    const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
+    const fmtDist = typeof formatDistanceText === 'function'
+        ? formatDistanceText
+        : m => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`);
     const allLatLngs = [];
 
     // 1. Dibujar piernas de ruta
@@ -334,27 +506,85 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
         } else {
             // Transit leg (subte, train, bus, bike)
             const color = leg.color || '#4f46e5';
-            L.polyline(coords, {
-                color,
-                weight: 6,
-                opacity: 0.95
-            }).addTo(layer);
 
-            // Si tiene paradas intermedias/cabeceras
+            // Colectivo: dibujar también el recorrido previo hacia tu parada para ver de dónde viene el bondi
+            if (leg.mode === 'bus' && Array.isArray(leg.approachCoords) && leg.approachCoords.length >= 2) {
+                L.polyline(leg.approachCoords, {
+                    color,
+                    weight: 3.5,
+                    dashArray: '4, 7',
+                    lineCap: 'round',
+                    opacity: 0.35,
+                    interactive: false
+                }).addTo(layer);
+            }
+
+            // Ecobici: resaltar el camino sobre la bicisenda con halo de contraste + etiqueta
+            if (leg.mode === 'bike') {
+                L.polyline(coords, {
+                    color: '#ffffff',
+                    weight: 10,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    opacity: 0.9,
+                    interactive: false
+                }).addTo(layer);
+                L.polyline(coords, {
+                    color: '#10b981',
+                    weight: 6,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    opacity: 0.98
+                }).addTo(layer);
+                const mid = getPolylineMidpoint(coords);
+                if (mid && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+                    const distLabel = Number.isFinite(leg.distanceMeters) ? ` · ${fmtDist(leg.distanceMeters)}` : '';
+                    L.marker(mid, {
+                        interactive: false,
+                        zIndexOffset: 480,
+                        icon: L.divIcon({
+                            className: 'dir-live-pill-wrap',
+                            html: `<div class="dir-live-pill dir-live-pill-bike"><span>🚲 Bicisenda${safeHtml(distLabel)}</span></div>`,
+                            iconSize: [0, 0],
+                            iconAnchor: [0, 0]
+                        })
+                    }).addTo(layer);
+                }
+            } else {
+                L.polyline(coords, {
+                    color,
+                    weight: 6,
+                    opacity: 0.95
+                }).addTo(layer);
+            }
+
+            // Paradas de colectivo o estaciones Ecobici
             if (Array.isArray(leg.stops) && leg.mode !== 'subte' && leg.mode !== 'train') {
                 leg.stops.forEach(st => {
+                    const isBoard = st.role === 'board';
+                    const isAlight = st.role === 'alight';
+                    const isEndpoint = isBoard || isAlight;
                     const isWaypoint = st.role === 'waypoint';
                     const marker = L.circleMarker([st.lat, st.lon], {
-                        radius: isWaypoint ? 4 : 6,
-                        fillColor: isWaypoint ? color : '#ffffff',
+                        radius: isEndpoint ? 7 : (isWaypoint ? 4 : 4.5),
+                        fillColor: isEndpoint ? '#ffffff' : (isWaypoint ? color : '#ffffff'),
                         color,
-                        weight: isWaypoint ? 1.5 : 2.5,
+                        weight: isEndpoint ? 3 : (isWaypoint ? 1.5 : 2),
                         fillOpacity: isWaypoint ? 0.7 : 1,
                         opacity: isWaypoint ? 0.8 : 1
                     }).addTo(layer);
-                    const label = isWaypoint
-                        ? `Estación Ecobici ${st.name}`
-                        : `<b>Estación ${st.name}</b>`;
+                    let label;
+                    if (leg.mode === 'bus') {
+                        label = isBoard
+                            ? `<b>Subís acá:</b> ${safeHtml(st.name)}`
+                            : (isAlight ? `<b>Bajás acá:</b> ${safeHtml(st.name)}` : `<b>Parada:</b> ${safeHtml(st.name)}`);
+                    } else if (leg.mode === 'bike') {
+                        label = isBoard
+                            ? `<b>Retirás bici:</b> ${safeHtml(st.name)}`
+                            : (isAlight ? `<b>Devolvés bici:</b> ${safeHtml(st.name)}` : `Estación Ecobici ${safeHtml(st.name)}`);
+                    } else {
+                        label = `<b>Estación ${safeHtml(st.name)}</b>`;
+                    }
                     marker.bindTooltip(label, { direction: 'top', offset: [0, -6] });
                 });
             }
@@ -372,7 +602,7 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
                         ? buildMarkerIcon(leg.mode, st.name, color, { ...baseIconSpec, dot: false })
                         : L.divIcon({
                             className: '',
-                            html: `<div class="marker-container"><div class="vehicle-label">${escapeHtml(st.name)}</div></div>`,
+                            html: `<div class="marker-container"><div class="vehicle-label">${safeHtml(st.name)}</div></div>`,
                             iconSize: [36, 24],
                             iconAnchor: [18, 12]
                         });
@@ -389,19 +619,20 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
         }
     });
 
-    // 2. Marcador Origen (A)
+    // 2. Marcador Origen ("Vos")
     const origin = directionsState.origin;
     if (origin) {
         allLatLngs.push([origin.lat, origin.lon]);
         const originMarker = L.marker([origin.lat, origin.lon], {
+            zIndexOffset: 500,
             icon: L.divIcon({
                 className: 'directions-pin-origin',
-                html: '<div style="background:#10b981; color:#fff; font-weight:800; font-size:12px; width:26px; height:26px; border-radius:50%; display:grid; place-items:center; box-shadow:0 2px 6px rgba(0,0,0,0.3); border:2px solid #fff;">A</div>',
-                iconSize: [26, 26],
-                iconAnchor: [13, 13]
+                html: '<div style="background:#10b981; color:#fff; font-weight:800; font-size:12px; width:28px; height:28px; border-radius:50%; display:grid; place-items:center; box-shadow:0 2px 8px rgba(16,185,129,0.45); border:2.5px solid #fff;">A</div>',
+                iconSize: [28, 28],
+                iconAnchor: [14, 14]
             })
         }).addTo(layer);
-        originMarker.bindTooltip(`<b>Origen:</b> ${origin.label || 'Inicio'}`, { direction: 'top', offset: [0, -14] });
+        originMarker.bindTooltip(`<b>Vos:</b> ${safeHtml(origin.label || 'Tu ubicación')}`, { direction: 'top', offset: [0, -14] });
     }
 
     // 3. Marcador Destino (B)
@@ -409,48 +640,19 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
     if (dest) {
         allLatLngs.push([dest.lat, dest.lon]);
         const destMarker = L.marker([dest.lat, dest.lon], {
+            zIndexOffset: 500,
             icon: L.divIcon({
                 className: 'directions-pin-dest',
-                html: '<div style="background:#e11d48; color:#fff; font-weight:800; font-size:12px; width:26px; height:26px; border-radius:50%; display:grid; place-items:center; box-shadow:0 2px 6px rgba(0,0,0,0.3); border:2px solid #fff;">B</div>',
-                iconSize: [26, 26],
-                iconAnchor: [13, 13]
+                html: '<div style="background:#e11d48; color:#fff; font-weight:800; font-size:12px; width:28px; height:28px; border-radius:50%; display:grid; place-items:center; box-shadow:0 2px 8px rgba(225,29,72,0.4); border:2.5px solid #fff;">B</div>',
+                iconSize: [28, 28],
+                iconAnchor: [14, 14]
             })
         }).addTo(layer);
-        destMarker.bindTooltip(`<b>Destino:</b> ${dest.label || 'Llegada'}`, { direction: 'top', offset: [0, -14] });
+        destMarker.bindTooltip(`<b>Destino:</b> ${safeHtml(dest.label || 'Llegada')}`, { direction: 'top', offset: [0, -14] });
     }
 
-    // 3b. Si viene un colectivo cerca, trazar línea punteada suave desde el colectivo hasta la parada
-    const routeTiming = route._timing || computeRouteDepartureTiming(route, Date.now());
-    route._timing = routeTiming;
-    const firstBusLeg = route.legs.find(leg => leg && leg.mode === 'bus');
-    const tv = routeTiming?.trackedVehicle;
-    if (firstBusLeg && tv && isTrackedBusNearForFocus(routeTiming) && typeof L?.polyline === 'function') {
-        let approachSegment = null;
-        if (Array.isArray(firstBusLeg.approachCoords) && firstBusLeg.approachCoords.length >= 2) {
-            let bestIdx = 0;
-            let bestDist = Infinity;
-            for (let i = 0; i < firstBusLeg.approachCoords.length; i += 1) {
-                const pt = firstBusLeg.approachCoords[i];
-                const d = haversineMeters(tv.lat, tv.lon, Number(pt[0]), Number(pt[1]));
-                if (d < bestDist) {
-                    bestDist = d;
-                    bestIdx = i;
-                }
-            }
-            approachSegment = [[tv.lat, tv.lon], ...firstBusLeg.approachCoords.slice(bestIdx)];
-        } else if (Number.isFinite(tv.boardLat) && Number.isFinite(tv.boardLon)) {
-            approachSegment = [[tv.lat, tv.lon], [tv.boardLat, tv.boardLon]];
-        }
-        if (approachSegment && approachSegment.length >= 2) {
-            L.polyline(approachSegment, {
-                color: firstBusLeg.color || '#f59e0b',
-                weight: 4,
-                dashArray: '4, 7',
-                lineCap: 'round',
-                opacity: 0.65
-            }).addTo(layer);
-        }
-    }
+    // 3b. Capa en vivo (línea bondi-vos + distancia + aproximación / ETA en estación de subte o tren)
+    const routeTiming = renderDirectionsLiveOverlay(route);
 
     // 4. Ajustar vista del mapa: si viene un colectivo cerca, enfocamos colectivo + parada + origen;
     // si no, encuadramos todo el trayecto A -> B.
@@ -530,5 +732,5 @@ function focusDirectionsFullRoute() {
     }
 }
 
-Object.assign(globalThis, { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute });
-export { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute };
+Object.assign(globalThis, { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute });
+export { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute };

@@ -145,16 +145,17 @@ async function findBusRoutesFromStatic(origin, destination) {
             // Punto de bajada
             const alightPt = shape[nearD.idx];
 
-            // Buscar paradas del variant cerca del punto de subida y bajada
+            // Buscar paradas del variant cerca del punto de subida, bajada y paradas intermedias
             let boardStop = null;
             let alightStop = null;
+            let boardStopIdx = -1;
+            let alightStopIdx = -1;
             if (Array.isArray(variant.stops) && file.stops) {
-                // Encontrar parada más cercana al punto nearO.idx
                 let bestBoardDist = 300;
                 let bestAlightDist = 300;
-                for (const stopId of variant.stops) {
+                variant.stops.forEach((stopId, idx) => {
                     const stopData = file.stops[stopId];
-                    if (!Array.isArray(stopData) || stopData.length < 3) continue;
+                    if (!Array.isArray(stopData) || stopData.length < 3) return;
                     const sLat = stopData[1];
                     const sLon = stopData[2];
                     const dBoard = haversineMeters(boardPt.lat, boardPt.lon, sLat, sLon);
@@ -162,12 +163,31 @@ async function findBusRoutesFromStatic(origin, destination) {
                     if (dBoard < bestBoardDist) {
                         bestBoardDist = dBoard;
                         boardStop = { name: stopData[0], lat: sLat, lon: sLon };
+                        boardStopIdx = idx;
                     }
                     if (dAlight < bestAlightDist) {
                         bestAlightDist = dAlight;
                         alightStop = { name: stopData[0], lat: sLat, lon: sLon };
+                        alightStopIdx = idx;
                     }
+                });
+            }
+
+            const legStops = [];
+            if (boardStopIdx >= 0 && alightStopIdx > boardStopIdx && Array.isArray(variant.stops) && file.stops) {
+                for (let idx = boardStopIdx; idx <= alightStopIdx; idx += 1) {
+                    const stopData = file.stops[variant.stops[idx]];
+                    if (!Array.isArray(stopData) || stopData.length < 3) continue;
+                    legStops.push({
+                        name: stopData[0],
+                        lat: stopData[1],
+                        lon: stopData[2],
+                        role: idx === boardStopIdx ? 'board' : (idx === alightStopIdx ? 'alight' : 'stop')
+                    });
                 }
+            } else {
+                if (boardStop) legStops.push({ name: boardStop.name, lat: boardStop.lat, lon: boardStop.lon, role: 'board' });
+                if (alightStop) legStops.push({ name: alightStop.name, lat: alightStop.lat, lon: alightStop.lon, role: 'alight' });
             }
 
             const boardName = boardStop?.name || `Parada ${lineShort}`;
@@ -235,10 +255,7 @@ async function findBusRoutesFromStatic(origin, destination) {
                         fromName: boardName,
                         toName: alightName,
                         coords: busCoords,
-                        stops: [
-                            boardStop ? { name: boardStop.name, lat: boardStop.lat, lon: boardStop.lon, role: 'board' } : null,
-                            alightStop ? { name: alightStop.name, lat: alightStop.lat, lon: alightStop.lon, role: 'alight' } : null
-                        ].filter(Boolean)
+                        stops: legStops
                     },
                     {
                         mode: 'walk',
@@ -452,6 +469,18 @@ function selectDirectionsRoute(index) {
 
     // Dibujar el recorrido elegido en el mapa
     drawDirectionsRoute(route);
+    if (typeof startDirectionsTimingLoop === 'function') startDirectionsTimingLoop();
+
+    // Despertar el polling en vivo para que el bondi/subte/tren se siga moviendo en tiempo real
+    if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
+    if (typeof forceRefreshSource === 'function' && (route.type === 'bus' || route.type === 'subte' || route.type === 'train')) {
+        const lastFetchedAt = route.type === 'bus'
+            ? Number(globalThis.cache?.busFetchedAt || 0)
+            : (route.type === 'subte' ? Number(globalThis.cache?.subteFetchedAt || 0) : 0);
+        if (route.type === 'train' || (Date.now() - lastFetchedAt > 15000)) {
+            forceRefreshSource(route.type);
+        }
+    }
 
     // Enriquecer tramos a pie por calles si aún no fueron ruteados
     const routingId = directionsState.routingRequestId;

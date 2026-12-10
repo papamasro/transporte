@@ -17,34 +17,37 @@ function cancelOriginGpsLocate() {
 }
 
 function setFieldStatus(field, text, tone = 'info') {
+    const safeText = String(text || '');
     if (field === 'origin') {
-        directionsState.originStatus = { text, tone };
+        directionsState.originStatus = { text: safeText, tone };
     } else {
-        directionsState.destStatus = { text, tone };
+        directionsState.destStatus = { text: safeText, tone };
     }
     const statusEl = document.getElementById(field === 'origin' ? 'directions-origin-status' : 'directions-dest-status');
     const textEl = document.getElementById(field === 'origin' ? 'directions-origin-status-text' : 'directions-dest-status-text');
     if (statusEl?.dataset) statusEl.dataset.tone = tone;
-    if (textEl) textEl.textContent = text;
+    if (statusEl) statusEl.hidden = !safeText;
+    if (textEl) textEl.textContent = safeText;
+    if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
 }
 
 function syncDirectionsGpsButtonUI() {
     const btn = document.getElementById('directions-origin-gps-btn');
-    const inlineBtn = document.getElementById('directions-origin-gps');
     const label = document.getElementById('directions-origin-gps-label');
     if (btn) {
         btn.classList?.toggle('is-loading', !!directionsState.originGpsLoading);
         btn.setAttribute?.('aria-busy', String(!!directionsState.originGpsLoading));
     }
-    if (inlineBtn) {
-        inlineBtn.classList?.toggle('is-loading', !!directionsState.originGpsLoading);
-        inlineBtn.setAttribute?.('aria-busy', String(!!directionsState.originGpsLoading));
-    }
     if (label) {
-        label.textContent = directionsState.originGpsLoading ? 'Buscando GPS…' : 'Usar mi ubicación';
+        label.textContent = directionsState.originGpsLoading ? 'Buscando tu ubicación…' : 'Usar mi ubicación';
     }
 }
 
+function isDirectionsWizardStep(step = directionsState.step) {
+    return DIRECTIONS_WIZARD_STEPS.includes(step);
+}
+
+// El aviso flotante solo aparece cuando el usuario eligió marcar en el mapa (o bajó la hoja en el celu).
 function updateDirectionsMapBanner() {
     const banner = document.getElementById('directions-map-banner');
     const textEl = document.getElementById('directions-map-banner-text');
@@ -53,8 +56,9 @@ function updateDirectionsMapBanner() {
 
     const isPickingStage = directionsState.isOpen
         && (directionsState.step === 'origin' || directionsState.step === 'destination');
+    const sheetIsPeek = isMobileSheetViewport() && typeof getSheetState === 'function' && getSheetState() === 'peek';
 
-    if (!isPickingStage) {
+    if (!isPickingStage || !(directionsState.mapPickExplicit || sheetIsPeek)) {
         banner.hidden = true;
         return;
     }
@@ -62,36 +66,22 @@ function updateDirectionsMapBanner() {
     const field = directionsState.step;
     if (banner.dataset) banner.dataset.field = field;
     const point = field === 'origin' ? directionsState.origin : directionsState.destination;
-    const sheetIsPeek = isMobileSheetViewport() && typeof getSheetState === 'function' && getSheetState() === 'peek';
 
-    if (field === 'origin') {
-        if (textEl) {
-            textEl.textContent = point
-                ? 'Salida marcada · Arrastrá el pin A para ajustar'
-                : `${mapTapVerb()} para marcar desde dónde salís`;
+    if (textEl) {
+        if (field === 'origin') {
+            textEl.textContent = point ? 'Podés mover el pin' : `${mapTapVerb()} donde estás`;
+        } else {
+            textEl.textContent = point ? 'Podés mover el pin' : `${mapTapVerb()} a dónde vas`;
         }
-        if (actionBtn) {
-            actionBtn.hidden = !(point && sheetIsPeek);
-            actionBtn.textContent = 'Siguiente →';
-            actionBtn.onclick = () => {
-                if (typeof setSheetState === 'function') setSheetState('half', { silent: true });
-                confirmDirectionsOriginStep();
-            };
-        }
-    } else {
-        if (textEl) {
-            textEl.textContent = point
-                ? 'Destino marcado · Arrastrá el pin B para ajustar'
-                : `${mapTapVerb()} para marcar a dónde vas`;
-        }
-        if (actionBtn) {
-            actionBtn.hidden = !(point && sheetIsPeek);
-            actionBtn.textContent = 'Ver 3 opciones →';
-            actionBtn.onclick = () => {
-                if (typeof setSheetState === 'function') setSheetState('half', { silent: true });
-                confirmDirectionsDestinationStep();
-            };
-        }
+    }
+    if (actionBtn) {
+        actionBtn.hidden = !point;
+        actionBtn.textContent = field === 'origin' ? 'Estoy acá' : 'Voy acá';
+        actionBtn.onclick = () => {
+            directionsState.mapPickExplicit = false;
+            if (field === 'origin') confirmDirectionsOriginStep();
+            else confirmDirectionsDestinationStep();
+        };
     }
 
     banner.hidden = false;
@@ -105,8 +95,9 @@ function syncDirectionsHeaderStatus() {
     }
     const routeCount = directionsState.routes.length;
     const labels = {
-        origin: 'Elegí tu salida',
-        destination: 'Elegí tu destino',
+        origin: '¿Dónde estás?',
+        destination: '¿A dónde vas?',
+        walk: '¿Cuánto caminás?',
         options: directionsState.isRouting
             ? 'Buscando opciones…'
             : `${routeCount} ${routeCount === 1 ? 'opción' : 'opciones'}`,
@@ -119,23 +110,25 @@ function renderDirectionsTripSummary() {
     const container = document.getElementById('directions-trip-summary');
     if (!container) return;
 
-    if (!directionsState.isOpen || directionsState.step === 'origin') {
+    const step = directionsState.step;
+    if (!directionsState.isOpen || step === 'origin') {
         container.hidden = true;
         container.innerHTML = '';
         return;
     }
 
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
-    const originLabel = safeHtml(directionsState.origin?.label || 'Punto A');
-    const destLabel = safeHtml(directionsState.destination?.label || 'Elegir destino');
-    const showDestRow = directionsState.step === 'options' || directionsState.step === 'route';
-    const showInlineWalk = directionsState.step === 'options';
+    const originLabel = safeHtml(directionsState.origin?.label || 'Mi ubicación');
+    const destLabel = safeHtml(directionsState.destination?.label || '');
+    const showDestRow = step !== 'destination' && !!directionsState.destination;
+    const showWalkChips = step === 'options';
+    const showWalkBadge = step === 'route';
 
-    const walkChipsHtml = showInlineWalk
-        ? `<div class="dir-inline-walk-bar" role="radiogroup" aria-label="Cuadras máximas a caminar">
-            <span class="dir-summary-walk-badge">🚶 Caminata máx.: <strong>${directionsState.walkBlocks} cuadras</strong></span>
+    const walkChipsHtml = showWalkChips
+        ? `<div class="dir-inline-walk-bar" role="radiogroup" aria-label="Cuánto caminar">
+            <span class="dir-summary-walk-badge">🚶 Caminar</span>
             <div class="dir-inline-walk-chips">
-                ${WALK_BLOCK_OPTIONS.map(val => `<button type="button" role="radio" aria-checked="${val === directionsState.walkBlocks}" class="dir-inline-walk-chip" data-inline-blocks="${val}" aria-label="${val} cuadras">${val}</button>`).join('')}
+                ${WALK_BLOCK_OPTIONS.map(val => `<button type="button" role="radio" aria-checked="${val === directionsState.walkBlocks}" class="dir-inline-walk-chip" data-inline-blocks="${val}" aria-label="Hasta ${val} cuadras">${val} cuadras</button>`).join('')}
             </div>
            </div>`
         : '';
@@ -143,25 +136,22 @@ function renderDirectionsTripSummary() {
     container.innerHTML = `
         <div class="dir-summary-row">
             <span class="directions-dot origin-dot" aria-hidden="true"></span>
-            <span class="dir-summary-text">Desde: <strong>${originLabel}</strong></span>
+            <span class="dir-summary-text"><strong>${originLabel}</strong></span>
             <button type="button" class="dir-summary-edit" data-action="directions-step" data-action-arg="origin">Cambiar</button>
         </div>
         ${showDestRow ? `
         <div class="dir-summary-row">
             <span class="directions-dot dest-dot" aria-hidden="true"></span>
-            <span class="dir-summary-text">Hasta: <strong>${destLabel}</strong></span>
+            <span class="dir-summary-text"><strong>${destLabel}</strong></span>
             <button type="button" class="dir-summary-edit" data-action="directions-step" data-action-arg="destination">Cambiar</button>
         </div>` : ''}
-        ${!showInlineWalk ? `
+        ${showWalkBadge ? `
         <div class="dir-summary-meta">
-            <span class="dir-summary-walk-badge">🚶 Caminata máx.: <strong>${directionsState.walkBlocks} cuadras</strong></span>
-            <div class="dir-summary-actions">
-                ${showDestRow ? `<button type="button" class="dir-summary-edit" data-action="directions-swap">Invertir A↔B</button>` : `<button type="button" class="dir-summary-edit" data-action="directions-step" data-action-arg="origin">Ajustar</button>`}
-            </div>
+            <span class="dir-summary-walk-badge">🚶 Hasta <strong>${directionsState.walkBlocks} cuadras</strong></span>
         </div>` : walkChipsHtml}
     `;
 
-    if (showInlineWalk && typeof container.querySelectorAll === 'function') {
+    if (showWalkChips && typeof container.querySelectorAll === 'function') {
         container.querySelectorAll('[data-inline-blocks]').forEach(btn => {
             btn.addEventListener('click', () => {
                 const val = Number(btn.dataset?.inlineBlocks ?? btn.getAttribute?.('data-inline-blocks'));
@@ -174,49 +164,57 @@ function renderDirectionsTripSummary() {
 }
 
 function syncDirectionsStepperUI() {
+    const step = directionsState.step;
     const panel = document.getElementById('directions-panel');
-    if (panel?.dataset) panel.dataset.step = directionsState.step;
+    if (panel?.dataset) {
+        panel.dataset.step = step;
+        // layout.js ajusta la hoja del celu al alto del contenido mientras dura el asistente.
+        panel.dataset.sheetFit = String(isDirectionsWizardStep(step));
+    }
 
-    const currentIndex = DIRECTIONS_STEPS.indexOf(directionsState.step);
-    const canReach = {
-        origin: true,
-        destination: !!directionsState.origin,
-        options: !!(directionsState.origin && directionsState.destination && (directionsState.routes.length > 0 || directionsState.isRouting)),
-        route: Number.isInteger(directionsState.selectedRouteIndex) && !!directionsState.routes[directionsState.selectedRouteIndex]
-    };
-
-    const stepper = document.getElementById('directions-stepper');
-    if (stepper && typeof stepper.querySelectorAll === 'function') {
-        stepper.querySelectorAll('[data-dir-step]').forEach(btn => {
-            const stepName = btn.dataset?.dirStep ?? btn.getAttribute?.('data-dir-step');
-            const idx = DIRECTIONS_STEPS.indexOf(stepName);
-            const status = idx === currentIndex ? 'current' : (idx < currentIndex && canReach[stepName] ? 'done' : 'todo');
-            if (btn.dataset) btn.dataset.status = status;
-            btn.disabled = !canReach[stepName];
-            if (status === 'current') btn.setAttribute?.('aria-current', 'step');
-            else btn.removeAttribute?.('aria-current');
-        });
+    const progress = document.getElementById('directions-progress');
+    if (progress) {
+        const currentIndex = DIRECTIONS_WIZARD_STEPS.indexOf(step);
+        progress.hidden = currentIndex < 0;
+        progress.setAttribute?.('aria-label', currentIndex >= 0 ? `Paso ${currentIndex + 1} de ${DIRECTIONS_WIZARD_STEPS.length}` : '');
+        if (typeof progress.querySelectorAll === 'function') {
+            progress.querySelectorAll('[data-dir-dot]').forEach(dot => {
+                const idx = DIRECTIONS_WIZARD_STEPS.indexOf(dot.dataset?.dirDot ?? dot.getAttribute?.('data-dir-dot'));
+                if (dot.dataset) dot.dataset.status = idx === currentIndex ? 'current' : (idx < currentIndex ? 'done' : 'todo');
+            });
+        }
     }
 
     const stageOrigin = document.getElementById('directions-stage-origin');
     const stageDest = document.getElementById('directions-stage-destination');
+    const stageWalk = document.getElementById('directions-stage-walk');
     const resultsEl = document.getElementById('directions-results');
-    if (stageOrigin) stageOrigin.hidden = directionsState.step !== 'origin';
-    if (stageDest) stageDest.hidden = directionsState.step !== 'destination';
-    if (resultsEl) resultsEl.hidden = !(directionsState.step === 'options' || directionsState.step === 'route');
+    if (stageOrigin) stageOrigin.hidden = step !== 'origin';
+    if (stageDest) stageDest.hidden = step !== 'destination';
+    if (stageWalk) stageWalk.hidden = step !== 'walk';
+    if (resultsEl) resultsEl.hidden = !(step === 'options' || step === 'route');
 
+    // "Seguir" aparece recién cuando hay respuesta; con GPS preciso o una sugerencia se avanza solo.
     const nextBtn = document.getElementById('directions-next-dest');
-    if (nextBtn) nextBtn.disabled = !directionsState.origin;
-
-    const findBtn = document.getElementById('directions-find-routes');
-    if (findBtn) findBtn.disabled = !(directionsState.origin && directionsState.destination);
+    if (nextBtn) {
+        nextBtn.hidden = !directionsState.origin;
+        nextBtn.disabled = !directionsState.origin;
+    }
+    const nextWalkBtn = document.getElementById('directions-next-walk');
+    if (nextWalkBtn) {
+        nextWalkBtn.hidden = !directionsState.destination;
+        nextWalkBtn.disabled = !directionsState.destination;
+    }
+    if (stageOrigin?.dataset) stageOrigin.dataset.answered = String(!!directionsState.origin);
+    if (stageDest?.dataset) stageDest.dataset.answered = String(!!directionsState.destination);
 
     const backLabel = document.getElementById('directions-back-label');
     if (backLabel) {
-        backLabel.textContent = directionsState.step === 'origin' ? 'Explorar' : 'Atrás';
+        backLabel.textContent = step === 'origin' ? 'Ver mapa' : 'Atrás';
     }
 
     renderDirectionsTripSummary();
+    renderRecentDestinations();
     updateDirectionsMapBanner();
     syncDirectionsHeaderStatus();
     syncDirectionsGpsButtonUI();
@@ -227,13 +225,51 @@ function syncDirectionsStepperUI() {
 }
 
 
-// ─── Navegación entre los 4 pasos ────────────────────────────────────────────
+// ─── Navegación: 3 preguntas -> opciones -> recorrido ───────────────────────
+
+function clearDirectionsAutoAdvance() {
+    if (directionsState.autoAdvanceTimer) {
+        clearTimeout(directionsState.autoAdvanceTimer);
+        directionsState.autoAdvanceTimer = null;
+    }
+}
+
+// Pasa sola a la pregunta siguiente si nada cambió mientras tanto (el usuario puede ver el "Te encontramos").
+function scheduleDirectionsAutoAdvance(fromStep, delayMs = 900) {
+    clearDirectionsAutoAdvance();
+    const target = fromStep === 'origin' ? directionsState.origin : directionsState.destination;
+    const run = () => {
+        directionsState.autoAdvanceTimer = null;
+        if (!directionsState.isOpen || directionsState.step !== fromStep || directionsState.mapPickExplicit) return;
+        const current = fromStep === 'origin' ? directionsState.origin : directionsState.destination;
+        if (!current || current !== target) return;
+        if (fromStep === 'origin') confirmDirectionsOriginStep();
+        else confirmDirectionsDestinationStep();
+    };
+    if (delayMs <= 0 || typeof setTimeout !== 'function') {
+        run();
+        return;
+    }
+    directionsState.autoAdvanceTimer = setTimeout(run, delayMs);
+}
+
+// En el celu, mientras dura el asistente la hoja muestra la pregunta completa sin tener que subirla.
+function showDirectionsWizardSheet() {
+    if (!isMobileSheetViewport() || typeof setSheetState !== 'function') return;
+    if (directionsState.mapPickExplicit) return;
+    if (typeof getSheetState === 'function' && getSheetState() === 'full') return;
+    setSheetState('half', { silent: true });
+}
 
 function goToDirectionsStep(step, options = {}) {
     if (!DIRECTIONS_STEPS.includes(step)) return;
 
     if (step === 'destination' && !directionsState.origin) {
-        setFieldStatus('origin', 'Primero marcá tu salida en el mapa o escribí una dirección.', 'warning');
+        setFieldStatus('origin', 'Primero elegí dónde estás.', 'warning');
+        return;
+    }
+    if (step === 'walk' && (!directionsState.origin || !directionsState.destination)) {
+        if (!directionsState.origin) goToDirectionsStep('origin', options);
         return;
     }
     if (step === 'options' && (!directionsState.origin || !directionsState.destination)) {
@@ -243,8 +279,11 @@ function goToDirectionsStep(step, options = {}) {
         return;
     }
 
+    clearDirectionsAutoAdvance();
     hideSuggestions();
+    const previousStep = directionsState.step;
     directionsState.step = step;
+    if (previousStep !== step) directionsState.mapPickExplicit = false;
     const sheetBody = document.getElementById('sheet-body');
     if (sheetBody) sheetBody.scrollTop = 0;
 
@@ -261,6 +300,16 @@ function goToDirectionsStep(step, options = {}) {
         attachInteractiveMapPick('destination');
         if (!options.skipFocus && !isMobileSheetViewport() && typeof setTimeout === 'function') {
             setTimeout(() => document.getElementById('directions-dest')?.focus?.(), 80);
+        }
+    } else if (step === 'walk') {
+        cancelOriginGpsLocate();
+        stopDirectionsMapPick();
+        stopDirectionsTimingLoop();
+        directionsState.selectedRouteIndex = null;
+        drawDirectionsPreviewMarkers({ fitBounds: true });
+        renderWalkBlocksControl();
+        if (!options.skipFocus && !isMobileSheetViewport() && typeof setTimeout === 'function') {
+            setTimeout(() => document.querySelector?.('#directions-walk-group [aria-checked="true"]')?.focus?.(), 80);
         }
     } else if (step === 'options') {
         cancelOriginGpsLocate();
@@ -283,6 +332,7 @@ function goToDirectionsStep(step, options = {}) {
     }
 
     syncDirectionsStepperUI();
+    if (isDirectionsWizardStep(step)) showDirectionsWizardSheet();
     if (typeof createLucideIconsIn === 'function') {
         createLucideIconsIn(document.getElementById('directions-panel'));
     }
@@ -290,7 +340,7 @@ function goToDirectionsStep(step, options = {}) {
 
 function confirmDirectionsOriginStep() {
     if (!directionsState.origin) {
-        setFieldStatus('origin', `Primero marcá desde dónde salís (${mapTapVerb(false)} o escribí tu dirección).`, 'warning');
+        setFieldStatus('origin', 'Primero elegí dónde estás.', 'warning');
         return;
     }
     goToDirectionsStep('destination');
@@ -302,10 +352,25 @@ function confirmDirectionsDestinationStep() {
         return;
     }
     if (!directionsState.destination) {
-        setFieldStatus('destination', `Indicá a dónde vas (${mapTapVerb(false)} o elegí una sugerencia).`, 'warning');
+        setFieldStatus('destination', 'Elegí a dónde vas.', 'warning');
         return;
     }
+    goToDirectionsStep('walk');
+}
+
+// Elegir cuánto caminar en la pregunta 3 busca los viajes enseguida.
+function confirmDirectionsWalkStep() {
+    if (!directionsState.origin || !directionsState.destination) {
+        goToDirectionsStep(directionsState.origin ? 'destination' : 'origin');
+        return;
+    }
+    rememberRecentDestination(directionsState.destination);
     calculateDirectionsRoutes();
+}
+
+function chooseDirectionsWalkBlocks(value) {
+    setWalkBlocks(value);
+    if (directionsState.step === 'walk') confirmDirectionsWalkStep();
 }
 
 function backToDirectionsOptions() {
@@ -318,6 +383,10 @@ function handleDirectionsBack() {
         return;
     }
     if (directionsState.step === 'options') {
+        goToDirectionsStep('walk');
+        return;
+    }
+    if (directionsState.step === 'walk') {
         goToDirectionsStep('destination');
         return;
     }
@@ -333,6 +402,72 @@ function toggleDirectionsMapPeek() {
     setSheetState(getSheetState() === 'peek' ? 'half' : 'peek');
 }
 
+// ─── Destinos recientes (atajo en la pregunta 2) ────────────────────────────
+
+const RECENT_DESTINATIONS_KEY = 'radaramba.recent-destinations-v1';
+const RECENT_DESTINATIONS_MAX = 3;
+
+function isUsefulRecentLabel(label) {
+    const text = String(label || '').trim();
+    return text.length > 0 && !/^(Destino|Salida) marcad[oa]/i.test(text);
+}
+
+function readRecentDestinations() {
+    try {
+        const raw = JSON.parse(globalThis.localStorage?.getItem(RECENT_DESTINATIONS_KEY) || '[]');
+        if (!Array.isArray(raw)) return [];
+        return raw
+            .filter(item => item && Number.isFinite(item.lat) && Number.isFinite(item.lon) && isUsefulRecentLabel(item.label))
+            .slice(0, RECENT_DESTINATIONS_MAX)
+            .map(item => ({ lat: item.lat, lon: item.lon, label: String(item.label).slice(0, 80) }));
+    } catch {
+        return [];
+    }
+}
+
+function rememberRecentDestination(point) {
+    if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lon) || !isUsefulRecentLabel(point.label)) return;
+    try {
+        const next = [{ lat: point.lat, lon: point.lon, label: point.label }]
+            .concat(readRecentDestinations().filter(item =>
+                item.label !== point.label && (Math.abs(item.lat - point.lat) > 0.0005 || Math.abs(item.lon - point.lon) > 0.0005)))
+            .slice(0, RECENT_DESTINATIONS_MAX);
+        globalThis.localStorage?.setItem(RECENT_DESTINATIONS_KEY, JSON.stringify(next));
+    } catch {
+        // sin storage no hay recientes
+    }
+}
+
+function renderRecentDestinations() {
+    const container = document.getElementById('directions-recent');
+    if (!container) return;
+    const recents = directionsState.step === 'destination' && !directionsState.destination ? readRecentDestinations() : [];
+    if (recents.length === 0) {
+        container.hidden = true;
+        container.innerHTML = '';
+        return;
+    }
+    const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
+    container.innerHTML = recents.map((item, index) => `
+        <button type="button" class="dir-recent-chip" data-recent-index="${index}">
+            <span aria-hidden="true">🕘</span><span class="dir-recent-label">${safeHtml(item.label)}</span>
+        </button>`).join('');
+    container.hidden = false;
+    if (typeof container.querySelectorAll === 'function') {
+        container.querySelectorAll('[data-recent-index]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const chosen = recents[Number(btn.dataset?.recentIndex)];
+                if (!chosen) return;
+                directionsState.destination = { lat: chosen.lat, lon: chosen.lon, label: chosen.label };
+                setFieldStatus('destination', '', 'info');
+                renderDirectionsInputs();
+                drawDirectionsPreviewMarkers();
+                goToDirectionsStep('walk');
+            });
+        });
+    }
+}
+
 // ─── Auto-localización inteligente y discreta (sin saltos ni errores gruesos) ─
 
 function requestDirectionsOriginGPS({ auto = false } = {}) {
@@ -340,30 +475,20 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
     cancelOriginGpsLocate();
 
     if (typeof acquireUserLocationOnce !== 'function') {
-        if (!auto) {
-            setFieldStatus('origin', `No pudimos acceder al GPS. ${mapTapVerb()} para marcar tu salida.`, 'warning');
-        }
+        if (!auto) setFieldStatus('origin', 'No pudimos ubicarte', 'warning');
         return;
     }
 
+    clearDirectionsAutoAdvance();
     directionsState.originGpsLoading = true;
     syncDirectionsGpsButtonUI();
-    setFieldStatus(
-        'origin',
-        auto
-            ? `Buscando tu ubicación… También podés ${mapTapVerb(false)} o escribir una dirección.`
-            : 'Buscando tu ubicación exacta… No movemos el mapa hasta tenerla.',
-        'loading'
-    );
+    setFieldStatus('origin', '', 'info');
 
     // Si el usuario mueve o hace zoom en el mapa mientras buscamos en automático, cancelamos al instante.
     const mapInstance = typeof map !== 'undefined' ? map : null;
     if (auto && mapInstance && typeof mapInstance.on === 'function') {
         directionsState.mapInteractionCancelHandler = () => {
             cancelOriginGpsLocate();
-            if (!directionsState.origin) {
-                setFieldStatus('origin', `${mapTapVerb()} para marcar tu salida o escribí una dirección.`, 'info');
-            }
         };
         mapInstance.on('dragstart', directionsState.mapInteractionCancelHandler);
         mapInstance.on('zoomstart', directionsState.mapInteractionCancelHandler);
@@ -404,13 +529,7 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
                     label: fallbackLabel,
                     isUserLocation: true
                 };
-                setFieldStatus(
-                    'origin',
-                    accText
-                        ? `Usamos tu última ubicación guardada (GPS aproximado ±${accText}) · Mové el pin A si estás en otro lado.`
-                        : 'Usamos tu última ubicación guardada · Mové el pin A si estás en otro lado.',
-                    'info'
-                );
+                setFieldStatus('origin', 'Tu última ubicación guardada', 'info');
                 renderDirectionsInputs();
                 drawDirectionsPreviewMarkers();
                 centerMapOnDirectionsPoint(fallbackKnown.lat, fallbackKnown.lon, 15);
@@ -422,39 +541,15 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
             }
 
             if (res?.reason === 'insecure') {
-                setFieldStatus(
-                    'origin',
-                    `El navegador bloquea el GPS sin HTTPS. Abrilo por HTTPS/localhost o ${mapTapVerb(false)}.`,
-                    'warning'
-                );
+                setFieldStatus('origin', 'GPS bloqueado sin HTTPS', 'warning');
             } else if (res?.reason === 'imprecise') {
-                setFieldStatus(
-                    'origin',
-                    auto
-                        ? `Tu dispositivo solo dio una ubicación aproximada (±${accText}). ${mapTapVerb()} o escribí tu esquina.`
-                        : `Señal demasiado imprecisa (±${accText}). Mejor ${mapTapVerb(false)} o escribí tu dirección.`,
-                    'warning'
-                );
+                setFieldStatus('origin', accText ? `Ubicación aproximada (±${accText})` : 'Ubicación aproximada', 'warning');
             } else if (res?.reason === 'outside-amba') {
-                setFieldStatus('origin', `La ubicación detectada está fuera del AMBA. ${mapTapVerb()} para marcar tu salida.`, 'warning');
+                setFieldStatus('origin', 'Fuera de AMBA', 'warning');
             } else if (res?.reason === 'denied') {
-                setFieldStatus('origin', `Sin permiso de ubicación. Activalo en el navegador o ${mapTapVerb(false)}.`, auto ? 'info' : 'warning');
-            } else if (res?.reason === 'timeout') {
-                setFieldStatus(
-                    'origin',
-                    auto
-                        ? `${mapTapVerb()} para marcar tu salida o escribí una dirección.`
-                        : `El GPS tardó demasiado en responder. Reintentá o ${mapTapVerb(false)}.`,
-                    auto ? 'info' : 'warning'
-                );
+                setFieldStatus('origin', 'Sin permiso de GPS', auto ? 'info' : 'warning');
             } else {
-                setFieldStatus(
-                    'origin',
-                    auto
-                        ? `${mapTapVerb()} para marcar tu salida o escribí una dirección.`
-                        : `No pudimos obtener señal GPS. Revisá la ubicación del dispositivo o ${mapTapVerb(false)}.`,
-                    auto ? 'info' : 'warning'
-                );
+                setFieldStatus('origin', auto ? '' : 'No pudimos ubicarte', auto ? 'info' : 'warning');
             }
             return;
         }
@@ -473,31 +568,21 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
             accuracy: res.accuracy
         };
 
-        const accText = (res.accuracy && typeof formatLocationAccuracy === 'function')
-            ? formatLocationAccuracy(res.accuracy)
-            : (res.accuracy ? `${Math.round(res.accuracy)} m` : '');
-
-        if (res.precision === 'approximate' && accText) {
-            setFieldStatus(
-                'origin',
-                `Ubicación aproximada (±${accText}). Si no es exacta, arrastrá el pin A en el mapa.`,
-                'warning'
-            );
+        const isApproximate = res.precision === 'approximate';
+        if (isApproximate) {
+            setFieldStatus('origin', '¿Es acá? Ubicación aproximada', 'warning');
         } else {
-            setFieldStatus(
-                'origin',
-                accText
-                    ? `Ubicación detectada (±${accText}) · Si querés, arrastrá el pin A para afinar.`
-                    : 'Ubicación detectada · Podés arrastrar el pin A o seguir al destino.',
-                'success'
-            );
+            setFieldStatus('origin', '✓ Te encontramos', 'success');
         }
 
         renderDirectionsInputs();
         drawDirectionsPreviewMarkers();
-        centerMapOnDirectionsPoint(res.lat, res.lon, res.precision === 'approximate' ? 14 : 15);
+        centerMapOnDirectionsPoint(res.lat, res.lon, isApproximate ? 14 : 15);
         syncDirectionsStepperUI();
         reverseGeocodePoint(res.lat, res.lon, 'origin');
+        if (!isApproximate) {
+            scheduleDirectionsAutoAdvance('origin', 900);
+        }
     }).catch(() => {
         cancelOriginGpsLocate();
     });
@@ -569,7 +654,7 @@ async function openDirectionsPanel(options = {}) {
                 label: known.label || 'Mi ubicación',
                 isUserLocation: true
             };
-            setFieldStatus('origin', 'Usamos tu última ubicación confirmada · Podés mover el pin A o cambiarla.', 'success');
+            setFieldStatus('origin', 'Tu última ubicación', 'success');
             usedCached = true;
         } else if (known && Number.isFinite(known.lat) && Number.isFinite(known.lon)) {
             staleKnown = known;
@@ -601,6 +686,8 @@ function closeDirectionsPanel() {
     directionsState.isOpen = false;
     directionsState.routingRequestId = (directionsState.routingRequestId || 0) + 1;
     directionsState.isRouting = false;
+    directionsState.mapPickExplicit = false;
+    clearDirectionsAutoAdvance();
     cancelOriginGpsLocate();
     stopDirectionsTimingLoop();
     if (typeof setDashboardActionActive === 'function') {
@@ -611,6 +698,7 @@ function closeDirectionsPanel() {
     if (panel) {
         panel.classList.remove('is-open');
         panel.inert = true;
+        if (panel.dataset) panel.dataset.sheetFit = 'false';
     }
 
     globalThis._directionsActiveTransit = null;
@@ -694,18 +782,19 @@ function swapDirectionsLocations() {
 }
 
 function clearDirectionsField(field) {
+    clearDirectionsAutoAdvance();
     if (field === 'origin') {
         cancelOriginGpsLocate();
         directionsState.originManualEdited = true;
         directionsState.origin = null;
         const el = document.getElementById('directions-origin');
         if (el) el.value = '';
-        setFieldStatus('origin', `${mapTapVerb()} para marcar tu salida o escribí una dirección.`, 'info');
+        setFieldStatus('origin', '', 'info');
     } else {
         directionsState.destination = null;
         const el = document.getElementById('directions-dest');
         if (el) el.value = '';
-        setFieldStatus('destination', `${mapTapVerb()} para marcar el destino o escribí una dirección.`, 'info');
+        setFieldStatus('destination', '', 'info');
     }
     directionsState.routes = [];
     directionsState.selectedRouteIndex = null;
@@ -719,17 +808,19 @@ function clearDirectionsField(field) {
 }
 
 function resetDirectionsForm() {
+    clearDirectionsAutoAdvance();
     cancelOriginGpsLocate();
     directionsState.origin = null;
     directionsState.destination = null;
     directionsState.routes = [];
     directionsState.selectedRouteIndex = null;
     directionsState.originManualEdited = true;
+    directionsState.mapPickExplicit = false;
     directionsState.step = 'origin';
     stopDirectionsTimingLoop();
     globalThis._directionsActiveTransit = null;
-    setFieldStatus('origin', `${mapTapVerb()} para marcar tu salida o escribí una dirección.`, 'info');
-    setFieldStatus('destination', `${mapTapVerb()} para marcar el destino o escribí una dirección.`, 'info');
+    setFieldStatus('origin', '', 'info');
+    setFieldStatus('destination', '', 'info');
     const originEl = document.getElementById('directions-origin');
     const destEl = document.getElementById('directions-dest');
     if (originEl) originEl.value = '';
@@ -756,11 +847,13 @@ function hideSuggestions() {
     directionsState.searchRequestId++;
 
     const sugg = document.getElementById('directions-suggestions');
+    const wasOpen = !!sugg && !sugg.hidden;
     if (sugg) {
         sugg.hidden = true;
         sugg.innerHTML = '';
     }
     directionsState.lastSuggestions = [];
+    if (wasOpen && typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
 }
 
 
@@ -780,7 +873,7 @@ function renderDirectionsLoading() {
     container.innerHTML = `
         <div class="directions-loading">
             <i aria-hidden="true" data-lucide="loader-2" class="w-6 h-6 animate-spin text-indigo-500"></i>
-            <span>Buscando las mejores rutas en AMBA...</span>
+            <span>Buscando opciones…</span>
         </div>
     `;
     if (typeof createLucideIconsIn === 'function') {
@@ -954,17 +1047,22 @@ function renderWalkBlocksControl() {
     if (!group) return;
     if (group.dataset && group.dataset.options !== 'ready') {
         group.dataset.options = 'ready';
-        group.innerHTML = WALK_BLOCK_OPTIONS
-            .map(value => `<button type="button" role="radio" class="chip chip-small" data-blocks="${value}" aria-label="${value} cuadras">${value}</button>`)
-            .join('');
+        group.innerHTML = WALK_BLOCK_OPTIONS.map(value => {
+            const label = WALK_BLOCK_LABELS[value] || `${value} cuadras`;
+            return `
+                <button type="button" role="radio" class="dir-walk-option" data-blocks="${value}" aria-label="${label}, hasta ${value} cuadras">
+                    <span class="dir-walk-option-icon" aria-hidden="true">🚶</span>
+                    <span class="dir-walk-option-copy">
+                        <span class="dir-walk-option-title">${label}</span>
+                        <span class="dir-walk-option-sub">hasta ${value} cuadras</span>
+                    </span>
+                    <i aria-hidden="true" data-lucide="chevron-right" class="dir-walk-option-arrow w-4 h-4"></i>
+                </button>`;
+        }).join('');
+        if (typeof createLucideIconsIn === 'function') createLucideIconsIn(group);
     }
     if (typeof setRadioGroupValue === 'function') {
         setRadioGroupValue(group, option => Number(option.dataset.blocks) === directionsState.walkBlocks);
-    }
-    const hint = document.getElementById('directions-walk-hint');
-    if (hint) {
-        const meters = getMaxWalkRadiusMeters();
-        hint.textContent = `hasta ${directionsState.walkBlocks} cuadras (${meters >= 1000 ? `${(meters / 1000).toLocaleString('es-AR')} km` : `${meters} m`})`;
     }
 }
 
@@ -985,9 +1083,35 @@ function initWalkBlocksControl() {
     directionsState.walkBlocks = readStoredWalkBlocks();
     renderWalkBlocksControl();
     const group = document.getElementById('directions-walk-group');
-    if (group && typeof setupRadioGroupKeyboard === 'function') {
-        setupRadioGroupKeyboard(group, option => setWalkBlocks(Number(option.dataset.blocks)));
-    }
+    if (!group || group.dataset?.walkReady === 'true') return;
+    if (group.dataset) group.dataset.walkReady = 'true';
+    const options = () => [...(group.querySelectorAll?.('[role="radio"]') || [])].filter(item => !item.disabled);
+    group.addEventListener?.('click', event => {
+        const option = event.target?.closest?.('[role="radio"]');
+        if (!option || !group.contains?.(option)) return;
+        const blocks = Number(option.dataset?.blocks ?? option.getAttribute?.('data-blocks'));
+        if (Number.isFinite(blocks)) chooseDirectionsWalkBlocks(blocks);
+    });
+    group.addEventListener?.('keydown', event => {
+        const items = options();
+        const index = items.indexOf(document.activeElement);
+        if (index < 0) return;
+        let next = -1;
+        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (index + 1) % items.length;
+        else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (index - 1 + items.length) % items.length;
+        else if (event.key === 'Home') next = 0;
+        else if (event.key === 'End') next = items.length - 1;
+        if (next >= 0) {
+            event.preventDefault();
+            items[next].focus();
+            const blocks = Number(items[next].dataset?.blocks ?? items[next].getAttribute?.('data-blocks'));
+            if (Number.isFinite(blocks)) setWalkBlocks(blocks);
+        } else if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault();
+            const blocks = Number(items[index].dataset?.blocks ?? items[index].getAttribute?.('data-blocks'));
+            if (Number.isFinite(blocks)) chooseDirectionsWalkBlocks(blocks);
+        }
+    });
 }
 
 function initDirectionsEvents() {
@@ -1010,8 +1134,12 @@ function initDirectionsEvents() {
     };
 
     if (originInput) {
-        originInput.addEventListener('input', (e) => handleDirectionsInput('origin', e.target.value));
+        originInput.addEventListener('input', (e) => {
+            clearDirectionsAutoAdvance();
+            handleDirectionsInput('origin', e.target.value);
+        });
         originInput.addEventListener('focus', () => {
+            clearDirectionsAutoAdvance();
             if (originInput.value.trim().length >= 2) handleDirectionsInput('origin', originInput.value);
         });
         bindEnterSelect(originInput, 'origin');
@@ -1061,6 +1189,9 @@ globalThis.handleDirectionsBack = handleDirectionsBack;
 globalThis.goToDirectionsStep = goToDirectionsStep;
 globalThis.confirmDirectionsOriginStep = confirmDirectionsOriginStep;
 globalThis.confirmDirectionsDestinationStep = confirmDirectionsDestinationStep;
+globalThis.confirmDirectionsWalkStep = confirmDirectionsWalkStep;
+globalThis.chooseDirectionsWalkBlocks = chooseDirectionsWalkBlocks;
+globalThis.isDirectionsWizardStep = isDirectionsWizardStep;
 globalThis.backToDirectionsOptions = backToDirectionsOptions;
 globalThis.toggleDirectionsMapPeek = toggleDirectionsMapPeek;
 globalThis.updateDirectionsMapBanner = updateDirectionsMapBanner;
@@ -1080,5 +1211,5 @@ globalThis.focusDirectionsFullRoute = focusDirectionsFullRoute;
 globalThis.directionsState = directionsState;
 globalThis.setDirectionsWalkBlocks = setWalkBlocks;
 
-Object.assign(globalThis, { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, goToDirectionsStep, confirmDirectionsOriginStep, confirmDirectionsDestinationStep, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsMapPeek, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents });
-export { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, goToDirectionsStep, confirmDirectionsOriginStep, confirmDirectionsDestinationStep, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsMapPeek, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents };
+Object.assign(globalThis, { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents });
+export { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents };

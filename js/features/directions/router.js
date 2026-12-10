@@ -142,6 +142,7 @@ async function calculateDirectionsRoutes() {
         renderDirectionsResults();
         if (directionsState.isOpen && routes.length > 0) {
             startDirectionsTimingLoop();
+            if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
         }
 
         // Enriquecer en segundo plano la caminata a la parada de las demás opciones visibles

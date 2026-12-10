@@ -720,21 +720,29 @@ test('setDirectionsWalkBlocks limita el total caminado (origen + destino) y env�
 
     assert.equal(app.directionsState.walkBlocks, 10);
 
-    // Origen a ~20 cuadras (~2000 m) al sur de Catedral (D1: -34.6076, -58.3742)
-    // y destino a ~9 cuadras (~900 m) al norte de Facultad de Medicina (D5: -34.5985, -58.3989)
-    // Total en línea recta ≈ 2900 m (29 cuadras): NO entra con 25, SÍ entra con 30.
-    const origin = { lat: -34.6256, lon: -58.3742, label: 'Constitución Sur' };
-    const destination = { lat: -34.5904, lon: -58.3989, label: 'Recoleta Norte' };
+    // Origen a ~9 cuadras (~900 m) al sur de Catedral (D1: -34.6076, -58.3742)
+    // y destino a ~5 cuadras (~500 m) al norte de Facultad de Medicina (D5: -34.5985, -58.3989)
+    // Total en línea recta ≈ 1400 m (14 cuadras): NO entra con 10, SÍ entra con 20.
+    const origin = { lat: -34.6157, lon: -58.3742, label: 'San Telmo' };
+    const destination = { lat: -34.5940, lon: -58.3989, label: 'Recoleta' };
 
-    app.setDirectionsWalkBlocks(25);
-    const routes25 = await app.computeDirectionsRoutes(origin, destination);
-    assert.equal(routes25.some(r => r.type === 'subte'), false, '20 + 9 cuadras excede el tope total de 25 cuadras');
-    assert.match(requestedUrls.at(-1), /max_walk=2500\b/);
+    app.setDirectionsWalkBlocks(10);
+    const routes10 = await app.computeDirectionsRoutes(origin, destination);
+    assert.equal(routes10.some(r => r.type === 'subte'), false, '9 + 5 cuadras excede el tope total de 10 cuadras');
+    assert.match(requestedUrls.at(-1), /max_walk=1000\b/);
 
+    app.setDirectionsWalkBlocks(20);
+    const routes20 = await app.computeDirectionsRoutes(origin, destination);
+    assert.ok(routes20.some(r => r.type === 'subte'), '9 + 5 cuadras entra dentro del tope total de 20 cuadras');
+    assert.match(requestedUrls.at(-1), /max_walk=2000\b/);
+
+    // Valores viejos guardados se redondean a la opción más cercana (5 / 10 / 20)
+    app.setDirectionsWalkBlocks(15);
+    assert.equal(app.directionsState.walkBlocks, 20);
     app.setDirectionsWalkBlocks(30);
-    const routes30 = await app.computeDirectionsRoutes(origin, destination);
-    assert.ok(routes30.some(r => r.type === 'subte'), '20 + 9 cuadras entra dentro del tope total de 30 cuadras');
-    assert.match(requestedUrls.at(-1), /max_walk=3000\b/);
+    assert.equal(app.directionsState.walkBlocks, 20);
+    app.setDirectionsWalkBlocks(5);
+    assert.equal(app.directionsState.walkBlocks, 5);
 
     // Valor inválido vuelve al defecto (10)
     app.setDirectionsWalkBlocks(99);
@@ -1134,7 +1142,7 @@ test('computeDirectionsRoutes limita los resultados a las 3 mejores opciones y a
     assert.equal(timing.leaveInMin, 2);
 });
 
-test('flujo guiado de 4 pasos: origen -> destino -> 3 opciones (sin dibujar ruta) -> recorrido elegido', async () => {
+test('flujo guiado en 3 preguntas: dónde estás -> a dónde vas -> cuánto caminás -> opciones -> recorrido', async () => {
     const { app, mockElements } = createDirectionsApp({
         trainStatic: { lines: {}, stations: {} },
         bike: []
@@ -1147,34 +1155,88 @@ test('flujo guiado de 4 pasos: origen -> destino -> 3 opciones (sin dibujar ruta
     app.confirmDirectionsOriginStep();
     assert.equal(app.directionsState.step, 'origin');
 
-    // Definir origen y cuadras a caminar, luego pasar a paso 2 (destino)
+    // Pregunta 1 -> Pregunta 2 (a dónde vas)
     app.directionsState.origin = { lat: -34.6020, lon: -58.3850, label: 'Teatro Colón' };
-    app.setDirectionsWalkBlocks(15);
     app.confirmDirectionsOriginStep();
     assert.equal(app.directionsState.step, 'destination');
     assert.equal(mockElements.get('directions-stage-origin').hidden, true);
     assert.equal(mockElements.get('directions-stage-destination').hidden, false);
+    assert.equal(mockElements.get('directions-stage-walk').hidden, true);
 
-    // Definir destino y calcular: muestra opciones (paso 3) sin elegir ni activar filtro de tránsito todavía
+    // Pregunta 2 -> Pregunta 3 (cuánto caminás)
     app.directionsState.destination = { lat: -34.5980, lon: -58.3990, label: 'Facultad de Medicina' };
-    await app.calculateDirectionsRoutes();
+    app.confirmDirectionsDestinationStep();
+    assert.equal(app.directionsState.step, 'walk');
+    assert.equal(mockElements.get('directions-stage-destination').hidden, true);
+    assert.equal(mockElements.get('directions-stage-walk').hidden, false);
+
+    // Pregunta 3: elegir cuánto caminar busca opciones enseguida
+    app.chooseDirectionsWalkBlocks(20);
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(app.directionsState.walkBlocks, 20);
     assert.equal(app.directionsState.step, 'options');
     assert.equal(app.directionsState.selectedRouteIndex, null);
     assert.equal(app._directionsActiveTransit, null);
     assert.ok(app.directionsState.routes.length >= 1 && app.directionsState.routes.length <= 3);
     assert.match(mockElements.get('directions-results').innerHTML, /Ver recorrido en el mapa/);
 
-    // Elegir una opción: pasa al paso 4 (recorrido) y muestra el detalle paso a paso
+    // Elegir una opción: pasa al recorrido y muestra el detalle paso a paso
     app.selectDirectionsRoute(0);
     assert.equal(app.directionsState.step, 'route');
     assert.equal(app.directionsState.selectedRouteIndex, 0);
     assert.match(mockElements.get('directions-results').innerHTML, /dir-route-detail/);
     assert.match(mockElements.get('directions-results').innerHTML, /dir-timeline/);
 
-    // Volver a las 3 opciones limpia la selección
+    // Volver a las opciones limpia la selección
     app.backToDirectionsOptions();
     assert.equal(app.directionsState.step, 'options');
     assert.equal(app.directionsState.selectedRouteIndex, null);
+});
+
+test('GPS preciso avanza solo a destino, pero GPS aproximado espera confirmación', async () => {
+    const timers = [];
+    const fakeSetTimeout = (fn, ms) => {
+        const entry = { fn, ms, cleared: false };
+        timers.push(entry);
+        return entry;
+    };
+    const fakeClearTimeout = entry => {
+        if (entry) entry.cleared = true;
+    };
+
+    const { app } = createDirectionsApp({}, {
+        setTimeout: fakeSetTimeout,
+        clearTimeout: fakeClearTimeout,
+        acquireUserLocationOnce: () => ({
+            cancel() {},
+            promise: Promise.resolve({ ok: true, lat: -34.6037, lon: -58.3816, accuracy: 25, precision: 'exact' })
+        })
+    });
+    app.directionsState.isOpen = true;
+    app.requestDirectionsOriginGPS({ auto: true });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(app.directionsState.step, 'origin');
+    const advanceTimer = timers.find(t => t.ms === 900 && !t.cleared);
+    assert.ok(advanceTimer, 'programa avance automático tras GPS preciso');
+    advanceTimer.fn();
+    assert.equal(app.directionsState.step, 'destination');
+
+    const approxTimers = [];
+    const { app: appApprox } = createDirectionsApp({}, {
+        setTimeout: (fn, ms) => { const e = { fn, ms }; approxTimers.push(e); return e; },
+        clearTimeout() {},
+        acquireUserLocationOnce: () => ({
+            cancel() {},
+            promise: Promise.resolve({ ok: true, lat: -34.6037, lon: -58.3816, accuracy: 900, precision: 'approximate' })
+        })
+    });
+    appApprox.directionsState.isOpen = true;
+    appApprox.requestDirectionsOriginGPS({ auto: false });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(appApprox.directionsState.step, 'origin');
+    assert.equal(approxTimers.some(t => t.ms === 900), false, 'GPS aproximado no avanza solo');
 });
 
 test('autocomplete híbrido USIG + Photon encuentra calles y alturas exactas como freire 535 aunque Photon no las tenga', async () => {
@@ -1268,6 +1330,7 @@ test('autocomplete muestra sugerencias de calle USIG cuando todavía no se escri
 
 test('getActiveRouteTransitIds + matchesDirectionsActiveBus ocultan colectivos en sentido contrario', () => {
     const ctx = loadScripts(['js/shared/utils.js', 'js/features/markers-bus-overlay.js', 'js/features/markers-ui.js', 'js/features/markers.js', 'js/features/directions.js'], {
+        map: null,
         setTimeout,
         clearTimeout,
         setInterval,
@@ -1380,4 +1443,208 @@ test('colectivo muy cercano muestra distancia sin decir "no llegás" y enfoca el
         [-34.5980, -58.4020],
         [-34.6000, -58.4000]
     ]);
+});
+
+test('al elegir bondi filtra el ramal exacto y dibuja línea bondi-vos con distancia y paradas', () => {
+    const nowMs = Date.UTC(2026, 11, 6, 15, 0, 0);
+    const nowTs = Math.floor(nowMs / 1000);
+    const polylines = [];
+    const markers = [];
+    const circleTooltips = [];
+
+    const makeLayer = () => ({
+        items: [],
+        clearLayers() { this.items = []; },
+        addTo() { return this; },
+        hasLayer(item) { return this.items.includes(item); }
+    });
+    const baseLayer = makeLayer();
+
+    const ctx = loadScripts(['js/shared/utils.js', 'js/features/markers-bus-overlay.js', 'js/features/markers-ui.js', 'js/features/markers.js', 'js/features/directions.js'], {
+        map: null,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        layers: { directionsRoute: baseLayer },
+        activeTypes: { bus: false, subte: false, train: false, bike: false },
+        cache: {
+            bus: [
+                { id: 'v60a', route_short_name: '60A', direction: 0, latitude: -34.6080, longitude: -58.4000, timestamp: nowTs - 5 },
+                { id: 'v60b', route_short_name: '60B', direction: 0, latitude: -34.6070, longitude: -58.4000, timestamp: nowTs - 5 }
+            ]
+        },
+        L: {
+            layerGroup: () => makeLayer(),
+            polyline: (coords, opts) => {
+                const p = { coords, opts, addTo(target) { target?.items?.push?.(this); return this; } };
+                polylines.push(p);
+                return p;
+            },
+            circleMarker: (coords, opts) => {
+                const c = {
+                    coords,
+                    opts,
+                    addTo() { return this; },
+                    bindTooltip(html) { circleTooltips.push(html); return this; }
+                };
+                return c;
+            },
+            marker: (coords, opts) => {
+                const m = { coords, opts, addTo() { return this; }, bindTooltip() { return this; } };
+                markers.push(m);
+                return m;
+            },
+            divIcon: opts => opts,
+            latLngBounds: pts => ({ points: pts })
+        }
+    });
+
+    const route = {
+        id: 'bus-60a',
+        type: 'bus',
+        title: 'Línea 60A',
+        durationMin: 22,
+        distanceMeters: 4500,
+        summaryPills: [],
+        steps: [],
+        legs: [
+            { mode: 'walk', distanceMeters: 200, durationMin: 3, coords: [[-34.6010, -58.4015], [-34.6000, -58.4000]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60A',
+                color: '#f59e0b',
+                directionId: 0,
+                approachCoords: [[-34.6120, -58.4000], [-34.6000, -58.4000]],
+                coords: [[-34.6000, -58.4000], [-34.5700, -58.4300]],
+                stops: [
+                    { name: 'Parada Subida', lat: -34.6000, lon: -58.4000, role: 'board' },
+                    { name: 'Parada Intermedia', lat: -34.5850, lon: -58.4150, role: 'stop' },
+                    { name: 'Parada Bajada', lat: -34.5700, lon: -58.4300, role: 'alight' }
+                ]
+            }
+        ]
+    };
+
+    const active = ctx.getActiveRouteTransitIds(route, [route]);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60A', direction: 0 }, active, { requireExactBranch: true }), true);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60B', direction: 0 }, active, { requireExactBranch: true }), false);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60', direction: 0 }, active, { requireExactBranch: true }), true);
+
+    ctx.directionsState.origin = { lat: -34.6010, lon: -58.4015, label: 'Mi casa' };
+    ctx.directionsState.destination = { lat: -34.5700, lon: -58.4300, label: 'Destino' };
+    ctx.directionsState.routes = [route];
+    ctx.directionsState.isOpen = true;
+    ctx.drawDirectionsRoute(route, { fitBounds: false });
+
+    const busUserLine = polylines.find(p => p.opts?.className === 'dir-bus-user-line');
+    assert.ok(busUserLine, 'traza la línea directa entre vos y el bondi');
+    assert.deepEqual(JSON.parse(JSON.stringify(busUserLine.coords)), [[-34.601, -58.4015], [-34.608, -58.4]]);
+
+    const distPill = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-bus'));
+    assert.ok(distPill, 'muestra la etiqueta de distancia y tiempo entre vos y el bondi');
+    assert.match(distPill.opts.icon.html, /A \d+/);
+
+    assert.ok(circleTooltips.some(t => t.includes('Subís acá:')));
+    assert.ok(circleTooltips.some(t => t.includes('Parada:')));
+    assert.ok(circleTooltips.some(t => t.includes('Bajás acá:')));
+});
+
+test('subte muestra etiqueta ETA en vivo sobre la estación y bici resalta recorrido por bicisenda', () => {
+    const nowTs = Math.floor(Date.now() / 1000);
+    const markers = [];
+    const polylines = [];
+    const bikeTooltips = [];
+
+    const { app } = createDirectionsApp({
+        subteForecastByBaseStop: {
+            D1: [{ routeId: 'LineaD', routeShort: 'D', destination: 'Congreso de Tucumán', arrivalTime: nowTs + 180 }]
+        }
+    }, {
+        layers: { directionsRoute: { clearLayers() {} } },
+        L: {
+            polyline: (coords, opts) => {
+                const p = { coords, opts, addTo() { return this; } };
+                polylines.push(p);
+                return p;
+            },
+            circleMarker: () => ({
+                addTo() { return this; },
+                bindTooltip(html) { bikeTooltips.push(html); return this; }
+            }),
+            marker: (coords, opts) => {
+                const m = { coords, opts, addTo() { return this; }, bindTooltip() { return this; } };
+                markers.push(m);
+                return m;
+            },
+            divIcon: opts => opts
+        }
+    });
+
+    app.directionsState.origin = { lat: -34.6080, lon: -58.3742, label: 'Inicio' };
+    app.directionsState.destination = { lat: -34.5985, lon: -58.3989, label: 'Fin' };
+    app.directionsState.isOpen = true;
+
+    const subteRoute = {
+        id: 'subte-d',
+        type: 'subte',
+        title: 'Línea D',
+        durationMin: 12,
+        distanceMeters: 2500,
+        summaryPills: [],
+        steps: [],
+        legs: [
+            { mode: 'walk', distanceMeters: 100, durationMin: 1, coords: [[-34.6080, -58.3742], [-34.6076, -58.3742]] },
+            {
+                mode: 'subte',
+                lineId: 'LineaD',
+                lineName: 'Línea D',
+                color: '#008033',
+                boardStopId: 'D1',
+                boardStopName: 'Catedral',
+                downstreamStopNames: ['9 de Julio', 'Congreso de Tucumán'],
+                coords: [[-34.6076, -58.3742], [-34.5985, -58.3989]],
+                stops: [
+                    { id: 'D1', name: 'Catedral', lat: -34.6076, lon: -58.3742, role: 'board' },
+                    { id: 'D5', name: 'Facultad de Medicina', lat: -34.5985, lon: -58.3989, role: 'alight' }
+                ]
+            }
+        ]
+    };
+
+    app.drawDirectionsRoute(subteRoute, { fitBounds: false });
+    const etaBadge = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-eta'));
+    assert.ok(etaBadge, 'muestra etiqueta permanente de arribo en vivo en la estación de subida');
+    assert.match(etaBadge.opts.icon.html, /Viene en 3 min/);
+
+    markers.length = 0;
+    polylines.length = 0;
+    const bikeRoute = {
+        id: 'ecobici',
+        type: 'bike',
+        title: 'Ecobici',
+        durationMin: 14,
+        distanceMeters: 2400,
+        summaryPills: [],
+        steps: [],
+        legs: [
+            {
+                mode: 'bike',
+                color: '#10b981',
+                distanceMeters: 2200,
+                coords: [[-34.6020, -58.3850], [-34.6000, -58.3920], [-34.5980, -58.3980]],
+                stops: [
+                    { id: 'B1', name: 'Plaza Lavalle', lat: -34.6020, lon: -58.3850, role: 'board' },
+                    { id: 'B2', name: 'Facultad de Medicina', lat: -34.5980, lon: -58.3980, role: 'alight' }
+                ]
+            }
+        ]
+    };
+    app.drawDirectionsRoute(bikeRoute, { fitBounds: false });
+    const bikePill = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-bike'));
+    assert.ok(bikePill, 'muestra etiqueta de bicisenda en el recorrido de bici');
+    assert.match(bikePill.opts.icon.html, /Bicisenda/);
+    assert.ok(bikeTooltips.some(t => t.includes('Retirás bici:')));
+    assert.ok(bikeTooltips.some(t => t.includes('Devolvés bici:')));
+    assert.ok(polylines.some(p => p.opts?.color === '#10b981' && p.opts?.weight === 6));
 });

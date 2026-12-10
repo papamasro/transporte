@@ -1,6 +1,6 @@
 // Subir CACHE_VERSION en cada deploy que cambie archivos del app shell: el SW nuevo precachea todo
 // de nuevo y borra los caches de versiones anteriores al activarse.
-const CACHE_VERSION = 'v28';
+const CACHE_VERSION = 'v29';
 const CACHE_PREFIX = 'radar-amba-shell-';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const NAVIGATION_TIMEOUT_MS = 5000;

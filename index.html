@@ -40,10 +40,6 @@
         <div id="sheet-drag-zone" class="sheet-drag-zone">
             <button type="button" id="panel-toggle" class="sheet-handle" aria-expanded="false" aria-controls="panel-content" aria-label="Expandir panel">
                 <span class="sheet-grabber" aria-hidden="true"></span>
-                <span class="sheet-handle-cue" aria-hidden="true">
-                    <span class="sheet-cue-expand">Subí para buscar y ver más</span>
-                    <span class="sheet-cue-collapse">Bajá para ver el mapa</span>
-                </span>
             </button>
             <header class="sheet-header">
                 <div class="brand">
@@ -228,10 +224,10 @@
 
             <section id="directions-panel" class="sheet-view" role="region" aria-labelledby="directions-title" data-step="origin" inert>
                 <div class="view-header directions-view-header" data-peek-end>
-                    <button type="button" id="directions-back" data-action="directions-back" class="back-btn" title="Ver otras herramientas del mapa">
-                        <span class="dir-back-icon-explore" aria-hidden="true"><i data-lucide="compass" class="w-4 h-4"></i></span>
+                    <button type="button" id="directions-back" data-action="directions-back" class="back-btn" title="Ver el mapa">
+                        <span class="dir-back-icon-explore" aria-hidden="true"><i data-lucide="map" class="w-4 h-4"></i></span>
                         <span class="dir-back-icon-prev" aria-hidden="true"><i data-lucide="arrow-left" class="w-4 h-4"></i></span>
-                        <span id="directions-back-label">Explorar</span>
+                        <span id="directions-back-label">Ver mapa</span>
                     </button>
                     <h2 id="directions-title" class="view-title">Cómo llegar</h2>
                     <button type="button" id="directions-clear-all" data-action="directions-reset" class="icon-btn" aria-label="Empezar de nuevo" title="Empezar de nuevo">
@@ -239,134 +235,94 @@
                     </button>
                 </div>
 
-                <nav id="directions-stepper" class="dir-stepper" aria-label="Pasos del viaje">
-                    <button type="button" class="dir-step-pill" data-dir-step="origin" data-action="directions-step" data-action-arg="origin" aria-current="step">
-                        <span class="dir-step-num" aria-hidden="true">1</span>
-                        <span class="dir-step-label">Salida</span>
-                    </button>
-                    <button type="button" class="dir-step-pill" data-dir-step="destination" data-action="directions-step" data-action-arg="destination" disabled>
-                        <span class="dir-step-num" aria-hidden="true">2</span>
-                        <span class="dir-step-label">Destino</span>
-                    </button>
-                    <button type="button" class="dir-step-pill" data-dir-step="options" data-action="directions-step" data-action-arg="options" disabled>
-                        <span class="dir-step-num" aria-hidden="true">3</span>
-                        <span class="dir-step-label">Opciones</span>
-                    </button>
-                    <button type="button" class="dir-step-pill" data-dir-step="route" data-action="directions-step" data-action-arg="route" disabled>
-                        <span class="dir-step-num" aria-hidden="true">4</span>
-                        <span class="dir-step-label">Ruta</span>
-                    </button>
-                </nav>
+                <div id="directions-progress" class="dir-progress" role="img" aria-label="Paso 1 de 3">
+                    <span class="dir-progress-dot" data-dir-dot="origin"></span>
+                    <span class="dir-progress-dot" data-dir-dot="destination"></span>
+                    <span class="dir-progress-dot" data-dir-dot="walk"></span>
+                </div>
 
                 <div id="directions-trip-summary" class="dir-trip-summary" hidden></div>
 
+                <!-- Pregunta 1: ¿Dónde estás? -->
                 <div id="directions-stage-origin" class="dir-stage" data-stage="origin">
-                    <div class="dir-question-head">
-                        <h3 class="dir-question-title">¿Desde dónde salís?</h3>
-                        <p class="dir-question-sub">Escribí tu dirección, usá tu GPS o tocá el mapa para poner el pin A.</p>
+                    <h3 class="dir-question-title">¿Dónde estás?</h3>
+
+                    <div id="directions-origin-status" class="dir-location-status" data-tone="info" aria-live="polite" hidden>
+                        <span class="dir-status-dot" aria-hidden="true"></span>
+                        <span id="directions-origin-status-text"></span>
                     </div>
-                    <div class="directions-controls">
-                        <div class="dir-autocomplete-anchor" id="directions-origin-anchor">
-                            <div class="directions-inputs-box dir-single-input-box">
-                                <div class="directions-field">
-                                    <span class="directions-dot origin-dot" aria-hidden="true"></span>
-                                    <div class="directions-input-wrap">
-                                        <input type="text" id="directions-origin" class="directions-input" placeholder="Ej.: Av. Corrientes 1234 o esquina" autocomplete="off" spellcheck="false" aria-label="Punto de salida">
-                                        <button type="button" id="directions-origin-clear" data-action="directions-clear" data-action-arg="origin" class="directions-clear-btn" aria-label="Borrar salida" title="Borrar salida" hidden>
-                                            <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
-                                        </button>
-                                        <button type="button" id="directions-origin-gps" data-action="directions-gps" class="directions-icon-btn" aria-label="Usar mi ubicación" title="Usar mi ubicación">
-                                            <i aria-hidden="true" data-lucide="locate-fixed" class="w-4 h-4"></i>
-                                        </button>
-                                    </div>
+
+                    <button type="button" id="directions-next-dest" data-action="directions-next-dest" class="dir-primary-cta" hidden>
+                        <span>Seguir</span>
+                        <i aria-hidden="true" data-lucide="arrow-right" class="w-4 h-4"></i>
+                    </button>
+
+                    <button type="button" id="directions-origin-gps-btn" data-action="directions-gps" class="dir-quick-btn dir-big-btn" aria-busy="false">
+                        <span class="dir-quick-btn-icon" aria-hidden="true"><i data-lucide="locate-fixed" class="w-5 h-5"></i></span>
+                        <span class="dir-quick-btn-spinner" aria-hidden="true"></span>
+                        <span id="directions-origin-gps-label">Usar mi ubicación</span>
+                    </button>
+                    <button type="button" id="directions-origin-map-btn" data-action="directions-pick" data-action-arg="origin" class="dir-quick-btn dir-big-btn">
+                        <i aria-hidden="true" data-lucide="map-pin" class="w-5 h-5"></i>
+                        <span>Elegir en el mapa</span>
+                    </button>
+
+                    <div class="dir-autocomplete-anchor" id="directions-origin-anchor">
+                        <div class="directions-inputs-box dir-single-input-box">
+                            <div class="directions-field">
+                                <i aria-hidden="true" data-lucide="search" class="dir-input-icon w-4 h-4"></i>
+                                <div class="directions-input-wrap">
+                                    <input type="text" id="directions-origin" class="directions-input" placeholder="Escribir una dirección" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Escribir la dirección donde estás">
+                                    <button type="button" id="directions-origin-clear" data-action="directions-clear" data-action-arg="origin" class="directions-clear-btn" aria-label="Borrar" title="Borrar" hidden>
+                                        <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
+                                    </button>
                                 </div>
                             </div>
-                            <div id="directions-suggestions" class="directions-suggestions" hidden></div>
                         </div>
+                        <div id="directions-suggestions" class="directions-suggestions" hidden></div>
+                    </div>
+                </div>
 
-                        <div id="directions-origin-status" class="dir-location-status" data-tone="info" aria-live="polite">
-                            <span class="dir-status-dot" aria-hidden="true"></span>
-                            <span id="directions-origin-status-text">Tocá el mapa para marcar tu salida o escribí una dirección.</span>
-                        </div>
+                <!-- Pregunta 2: ¿A dónde vas? -->
+                <div id="directions-stage-destination" class="dir-stage" data-stage="destination" hidden>
+                    <h3 class="dir-question-title">¿A dónde vas?</h3>
 
-                        <div class="dir-quick-actions">
-                            <button type="button" id="directions-origin-gps-btn" data-action="directions-gps" class="dir-quick-btn" aria-busy="false">
-                                <span class="dir-quick-btn-icon" aria-hidden="true"><i data-lucide="locate-fixed" class="w-4 h-4"></i></span>
-                                <span class="dir-quick-btn-spinner" aria-hidden="true"></span>
-                                <span id="directions-origin-gps-label">Usar mi ubicación</span>
-                            </button>
-                            <button type="button" id="directions-origin-map-btn" data-action="directions-pick" data-action-arg="origin" class="dir-quick-btn">
-                                <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
-                                <span>Marcar en el mapa</span>
-                            </button>
+                    <div class="dir-autocomplete-anchor" id="directions-dest-anchor">
+                        <div class="directions-inputs-box dir-single-input-box">
+                            <div class="directions-field">
+                                <i aria-hidden="true" data-lucide="search" class="dir-input-icon w-4 h-4"></i>
+                                <div class="directions-input-wrap">
+                                    <input type="text" id="directions-dest" class="directions-input" placeholder="Dirección, lugar o estación" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A dónde vas">
+                                    <button type="button" id="directions-dest-clear" data-action="directions-clear" data-action-arg="destination" class="directions-clear-btn" aria-label="Borrar" title="Borrar" hidden>
+                                        <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
-                    <div class="directions-walk dir-walk-card">
-                        <div class="directions-walk-head">
-                            <span id="directions-walk-label" class="directions-walk-label"><i aria-hidden="true" data-lucide="footprints" class="w-4 h-4"></i>¿Cuántas cuadras caminás en total?</span>
-                            <span id="directions-walk-hint" class="directions-walk-hint" aria-live="polite">hasta 10 cuadras (1 km)</span>
-                        </div>
-                        <p class="dir-walk-sub">Suma lo que caminás al salir y al bajar del transporte.</p>
-                        <div id="directions-walk-group" class="chip-group directions-walk-group" role="radiogroup" aria-labelledby="directions-walk-label"></div>
+                    <div id="directions-recent" class="dir-recent" role="group" aria-label="Destinos recientes" hidden></div>
+
+                    <div id="directions-dest-status" class="dir-location-status" data-tone="info" aria-live="polite" hidden>
+                        <span class="dir-status-dot" aria-hidden="true"></span>
+                        <span id="directions-dest-status-text"></span>
                     </div>
 
-                    <button type="button" id="directions-next-dest" data-action="directions-next-dest" class="dir-primary-cta" disabled>
-                        <span>Siguiente: ¿a dónde vas?</span>
+                    <button type="button" id="directions-next-walk" data-action="directions-next-walk" class="dir-primary-cta" hidden>
+                        <span>Seguir</span>
                         <i aria-hidden="true" data-lucide="arrow-right" class="w-4 h-4"></i>
+                    </button>
+
+                    <button type="button" id="directions-dest-map-btn" data-action="directions-pick" data-action-arg="destination" class="dir-quick-btn dir-big-btn">
+                        <i aria-hidden="true" data-lucide="map-pin" class="w-5 h-5"></i>
+                        <span>Elegir en el mapa</span>
                     </button>
                 </div>
 
-                <div id="directions-stage-destination" class="dir-stage" data-stage="destination" hidden>
-                    <div class="dir-question-head">
-                        <h3 class="dir-question-title">¿A dónde vas?</h3>
-                        <p class="dir-question-sub">Buscá una dirección o estación, o tocá el mapa para poner el pin B.</p>
-                    </div>
-                    <div class="directions-controls">
-                        <div class="dir-autocomplete-anchor" id="directions-dest-anchor">
-                            <div class="directions-inputs-box dir-single-input-box">
-                                <div class="directions-field">
-                                    <span class="directions-dot dest-dot" aria-hidden="true"></span>
-                                    <div class="directions-input-wrap">
-                                        <input type="text" id="directions-dest" class="directions-input" placeholder="Ej.: Obelisco, Retiro o Santa Fe 2400" autocomplete="off" spellcheck="false" aria-label="Punto de destino">
-                                        <button type="button" id="directions-dest-clear" data-action="directions-clear" data-action-arg="destination" class="directions-clear-btn" aria-label="Borrar destino" title="Borrar destino" hidden>
-                                            <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
-                                        </button>
-                                        <button type="button" id="directions-dest-map" data-action="directions-pick" data-action-arg="destination" class="directions-icon-btn" aria-label="Elegir en el mapa" title="Elegir en el mapa">
-                                            <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
-                                        </button>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        <div id="directions-dest-status" class="dir-location-status" data-tone="info" aria-live="polite">
-                            <span class="dir-status-dot" aria-hidden="true"></span>
-                            <span id="directions-dest-status-text">Tocá el mapa para marcar el destino o escribí una dirección.</span>
-                        </div>
-
-                        <div class="dir-quick-actions">
-                            <button type="button" id="directions-dest-map-btn" data-action="directions-pick" data-action-arg="destination" class="dir-quick-btn">
-                                <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
-                                <span>Marcar en el mapa</span>
-                            </button>
-                            <button type="button" id="directions-swap-btn" data-action="directions-swap" class="dir-quick-btn" aria-label="Invertir origen y destino" title="Invertir origen y destino">
-                                <i aria-hidden="true" data-lucide="arrow-up-down" class="w-4 h-4"></i>
-                                <span>Invertir A ↔ B</span>
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="dir-stage-footer">
-                        <button type="button" id="directions-back-origin" data-action="directions-step" data-action-arg="origin" class="dir-secondary-btn">
-                            <i aria-hidden="true" data-lucide="arrow-left" class="w-4 h-4"></i>
-                            <span>Salida</span>
-                        </button>
-                        <button type="button" id="directions-find-routes" data-action="directions-find-routes" class="dir-primary-cta" disabled>
-                            <span>Ver 3 opciones</span>
-                            <i aria-hidden="true" data-lucide="route" class="w-4 h-4"></i>
-                        </button>
-                    </div>
+                <!-- Pregunta 3: ¿Cuánto querés caminar? -->
+                <div id="directions-stage-walk" class="dir-stage" data-stage="walk" hidden>
+                    <h3 id="directions-walk-label" class="dir-question-title">¿Cuánto querés caminar?</h3>
+                    <div id="directions-walk-group" class="dir-walk-options" role="radiogroup" aria-labelledby="directions-walk-label"></div>
                 </div>
 
                 <div id="directions-results" class="directions-results" hidden></div>

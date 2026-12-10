@@ -477,6 +477,7 @@ function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
             : `No encontramos “${safeHtml(query)}” en el AMBA. Probá con una esquina o elegí el punto en el mapa.`;
         container.innerHTML = `<p class="directions-suggestions-empty" role="status">${message}</p>`;
         container.hidden = false;
+        if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
         return;
     }
 
@@ -497,6 +498,7 @@ function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
     container.innerHTML = suggestionHtml + lookupNotice;
 
     container.hidden = false;
+    if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
 
     container.querySelectorAll('.directions-suggestion-item').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -520,7 +522,7 @@ function selectSuggestion(field, item) {
             } catch {}
         }
         hideSuggestions();
-        setFieldStatus(field, `Escribí la altura (ej. ${item.title} 535) o la calle de cruce.`, 'info');
+        setFieldStatus(field, `Agregá la altura (ej. ${item.title} 535)`, 'info');
         return;
     }
 
@@ -533,6 +535,7 @@ function selectSuggestion(field, item) {
 
     if (field === 'origin') {
         cancelOriginGpsLocate();
+        if (typeof clearDirectionsAutoAdvance === 'function') clearDirectionsAutoAdvance();
         directionsState.originManualEdited = true;
         directionsState.origin = payload;
         try {
@@ -540,19 +543,19 @@ function selectSuggestion(field, item) {
             if (globalThis.cache) globalThis.cache.userLocation = stored;
             if (typeof persistUserLocation === 'function') persistUserLocation(stored);
         } catch {}
-        setFieldStatus('origin', `Salida elegida: ${item.title} · Ajustá cuántas cuadras caminás y seguí.`, 'success');
+        setFieldStatus('origin', '', 'info');
         renderDirectionsInputs();
         drawDirectionsPreviewMarkers();
         centerMapOnDirectionsPoint(item.lat, item.lon, 15);
-        syncDirectionsStepperUI();
+        goToDirectionsStep('destination');
     } else {
         directionsState.destination = payload;
-        setFieldStatus('destination', `Destino elegido: ${item.title}.`, 'success');
+        setFieldStatus('destination', '', 'info');
         renderDirectionsInputs();
+        drawDirectionsPreviewMarkers();
         if (directionsState.origin && directionsState.destination) {
-            calculateDirectionsRoutes();
+            goToDirectionsStep('walk');
         } else {
-            drawDirectionsPreviewMarkers();
             syncDirectionsStepperUI();
         }
     }

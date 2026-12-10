@@ -775,6 +775,13 @@ function refreshDirectionsTimings() {
         route._timing = timing;
         slot.innerHTML = buildRouteTimingHtml(timing, { routeIndex: idx });
     });
+
+    if (directionsState.step === 'route' && Number.isInteger(directionsState.selectedRouteIndex)) {
+        const selectedRoute = routes[directionsState.selectedRouteIndex];
+        if (selectedRoute && typeof renderDirectionsLiveOverlay === 'function') {
+            renderDirectionsLiveOverlay(selectedRoute);
+        }
+    }
 }
 
 function stopDirectionsTimingLoop() {

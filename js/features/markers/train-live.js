@@ -345,13 +345,29 @@ function ensureLiveTrainTicker(hasActiveTrains) {
         const trainStatic = globalThis.cache.trainStatic || {};
         if (!trainStatic.lines || !trainStatic.stations) return;
         const seenKeys = new Set();
-        const count = renderTrainVehicles(trainStatic.lines, trainStatic.stations, map.getBounds().pad(0.15), seenKeys);
+        const allowedTrainLines = globalThis.directionsState?.isOpen && globalThis._directionsActiveTransit?.trainLines?.size > 0
+            ? globalThis._directionsActiveTransit.trainLines
+            : null;
+        const count = renderTrainVehicles(trainStatic.lines, trainStatic.stations, map.getBounds().pad(0.15), seenKeys, allowedTrainLines);
         pruneKeyedLayers(layers.trainVehicles, markerStores.trainVehicles, seenKeys);
         if (count === 0) stopLiveTrainTicker();
     }, LIVE_TRAIN_TICK_MS);
 }
 
-function renderTrainVehicles(trainLines, trainStations, bounds, seenKeys) {
+function matchesAllowedTrainLines(lineId, line, allowedTrainLines) {
+    if (!allowedTrainLines || allowedTrainLines.size === 0) return true;
+    const lineName = line?.name || '';
+    const lineShort = line?.short || '';
+    return allowedTrainLines.has(lineId)
+        || allowedTrainLines.has(lineName)
+        || allowedTrainLines.has(lineShort)
+        || [...allowedTrainLines].some(tl =>
+            lineName.toLowerCase().includes(String(tl).toLowerCase())
+            || String(lineId).toLowerCase().includes(String(tl).toLowerCase())
+        );
+}
+
+function renderTrainVehicles(trainLines, trainStations, bounds, seenKeys, allowedTrainLines = null) {
     if (!layers.trainVehicles) return 0;
     let visibleCount = 0;
 
@@ -360,6 +376,7 @@ function renderTrainVehicles(trainLines, trainStations, bounds, seenKeys) {
     const nowTs = Math.floor(Date.now() / 1000);
 
     Object.entries(trainLines).forEach(([lineId, line]) => {
+        if (!matchesAllowedTrainLines(lineId, line, allowedTrainLines)) return;
         const stationItems = (line.stations || [])
             .map(stopId => {
                 const station = trainStations[stopId];

@@ -139,7 +139,9 @@ function isNearbyBusPollingNeeded() {
 
 function isDirectionsRouteTypeOpen(routeType) {
     const state = globalThis.directionsState;
-    return !!(state?.isOpen && Array.isArray(state.routes) && state.routes.some(r => r?.type === routeType));
+    return !!(state?.isOpen && Array.isArray(state.routes) && state.routes.some(r =>
+        r?.type === routeType || (Array.isArray(r?.legs) && r.legs.some(l => l?.mode === routeType))
+    ));
 }
 
 function isDirectionsBusPollingNeeded() {

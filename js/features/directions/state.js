@@ -1,9 +1,11 @@
 // Estado compartido de Cómo llegar, preferencia de cuadras y helpers de viewport/encuadre.
-const DIRECTIONS_STEPS = ['origin', 'destination', 'options', 'route'];
+// Asistente de 3 preguntas (dónde estás, a dónde vas, cuánto caminás) y después opciones y recorrido.
+const DIRECTIONS_STEPS = ['origin', 'destination', 'walk', 'options', 'route'];
+const DIRECTIONS_WIZARD_STEPS = ['origin', 'destination', 'walk'];
 
 const directionsState = {
     isOpen: false,
-    step: 'origin', // 'origin' | 'destination' | 'options' | 'route'
+    step: 'origin', // 'origin' | 'destination' | 'walk' | 'options' | 'route'
     origin: null, // { lat: number, lon: number, label: string, isUserLocation?: boolean, accuracy?: number }
     destination: null, // { lat: number, lon: number, label: string }
     routes: [],
@@ -16,8 +18,10 @@ const directionsState = {
     originGpsLoading: false,
     originAutoAttempted: false,
     originManualEdited: false,
-    originStatus: { text: 'Tocá el mapa para marcar tu salida o escribí una dirección.', tone: 'info' },
-    destStatus: { text: 'Tocá el mapa para marcar el destino o escribí una dirección.', tone: 'info' },
+    mapPickExplicit: false, // el usuario tocó "Elegir en el mapa": hoja abajo y aviso flotante
+    autoAdvanceTimer: null,
+    originStatus: { text: '', tone: 'info' },
+    destStatus: { text: '', tone: 'info' },
     reverseAbort: { origin: null, destination: null },
     searchDebounceTimer: null,
     searchAbortController: null,
@@ -30,8 +34,10 @@ const directionsState = {
 
 // ─── Máximo a caminar en total (en cuadras) ───────────────────────────────────
 // Una cuadra ≈ 100 m en línea recta. El límite es la suma de todos los tramos a pie
-// del viaje (ej. 30 cuadras pueden ser 20 para tomar el colectivo + 10 al bajar).
-const WALK_BLOCK_OPTIONS = [5, 10, 15, 20, 25, 30];
+// del viaje (ej. 20 cuadras pueden ser 12 para tomar el colectivo + 8 al bajar).
+const WALK_BLOCK_OPTIONS = [5, 10, 20];
+const WALK_BLOCK_LABELS = { 5: 'Poco', 10: 'Normal', 20: 'Bastante' };
+const WALK_BLOCK_MAX_LEGACY = 30; // valores viejos guardados (15, 25, 30) se acercan a la opción más próxima
 const WALK_BLOCK_DEFAULT = 10;
 const WALK_BLOCK_METERS = 100;
 const WALK_DETOUR_FACTOR = 1.25;
@@ -39,7 +45,13 @@ const WALK_BLOCKS_STORAGE_KEY = 'radaramba.walk-blocks-v1';
 
 function normalizeWalkBlocks(value) {
     const blocks = Number(value);
-    return WALK_BLOCK_OPTIONS.includes(blocks) ? blocks : WALK_BLOCK_DEFAULT;
+    if (WALK_BLOCK_OPTIONS.includes(blocks)) return blocks;
+    if (value === null || value === '' || !Number.isFinite(blocks) || blocks <= 0 || blocks > WALK_BLOCK_MAX_LEGACY) {
+        return WALK_BLOCK_DEFAULT;
+    }
+    // En empate se queda con la opción más alta (quien eligió 15 prefería caminar más que 10).
+    return WALK_BLOCK_OPTIONS.reduce((best, option) =>
+        Math.abs(option - blocks) <= Math.abs(best - blocks) ? option : best, WALK_BLOCK_OPTIONS[0]);
 }
 
 function readStoredWalkBlocks() {
@@ -112,6 +124,7 @@ function getDirectionsLayer() {
 }
 
 function clearDirectionsMapOverlay() {
+    directionsState.liveOverlayLayer = null;
     const layer = getDirectionsLayer();
     layer?.clearLayers?.();
 }
@@ -180,5 +193,5 @@ function centerMapOnDirectionsPoint(lat, lon, targetZoom = 15) {
     } catch {}
 }
 
-Object.assign(globalThis, { normalizeWalkBlocks, readStoredWalkBlocks, writeStoredWalkBlocks, getMaxWalkRadiusMeters, getMaxWalkPathMeters, getRouteTotalWalkMeters, getDirectionsLayer, clearDirectionsMapOverlay, isMobileSheetViewport, isTouchPointer, mapTapVerb, getMapFitPadding, centerMapOnDirectionsPoint, DIRECTIONS_STEPS, directionsState, WALK_BLOCK_OPTIONS, WALK_BLOCK_DEFAULT, WALK_BLOCK_METERS, WALK_DETOUR_FACTOR, WALK_BLOCKS_STORAGE_KEY, SUBTE_FALLBACK_COLORS, TRAIN_FALLBACK_COLORS, SUBTE_TRANSFER_HUBS });
-export { normalizeWalkBlocks, readStoredWalkBlocks, writeStoredWalkBlocks, getMaxWalkRadiusMeters, getMaxWalkPathMeters, getRouteTotalWalkMeters, getDirectionsLayer, clearDirectionsMapOverlay, isMobileSheetViewport, isTouchPointer, mapTapVerb, getMapFitPadding, centerMapOnDirectionsPoint, DIRECTIONS_STEPS, directionsState, WALK_BLOCK_OPTIONS, WALK_BLOCK_DEFAULT, WALK_BLOCK_METERS, WALK_DETOUR_FACTOR, WALK_BLOCKS_STORAGE_KEY, SUBTE_FALLBACK_COLORS, TRAIN_FALLBACK_COLORS, SUBTE_TRANSFER_HUBS };
+Object.assign(globalThis, { normalizeWalkBlocks, readStoredWalkBlocks, writeStoredWalkBlocks, getMaxWalkRadiusMeters, getMaxWalkPathMeters, getRouteTotalWalkMeters, getDirectionsLayer, clearDirectionsMapOverlay, isMobileSheetViewport, isTouchPointer, mapTapVerb, getMapFitPadding, centerMapOnDirectionsPoint, DIRECTIONS_STEPS, DIRECTIONS_WIZARD_STEPS, directionsState, WALK_BLOCK_OPTIONS, WALK_BLOCK_LABELS, WALK_BLOCK_MAX_LEGACY, WALK_BLOCK_DEFAULT, WALK_BLOCK_METERS, WALK_DETOUR_FACTOR, WALK_BLOCKS_STORAGE_KEY, SUBTE_FALLBACK_COLORS, TRAIN_FALLBACK_COLORS, SUBTE_TRANSFER_HUBS });
+export { normalizeWalkBlocks, readStoredWalkBlocks, writeStoredWalkBlocks, getMaxWalkRadiusMeters, getMaxWalkPathMeters, getRouteTotalWalkMeters, getDirectionsLayer, clearDirectionsMapOverlay, isMobileSheetViewport, isTouchPointer, mapTapVerb, getMapFitPadding, centerMapOnDirectionsPoint, DIRECTIONS_STEPS, DIRECTIONS_WIZARD_STEPS, directionsState, WALK_BLOCK_OPTIONS, WALK_BLOCK_LABELS, WALK_BLOCK_MAX_LEGACY, WALK_BLOCK_DEFAULT, WALK_BLOCK_METERS, WALK_DETOUR_FACTOR, WALK_BLOCKS_STORAGE_KEY, SUBTE_FALLBACK_COLORS, TRAIN_FALLBACK_COLORS, SUBTE_TRANSFER_HUBS };

@@ -2,8 +2,6 @@ import { test, expect } from '@playwright/test';
 import { installBackendMocks } from '../fixtures/mock-backend.mjs';
 import { trackPageErrors, CONSENT_KEY, MAIN_BUS_CHIPS } from './helpers.mjs';
 
-const SCRATCH_DIR = 'C:/Users/mausm/.gemini/antigravity/brain/4170ef3b-5101-4cb5-bd4a-2009d4f1e547/scratch';
-
 async function stubExternalGeocodingAndWalk(page) {
     await page.route('https://servicios.usig.buenosaires.gob.ar/**', route => route.fulfill({
         status: 200,
@@ -66,24 +64,30 @@ async function openFreshApp(page, extraInit = null) {
     await page.goto('./');
 }
 
-test('flujo interactivo completo: arranque limpio -> salida + cuadras -> destino -> 3 opciones -> recorrido', async ({ page }, testInfo) => {
+test('flujo interactivo en 3 preguntas: dónde estás -> a dónde vas -> cuánto caminás -> opciones -> recorrido', async ({ page }, testInfo) => {
     const errors = trackPageErrors(page);
-    const tag = testInfo.project.name;
+    const isMobile = testInfo.project.name === 'mobile';
 
     await openFreshApp(page);
 
-    // 1. Arranque limpio: abre directamente en "Cómo llegar" paso 1, sin colectivos ni modal bloqueante
+    // 1. Arranque limpio: abre directo en Pregunta 1 sin tener que levantar la hoja en el celu
     const panel = page.locator('#directions-panel');
     await expect(panel).toHaveClass(/is-open/);
     await expect(panel).toHaveAttribute('data-step', 'origin');
     await expect(page.locator('#location-prompt-overlay')).toHaveClass(/hidden/);
     await expect(page.locator(MAIN_BUS_CHIPS)).toHaveCount(0);
+    await expect(page.locator('#directions-map-banner')).toBeHidden();
+    await expect(page.locator('#directions-next-dest')).toBeHidden();
+    await expect(page.locator('#directions-origin-gps-btn')).toBeInViewport();
+    await expect(page.locator('#directions-origin-map-btn')).toBeInViewport();
+    if (isMobile) {
+        await expect(page.locator('#app-sheet')).toHaveAttribute('data-wizard', 'true');
+        await expect(page.locator('#app-sheet')).toHaveAttribute('data-sheet-state', 'half');
+    }
+
+    // Elegir origen en el mapa: baja la hoja en celu, muestra aviso y botón "Estoy acá"
+    await page.locator('#directions-origin-map-btn').click();
     await expect(page.locator('#directions-map-banner')).toBeVisible();
-    await expect(page.locator('#directions-next-dest')).toBeDisabled();
-
-    await page.screenshot({ path: `${SCRATCH_DIR}/step1-origin-${tag}.png` });
-
-    // Click en un punto libre del mapa para marcar origen (Pin A)
     const freePoint1 = await page.evaluate(() => {
         const sheet = document.getElementById('app-sheet').getBoundingClientRect();
         const mobile = matchMedia('(max-width: 767px)').matches;
@@ -94,47 +98,38 @@ test('flujo interactivo completo: arranque limpio -> salida + cuadras -> destino
     await page.mouse.click(freePoint1.x, freePoint1.y);
 
     await expect(page.locator('.directions-pin-origin')).toHaveCount(1);
-    await expect(page.locator('#directions-next-dest')).toBeEnabled();
+    await expect(page.locator('#directions-map-banner-action')).toHaveText('Estoy acá');
+    await page.locator('#directions-map-banner-action').click();
 
-    // Elegir 15 cuadras a caminar en total
-    await page.locator('#directions-walk-group [data-blocks="15"]').click();
-    await expect(page.locator('#directions-walk-group [data-blocks="15"]')).toHaveAttribute('aria-checked', 'true');
-
-    // Avanzar al paso 2 (Destino)
-    await page.locator('#directions-next-dest').click();
+    // 2. Pregunta 2: ¿A dónde vas? -> tocar una sugerencia pasa sola a la pregunta 3
     await expect(panel).toHaveAttribute('data-step', 'destination');
-    await expect(page.locator('#directions-trip-summary')).toContainText('15 cuadras');
+    await expect(page.locator('#directions-dest')).toBeInViewport();
+    await page.locator('#directions-dest').fill('Santa Fe 2400');
+    const firstSuggestion = page.locator('#directions-suggestions .directions-suggestion-item').first();
+    await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
+    await firstSuggestion.click();
 
-    await page.screenshot({ path: `${SCRATCH_DIR}/step2-dest-${tag}.png` });
+    // 3. Pregunta 3: ¿Cuánto querés caminar? -> 3 botones grandes; tocar uno busca viajes enseguida
+    await expect(panel).toHaveAttribute('data-step', 'walk');
+    await expect(page.locator('#directions-walk-group .dir-walk-option')).toHaveCount(3);
+    await page.locator('#directions-walk-group [data-blocks="20"]').click();
 
-    // Click en otro punto libre del mapa para marcar destino (Pin B)
-    const freePoint2 = { x: freePoint1.x + 80, y: freePoint1.y - 30 };
-    await page.mouse.click(freePoint2.x, freePoint2.y);
-
-    await expect(page.locator('.directions-pin-dest')).toHaveCount(1);
-    await expect(page.locator('#directions-find-routes')).toBeEnabled();
-
-    // Calcular y mostrar las 3 opciones (paso 3)
-    await page.locator('#directions-find-routes').click();
+    // Opciones de viaje
     await expect(panel).toHaveAttribute('data-step', 'options');
+    await expect(page.locator('#directions-trip-summary')).toContainText('20 cuadras');
     const cards = page.locator('#directions-results .directions-card');
     await expect(cards.first()).toBeVisible({ timeout: 10000 });
     expect(await cards.count()).toBeGreaterThanOrEqual(1);
     expect(await cards.count()).toBeLessThanOrEqual(3);
 
-    // En paso 3 todavía NO se eligió ruta
     const selectedBefore = await page.evaluate(() => globalThis.directionsState.selectedRouteIndex);
     expect(selectedBefore).toBeNull();
 
-    await page.screenshot({ path: `${SCRATCH_DIR}/step3-options-${tag}.png` });
-
-    // Elegir la primera opción -> pasa al paso 4 (Recorrido)
+    // Elegir la primera opción -> pasa al recorrido en el mapa
     await cards.first().click();
     await expect(panel).toHaveAttribute('data-step', 'route');
     await expect(page.locator('.dir-route-detail')).toBeVisible();
     await expect(page.locator('.dir-timeline')).toBeVisible();
-
-    await page.screenshot({ path: `${SCRATCH_DIR}/step4-route-${tag}.png` });
 
     // Volver a las opciones
     await page.locator('#directions-back-options').click();
@@ -144,7 +139,7 @@ test('flujo interactivo completo: arranque limpio -> salida + cuadras -> destino
     expect(errors).toEqual([]);
 });
 
-test('GPS automático impreciso no pone un pin erróneo ni mueve el mapa', async ({ page }) => {
+test('GPS automático impreciso no pone un pin erróneo ni avanza solo', async ({ page }) => {
     const errors = trackPageErrors(page);
     await openFreshApp(page, `
         navigator.geolocation.watchPosition = (onPos) => {
@@ -155,8 +150,32 @@ test('GPS automático impreciso no pone un pin erróneo ni mueve el mapa', async
     `);
 
     await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
+    await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'origin');
     await expect(page.locator('#directions-origin-status')).toContainText(/aproximada/i, { timeout: 6000 });
     await expect(page.locator('.directions-pin-origin')).toHaveCount(0);
-    await expect(page.locator('#directions-next-dest')).toBeDisabled();
+    await expect(page.locator('#directions-next-dest')).toBeHidden();
     expect(errors).toEqual([]);
+});
+
+test.describe('arranque rápido con GPS preciso sin arrastrar la hoja', () => {
+    test.use({ geolocation: { latitude: -34.6037, longitude: -58.3816 }, permissions: ['geolocation'] });
+
+    test('GPS ok avanza solo a destino, elegir sugerencia avanza a caminata y elegir caminata muestra opciones', async ({ page }) => {
+        const errors = trackPageErrors(page);
+        await openFreshApp(page);
+
+        const panel = page.locator('#directions-panel');
+        await expect(panel).toHaveAttribute('data-step', 'destination', { timeout: 8000 });
+        await page.locator('#directions-dest').fill('Santa Fe 2400');
+        const firstSuggestion = page.locator('#directions-suggestions .directions-suggestion-item').first();
+        await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
+        await firstSuggestion.click();
+
+        await expect(panel).toHaveAttribute('data-step', 'walk');
+        await page.locator('#directions-walk-group [data-blocks="10"]').click();
+
+        await expect(panel).toHaveAttribute('data-step', 'options');
+        await expect(page.locator('#directions-results .directions-card').first()).toBeVisible({ timeout: 10000 });
+        expect(errors).toEqual([]);
+    });
 });

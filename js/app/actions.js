@@ -19,6 +19,7 @@ const UI_ACTIONS = {
     'directions-gps': () => globalThis.setOriginToCurrentLocation?.(),
     'directions-pick': arg => globalThis.startDirectionsMapPick?.(arg),
     'directions-next-dest': () => globalThis.confirmDirectionsOriginStep?.(),
+    'directions-next-walk': () => globalThis.confirmDirectionsDestinationStep?.(),
     'directions-swap': () => globalThis.swapDirectionsLocations?.(),
     'directions-find-routes': () => globalThis.confirmDirectionsDestinationStep?.(),
     'directions-back-options': () => globalThis.backToDirectionsOptions?.(),

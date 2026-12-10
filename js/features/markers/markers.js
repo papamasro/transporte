@@ -84,15 +84,29 @@ function isBusZoomTooLow(filter) {
 }
 
 
-function matchesDirectionsActiveBus(vehicle, activeTransit) {
+function matchesDirectionsActiveBus(vehicle, activeTransit, { requireExactBranch = false } = {}) {
     if (!activeTransit?.busLines?.size) return false;
     const line = getBusDisplayLine(vehicle);
-    const lineBase = line.replace(/[^0-9]/g, '') || line;
+    const lineParts = typeof parseBusLineParts === 'function'
+        ? parseBusLineParts(line)
+        : { base: line.replace(/[^0-9]/g, '') || line, branch: line.replace(/^[0-9]+/, '').trim().toUpperCase() };
+    const lineBase = lineParts.base || line;
     const routeShort = getVehicleRouteShortNameForSearch(vehicle);
-    const routeBase = routeShort.replace(/[^0-9]/g, '') || routeShort;
+    const routeParts = typeof parseBusLineParts === 'function'
+        ? parseBusLineParts(routeShort)
+        : { base: routeShort.replace(/[^0-9]/g, '') || routeShort, branch: routeShort.replace(/^[0-9]+/, '').trim().toUpperCase() };
+    const routeBase = routeParts.base || routeShort;
     const candidateKeys = [line, lineBase, routeShort, routeBase].filter(Boolean);
     const matchedKeys = candidateKeys.filter(key => activeTransit.busLines.has(key));
     if (matchedKeys.length === 0) return false;
+
+    if (requireExactBranch && activeTransit.busLineBranches instanceof Map && activeTransit.busLineBranches.size > 0) {
+        const allowedBranches = activeTransit.busLineBranches.get(lineBase) || activeTransit.busLineBranches.get(routeBase);
+        if (allowedBranches && allowedBranches.size > 0) {
+            const vBranch = lineParts.branch || routeParts.branch || '';
+            if (vBranch && !allowedBranches.has(vBranch)) return false;
+        }
+    }
 
     const dirMap = activeTransit.busLineDirections;
     const withoutDir = activeTransit.busLinesWithoutDirection;
@@ -132,12 +146,16 @@ function renderBusLayer(filter, bounds) {
         const filterToken = filter ? normalizeLineToken(filter) : '';
         const vehicles = Array.isArray(globalThis.cache.bus) ? globalThis.cache.bus : [];
         const items = [];
+        const activeTransit = hasDirectionsTransit ? globalThis._directionsActiveTransit : null;
+        // Si la ruta pide un ramal específico (ej. 60A) y hay unidades de ese ramal en vivo, mostrar solo ese ramal.
+        const preferExactBranch = !!(activeTransit?.busLineBranches?.size > 0)
+            && vehicles.some(v => matchesDirectionsActiveBus(v, activeTransit, { requireExactBranch: true }));
 
         for (let index = 0; index < vehicles.length; index++) {
             const vehicle = vehicles[index];
 
             if (hasDirectionsTransit) {
-                if (!matchesDirectionsActiveBus(vehicle, globalThis._directionsActiveTransit)) continue;
+                if (!matchesDirectionsActiveBus(vehicle, activeTransit, { requireExactBranch: preferExactBranch })) continue;
             } else if (filter && (!filterToken || !matchesBusLineFilter(vehicle, filterToken))) {
                 continue;
             }
@@ -168,26 +186,30 @@ function renderBusLayer(filter, bounds) {
 
 function renderBikeRoutesLayer() {
     const featureEnabled = isTransportTypeEnabled('bike') && isFeatureEnabled('bikeRoutes');
-    const bikeRoutes = (featureEnabled && activeTypes.bike) ? globalThis.cache.bikeRoutes : null;
+    const directionsHasBike = !!(globalThis.directionsState?.isOpen && globalThis._directionsActiveTransit?.hasBike);
+    const bikeRoutes = (featureEnabled && (activeTypes.bike || directionsHasBike)) ? globalThis.cache.bikeRoutes : null;
     const state = bikeRoutesRenderState;
 
     if (!bikeRoutes?.features?.length) {
         layers.bikeRoutes.clearLayers();
         state.source = null;
         state.layer = null;
+        state.mode = null;
         return;
     }
 
-    // El GeoJSON es estático: solo se reconstruye si cambia la fuente o se limpió la capa.
-    if (state.source === bikeRoutes && state.layer && layers.bikeRoutes.hasLayer(state.layer)) return;
+    const mode = directionsHasBike && !activeTypes.bike ? 'directions' : 'main';
+    // El GeoJSON es estático: solo se reconstruye si cambia la fuente, el modo visual o se limpió la capa.
+    if (state.source === bikeRoutes && state.mode === mode && state.layer && layers.bikeRoutes.hasLayer(state.layer)) return;
 
     layers.bikeRoutes.clearLayers();
     state.source = bikeRoutes;
+    state.mode = mode;
     state.layer = L.geoJSON(bikeRoutes, {
         style: () => ({
             color: '#22c55e',
-            weight: 2.5,
-            opacity: 0.6,
+            weight: mode === 'directions' ? 2.5 : 2.5,
+            opacity: mode === 'directions' ? 0.35 : 0.6,
             lineCap: 'round',
             lineJoin: 'round'
         })
@@ -353,17 +375,25 @@ function renderTrainLayer(filter, bounds) {
     const seenVehicleKeys = new Set();
     let visibleCount = 0;
 
-    if (globalThis._directionsActiveTransit?.hideTrainLayers) {
+    const hasDirectionsTransit = !!(globalThis.directionsState?.isOpen && globalThis._directionsActiveTransit);
+    const activeTransit = hasDirectionsTransit ? globalThis._directionsActiveTransit : null;
+
+    if (activeTransit?.hideTrainLayers) {
         pruneKeyedLayers(layers.trainLines, lineStore, seenLineKeys);
         pruneKeyedLayers(layers.trainStations, stationStore, seenStationKeys);
+        const trainStatic = globalThis.cache.trainStatic || {};
+        const trainLines = trainStatic?.lines || {};
+        const trainStations = trainStatic?.stations || {};
+        if (activeTransit.trainLines?.size > 0 && Object.keys(trainLines).length > 0) {
+            visibleCount += renderTrainVehicles(trainLines, trainStations, bounds, seenVehicleKeys, activeTransit.trainLines);
+        }
         pruneKeyedLayers(layers.trainVehicles, markerStores.trainVehicles, seenVehicleKeys);
-        stopLiveTrainTicker();
-        return 0;
+        if (seenVehicleKeys.size === 0) stopLiveTrainTicker();
+        return visibleCount;
     }
 
-    const hasDirectionsTransit = !!(globalThis.directionsState?.isOpen && globalThis._directionsActiveTransit);
     const shouldRenderTrain = (isTransportTypeEnabled('train') && activeTypes.train) ||
-        (hasDirectionsTransit && globalThis._directionsActiveTransit.trainLines?.size > 0);
+        (hasDirectionsTransit && activeTransit.trainLines?.size > 0);
 
     if (shouldRenderTrain) {
         const trainStatic = globalThis.cache.trainStatic || {};

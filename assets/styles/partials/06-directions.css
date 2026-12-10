@@ -6,7 +6,7 @@
 #directions-panel.is-open {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 12px;
     min-height: 0;
     animation: view-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
 }
@@ -19,117 +19,29 @@
 #directions-panel:not([data-step="origin"]) .dir-back-icon-explore { display: none; }
 .dir-back-icon-explore, .dir-back-icon-prev { display: inline-flex; align-items: center; }
 
-/* Stepper interactivo: 1. Salida -> 2. Destino -> 3. Opciones -> 4. Ruta */
-.dir-stepper {
+/* Progreso simple: 3 puntitos (dónde estás -> a dónde vas -> cuánto caminás) */
+.dir-progress {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 4px;
-    padding: 5px;
-    border-radius: 16px;
-    background: var(--surface-sunken);
-    border: 1px solid var(--line-soft);
+    gap: 6px;
     flex-shrink: 0;
 }
 
-.dir-step-pill {
-    flex: 1 1 auto;
-    min-width: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 6px;
-    min-height: 38px;
-    padding: 4px 8px;
-    border-radius: 12px;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--text-muted);
-    font: inherit;
-    font-size: 12.5px;
-    font-weight: 700;
-    cursor: pointer;
-    white-space: nowrap;
-    transition: background-color 0.16s ease, color 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
-}
-
-.dir-step-pill:disabled {
-    opacity: 0.52;
-    cursor: default;
-}
-
-.dir-step-pill:not(:disabled):hover {
-    color: var(--text);
-    background: var(--surface-hover);
-}
-
-.dir-step-num {
-    flex: none;
-    width: 21px;
-    height: 21px;
-    border-radius: 999px;
-    display: grid;
-    place-items: center;
-    font-size: 11px;
-    font-weight: 800;
-    color: var(--text-muted);
-    background: var(--surface-raised);
-    border: 1px solid var(--line-soft);
-    font-variant-numeric: tabular-nums;
-}
-
-.dir-step-label {
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.dir-step-pill[data-status="current"] {
-    color: var(--accent-text);
-    background: var(--surface-raised);
-    border-color: var(--accent-border);
-    box-shadow: var(--shadow-card);
-}
-
-html[data-map-theme="dark"] .dir-step-pill[data-status="current"] {
-    color: #fff;
-    background: rgba(99, 102, 241, 0.28);
-    border-color: rgba(129, 140, 248, 0.55);
-}
-
-.dir-step-pill[data-status="current"] .dir-step-num {
-    color: #fff;
-    background: var(--accent);
-    border-color: transparent;
-}
-
-.dir-step-pill[data-status="done"] {
-    color: var(--eco-text);
-    background: transparent;
-    border-color: transparent;
-}
-
-.dir-step-pill[data-status="done"] .dir-step-num {
-    color: transparent;
-    background: #10b981;
-    border-color: transparent;
-    position: relative;
-}
-
-.dir-step-pill[data-status="done"] .dir-step-num::after {
-    content: "";
-    position: absolute;
+.dir-progress-dot {
     width: 8px;
-    height: 4px;
-    border-left: 2px solid #fff;
-    border-bottom: 2px solid #fff;
-    transform: translateY(-1px) rotate(-45deg);
+    height: 8px;
+    border-radius: 999px;
+    background: var(--line-strong);
+    transition: width 0.2s ease, background-color 0.2s ease;
 }
 
-.dir-step-sep {
-    flex: none;
-    width: 6px;
-    height: 1px;
-    background: var(--line);
+.dir-progress-dot[data-status="current"] {
+    width: 24px;
+    background: var(--accent);
+}
+
+.dir-progress-dot[data-status="done"] {
+    background: #10b981;
 }
 
 /* Resumen compacto editable (pasos 2, 3 y 4) */
@@ -217,18 +129,12 @@ html[data-map-theme="dark"] .dir-step-pill[data-status="current"] {
     gap: 6px;
 }
 
-/* Etapas 1 y 2 */
+/* Preguntas del asistente */
 .dir-stage {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: 11px;
     animation: view-in 0.2s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.dir-question-head {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
 }
 
 .dir-question-title {
@@ -240,11 +146,139 @@ html[data-map-theme="dark"] .dir-step-pill[data-status="current"] {
     color: var(--text);
 }
 
-.dir-question-sub {
-    margin: 0;
-    font-size: 14px;
-    font-weight: 500;
-    line-height: 1.5;
+.dir-input-icon {
+    flex: none;
+    color: var(--text-muted);
+}
+
+.dir-big-btn {
+    width: 100%;
+    min-height: 52px;
+    justify-content: flex-start;
+    padding: 0 16px;
+    gap: 12px;
+    border-radius: 16px;
+    font-size: 15px;
+}
+
+.dir-big-btn svg {
+    width: 19px;
+    height: 19px;
+    flex: none;
+}
+
+/* Destinos recientes en la pregunta 2 */
+.dir-recent {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.dir-recent-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    min-height: 36px;
+    padding: 6px 12px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-sunken);
+    color: var(--text);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.dir-recent-chip:hover {
+    background: var(--surface-hover);
+    border-color: var(--accent-border);
+}
+
+.dir-recent-label {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* Pregunta 3: 3 botones grandes de caminata */
+.dir-walk-options {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.dir-walk-option {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    min-height: 60px;
+    padding: 12px 16px;
+    border-radius: 16px;
+    border: 1.5px solid var(--line);
+    background: var(--surface-raised);
+    color: var(--text);
+    box-shadow: var(--shadow-card);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
+}
+
+.dir-walk-option:hover {
+    border-color: var(--accent-border);
+    background: var(--surface-hover);
+    box-shadow: var(--shadow-card-hover);
+    transform: translateY(-1px);
+}
+
+.dir-walk-option:active {
+    transform: scale(0.99);
+}
+
+.dir-walk-option[aria-checked="true"] {
+    border-color: var(--accent);
+    background: var(--accent-bg);
+}
+
+.dir-walk-option-icon {
+    flex: none;
+    font-size: 20px;
+    line-height: 1;
+}
+
+.dir-walk-option-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.dir-walk-option-title {
+    font-size: 16px;
+    font-weight: 800;
+    line-height: 1.2;
+    color: var(--text);
+}
+
+.dir-walk-option-sub {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text-muted);
+}
+
+.dir-walk-option[aria-checked="true"] .dir-walk-option-title,
+.dir-walk-option[aria-checked="true"] .dir-walk-option-arrow {
+    color: var(--accent-text);
+}
+
+.dir-walk-option-arrow {
+    flex: none;
     color: var(--text-muted);
 }
 
@@ -894,21 +928,22 @@ html[data-map-theme="dark"] .directions-card:hover .dir-card-cta { color: #fff; 
 
 .dir-inline-walk-chips {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
 }
 
 .dir-inline-walk-chip {
-    min-height: 34px;
-    padding: 0;
+    min-height: 36px;
+    padding: 0 8px;
     border-radius: 10px;
     border: 1.5px solid var(--line);
     background: var(--surface-raised);
     color: var(--text-soft);
     font: inherit;
-    font-size: 13px;
+    font-size: 12.5px;
     font-weight: 800;
     cursor: pointer;
+    white-space: nowrap;
     font-variant-numeric: tabular-nums;
     transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
 }
@@ -1454,4 +1489,82 @@ html[data-map-theme="dark"] .card-timing-box.is-missed .card-timing-action { col
     font-size: 15px;
     flex-shrink: 0;
     margin-top: 1px;
+}
+
+/* Etiquetas en vivo sobre el mapa (distancia bondi-vos, ETA subte/tren, bicisenda) */
+.dir-live-pill-wrap {
+    pointer-events: none;
+    overflow: visible;
+}
+
+.dir-live-pill {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 800;
+    line-height: 1.2;
+    white-space: nowrap;
+    color: #fff;
+    background: rgba(15, 23, 42, 0.92);
+    border: 1.5px solid rgba(255, 255, 255, 0.22);
+    box-shadow: 0 6px 18px -4px rgba(15, 23, 42, 0.55);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(8px);
+}
+
+.dir-live-pill-bus {
+    border-color: rgba(129, 140, 248, 0.85);
+}
+
+.dir-live-pill-eta {
+    border-color: rgba(16, 185, 129, 0.85);
+}
+
+.dir-live-pill-bike {
+    background: rgba(6, 95, 70, 0.94);
+    border-color: rgba(52, 211, 153, 0.85);
+}
+
+.dir-live-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #10b981;
+    box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.3);
+    flex: none;
+    animation: timingLivePulse 1.4s ease-in-out infinite;
+}
+
+.dir-bus-target-wrap {
+    pointer-events: none;
+}
+
+.dir-bus-target-pulse {
+    display: block;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    border: 3px solid var(--bus-pulse-color, #f59e0b);
+    background: rgba(245, 158, 11, 0.14);
+    animation: dirBusPulse 1.6s ease-out infinite;
+}
+
+@keyframes dirBusPulse {
+    0% { transform: scale(0.6); opacity: 0.95; }
+    100% { transform: scale(1.35); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .dir-live-dot,
+    .dir-bus-target-pulse {
+        animation: none;
+    }
 }

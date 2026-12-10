@@ -43,7 +43,7 @@
     justify-content: center;
     gap: 6px;
     width: 100%;
-    min-height: 36px;
+    min-height: 28px;
     padding: 10px 0 6px;
     background: none;
     border: 0;
@@ -52,17 +52,34 @@
     -webkit-tap-highlight-color: transparent;
 }
 
-.sheet-handle-cue {
-    font-size: 12px;
-    font-weight: 600;
-    line-height: 1;
-    letter-spacing: 0.005em;
-    color: var(--text-muted);
-}
+@media (max-width: 767px) {
+    .app-sheet[data-wizard="true"] .sheet-handle,
+    .app-sheet[data-wizard="true"] .brand-logo,
+    .app-sheet[data-wizard="true"] .map-status,
+    .app-sheet[data-wizard="true"] .status-badge,
+    .app-sheet[data-wizard="true"] .header-alerts-btn {
+        display: none;
+    }
 
-.sheet-cue-collapse { display: none; }
-.app-sheet:not([data-sheet-state="peek"]) .sheet-cue-expand { display: none; }
-.app-sheet:not([data-sheet-state="peek"]) .sheet-cue-collapse { display: inline; }
+    .app-sheet[data-wizard="true"] .sheet-drag-zone {
+        padding-top: 8px;
+    }
+
+    .app-sheet[data-wizard="true"] .sheet-header {
+        padding: 0 0 6px;
+        margin-bottom: 4px;
+        border-bottom-color: transparent;
+    }
+
+    .app-sheet[data-wizard="true"] .brand-title {
+        font-size: 15px;
+    }
+
+    .app-sheet[data-wizard="true"] .sheet-header .icon-btn {
+        width: 32px;
+        height: 32px;
+    }
+}
 
 .panel-minimize-btn { display: none; }
 

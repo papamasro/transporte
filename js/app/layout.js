@@ -60,17 +60,38 @@ function readSafeAreaBottom(sheet) {
     return Number.parseFloat(getComputedStyle(sheet).getPropertyValue('--safe-bottom')) || 0;
 }
 
+function isWizardSheetMode() {
+    if (!isSheetMode()) return false;
+    const active = getActiveViewElement();
+    return active?.dataset?.sheetFit === 'true' && !globalThis.directionsState?.mapPickExplicit;
+}
+
 // peek = arrastre + encabezado + el bloque marcado con data-peek-end de la vista activa.
 function measureSheetHeights() {
     const { sheet, body } = getSheetElements();
     if (!sheet || !body) return;
     const full = sheet.offsetHeight;
-    const peekEnd = getActiveViewElement()?.querySelector('[data-peek-end]');
+    const activeView = getActiveViewElement();
+    const peekEnd = activeView?.querySelector('[data-peek-end]');
     const bodyTop = body.getBoundingClientRect().top - sheet.getBoundingClientRect().top;
     const peekEndBottom = peekEnd
         ? peekEnd.getBoundingClientRect().bottom - body.getBoundingClientRect().top + body.scrollTop
         : 0;
     const peek = Math.min(full, Math.round(bodyTop + peekEndBottom + 12 + readSafeAreaBottom(sheet)));
+    if (isWizardSheetMode() && activeView) {
+        let contentBottom = activeView.offsetHeight;
+        const sugg = document.getElementById('directions-suggestions');
+        if (sugg && !sugg.hidden && activeView.contains(sugg)) {
+            const suggBottom = sugg.getBoundingClientRect().bottom - body.getBoundingClientRect().top + body.scrollTop;
+            contentBottom = Math.max(contentBottom, suggBottom + 12);
+        }
+        const fit = Math.min(
+            full,
+            Math.max(peek, Math.round(bodyTop + contentBottom + 18 + readSafeAreaBottom(sheet)))
+        );
+        layoutState.heights = { peek, half: fit, full };
+        return;
+    }
     const half = Math.min(full, Math.max(peek + 120, Math.round(globalThis.innerHeight * 0.52)));
     layoutState.heights = { peek, half, full };
 }
@@ -130,7 +151,10 @@ function getVisibleViewCenter() {
 function syncSheetA11y() {
     const { handle, content, sheet } = getSheetElements();
     const collapsed = isSheetMode() && layoutState.sheetState === 'peek';
-    if (sheet) sheet.dataset.sheetState = layoutState.sheetState;
+    if (sheet) {
+        sheet.dataset.sheetState = layoutState.sheetState;
+        sheet.dataset.wizard = String(isWizardSheetMode());
+    }
     if (handle) {
         handle.setAttribute('aria-expanded', String(!collapsed));
         handle.setAttribute('aria-label', collapsed ? 'Expandir panel' : 'Contraer panel');
@@ -161,8 +185,9 @@ function toggleDesktopPanel() {
 
 function setSheetState(state, options = {}) {
     if (!SHEET_STATES.includes(state)) return;
-    const { body } = getSheetElements();
+    const { sheet, body } = getSheetElements();
     layoutState.sheetState = state;
+    if (sheet) sheet.dataset.wizard = String(isWizardSheetMode());
     if (isSheetMode()) {
         measureSheetHeights();
         applySheetOffset(getSheetOffsetFor(state));
@@ -188,7 +213,7 @@ function stepSheetState(direction) {
 
 // Botón del asa: contraída -> media; abierta -> contraída.
 function togglePanel() {
-    if (!isSheetMode()) return;
+    if (!isSheetMode() || isWizardSheetMode()) return;
     setSheetState(layoutState.sheetState === 'peek' ? 'half' : 'peek');
 }
 
@@ -219,7 +244,7 @@ function isSheetDragExcluded(target) {
 }
 
 function onSheetPointerDown(event) {
-    if (!isSheetMode() || layoutState.drag) return;
+    if (!isSheetMode() || isWizardSheetMode() || layoutState.drag) return;
     if (event.pointerType === 'mouse' && event.button !== 0) return;
     if (isSheetDragExcluded(event.target)) return;
     const { dragZone } = getSheetElements();
@@ -290,7 +315,7 @@ function onSheetPointerUp(event) {
 }
 
 function onSheetHandleKeyDown(event) {
-    if (!isSheetMode()) return;
+    if (!isSheetMode() || isWizardSheetMode()) return;
     if (event.key === 'ArrowUp') stepSheetState(1);
     else if (event.key === 'ArrowDown') stepSheetState(-1);
     else if (event.key === 'Home') setSheetState('full');
@@ -730,5 +755,5 @@ globalThis.updateSearchSummary = updateSearchSummary;
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initLayout);
 else initLayout();
 
-Object.assign(globalThis, { isSheetMode, getSheetElements, getActiveViewElement, readSafeAreaBottom, measureSheetHeights, getSheetOffsetFor, applySheetOffset, applySheetInsets, getMapObscuredInsets, getVisibleMapCenter, getVisibleViewCenter, syncSheetA11y, syncPanelMinimized, toggleDesktopPanel, setSheetState, remeasureSheet, stepSheetState, togglePanel, expandSheetIfCollapsed, resetSheetDrag, isSheetDragExcluded, onSheetPointerDown, onSheetPointerMove, pickSheetSnap, onSheetPointerUp, onSheetHandleKeyDown, getFocusHomeTarget, focusAppHome, isFocusLost, syncSheetViews, updateLiveSummary, updateSearchSummary, closeActiveSubViews, toggleLivePanel, setupSheetViews, getAppMenuItems, isAppMenuOpen, constrainAppMenuToViewport, openAppMenu, closeAppMenu, moveAppMenuFocus, setupAppMenu, formatRelativeUpdate, setTextIfChanged, renderMapStatusTime, renderMapStatusCount, setMapStatusDirectionsContext, setMapStatusCount, setMapStatusNearbyCount, getLastDataUpdateAt, setMapStatusUpdated, setupMapStatusTicker, setupRadioGroupKeyboard, setRadioGroupValue, applyLayoutMode, setupMapResizeObserver, setupSheet, initLayout, SHEET_MEDIA_QUERY, SHEET_STATES, SHEET_DRAG_THRESHOLD_PX, SHEET_FLING_VELOCITY, MAP_STATUS_TICK_MS, SHEET_VIEWS, layoutState, LIVE_TYPE_LABELS, mapStatusNumberFormat });
-export { isSheetMode, getSheetElements, getActiveViewElement, readSafeAreaBottom, measureSheetHeights, getSheetOffsetFor, applySheetOffset, applySheetInsets, getMapObscuredInsets, getVisibleMapCenter, getVisibleViewCenter, syncSheetA11y, syncPanelMinimized, toggleDesktopPanel, setSheetState, remeasureSheet, stepSheetState, togglePanel, expandSheetIfCollapsed, resetSheetDrag, isSheetDragExcluded, onSheetPointerDown, onSheetPointerMove, pickSheetSnap, onSheetPointerUp, onSheetHandleKeyDown, getFocusHomeTarget, focusAppHome, isFocusLost, syncSheetViews, updateLiveSummary, updateSearchSummary, closeActiveSubViews, toggleLivePanel, setupSheetViews, getAppMenuItems, isAppMenuOpen, constrainAppMenuToViewport, openAppMenu, closeAppMenu, moveAppMenuFocus, setupAppMenu, formatRelativeUpdate, setTextIfChanged, renderMapStatusTime, renderMapStatusCount, setMapStatusDirectionsContext, setMapStatusCount, setMapStatusNearbyCount, getLastDataUpdateAt, setMapStatusUpdated, setupMapStatusTicker, setupRadioGroupKeyboard, setRadioGroupValue, applyLayoutMode, setupMapResizeObserver, setupSheet, initLayout, SHEET_MEDIA_QUERY, SHEET_STATES, SHEET_DRAG_THRESHOLD_PX, SHEET_FLING_VELOCITY, MAP_STATUS_TICK_MS, SHEET_VIEWS, layoutState, LIVE_TYPE_LABELS, mapStatusNumberFormat };
+Object.assign(globalThis, { isSheetMode, isWizardSheetMode, getSheetElements, getActiveViewElement, readSafeAreaBottom, measureSheetHeights, getSheetOffsetFor, applySheetOffset, applySheetInsets, getMapObscuredInsets, getVisibleMapCenter, getVisibleViewCenter, syncSheetA11y, syncPanelMinimized, toggleDesktopPanel, setSheetState, remeasureSheet, stepSheetState, togglePanel, expandSheetIfCollapsed, resetSheetDrag, isSheetDragExcluded, onSheetPointerDown, onSheetPointerMove, pickSheetSnap, onSheetPointerUp, onSheetHandleKeyDown, getFocusHomeTarget, focusAppHome, isFocusLost, syncSheetViews, updateLiveSummary, updateSearchSummary, closeActiveSubViews, toggleLivePanel, setupSheetViews, getAppMenuItems, isAppMenuOpen, constrainAppMenuToViewport, openAppMenu, closeAppMenu, moveAppMenuFocus, setupAppMenu, formatRelativeUpdate, setTextIfChanged, renderMapStatusTime, renderMapStatusCount, setMapStatusDirectionsContext, setMapStatusCount, setMapStatusNearbyCount, getLastDataUpdateAt, setMapStatusUpdated, setupMapStatusTicker, setupRadioGroupKeyboard, setRadioGroupValue, applyLayoutMode, setupMapResizeObserver, setupSheet, initLayout, SHEET_MEDIA_QUERY, SHEET_STATES, SHEET_DRAG_THRESHOLD_PX, SHEET_FLING_VELOCITY, MAP_STATUS_TICK_MS, SHEET_VIEWS, layoutState, LIVE_TYPE_LABELS, mapStatusNumberFormat });
+export { isSheetMode, isWizardSheetMode, getSheetElements, getActiveViewElement, readSafeAreaBottom, measureSheetHeights, getSheetOffsetFor, applySheetOffset, applySheetInsets, getMapObscuredInsets, getVisibleMapCenter, getVisibleViewCenter, syncSheetA11y, syncPanelMinimized, toggleDesktopPanel, setSheetState, remeasureSheet, stepSheetState, togglePanel, expandSheetIfCollapsed, resetSheetDrag, isSheetDragExcluded, onSheetPointerDown, onSheetPointerMove, pickSheetSnap, onSheetPointerUp, onSheetHandleKeyDown, getFocusHomeTarget, focusAppHome, isFocusLost, syncSheetViews, updateLiveSummary, updateSearchSummary, closeActiveSubViews, toggleLivePanel, setupSheetViews, getAppMenuItems, isAppMenuOpen, constrainAppMenuToViewport, openAppMenu, closeAppMenu, moveAppMenuFocus, setupAppMenu, formatRelativeUpdate, setTextIfChanged, renderMapStatusTime, renderMapStatusCount, setMapStatusDirectionsContext, setMapStatusCount, setMapStatusNearbyCount, getLastDataUpdateAt, setMapStatusUpdated, setupMapStatusTicker, setupRadioGroupKeyboard, setRadioGroupValue, applyLayoutMode, setupMapResizeObserver, setupSheet, initLayout, SHEET_MEDIA_QUERY, SHEET_STATES, SHEET_DRAG_THRESHOLD_PX, SHEET_FLING_VELOCITY, MAP_STATUS_TICK_MS, SHEET_VIEWS, layoutState, LIVE_TYPE_LABELS, mapStatusNumberFormat };

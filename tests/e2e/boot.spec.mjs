@@ -9,7 +9,7 @@ test('arranca limpio en Cómo llegar sin errores de consola ni colectivos amonto
     await expect(page.locator('#status-text')).toHaveText('EN VIVO');
     await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
     await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'origin');
-    await expect(page.locator('#unit-count')).toHaveText('Elegí tu salida');
+    await expect(page.locator('#unit-count')).toHaveText('¿Dónde estás?');
     expect(await page.locator(MAIN_BUS_CHIPS).count()).toBe(0);
     // Arranque enfocado en cómo llegar: no dispara peticiones innecesarias de colectivos en vivo.
     expect(mock.count('/colectivos/vehiclePositionsKV')).toBe(0);
@@ -115,7 +115,7 @@ test.describe('modal de ubicación (modo explorar)', () => {
 test.describe('ubicación automática en Cómo llegar con GPS preciso', () => {
     test.use({ geolocation: { latitude: -34.6037, longitude: -58.3816 }, permissions: ['geolocation'] });
 
-    test('el GPS preciso marca el pin A automáticamente sin abrir modal ni Cercanos', async ({ page }) => {
+    test('el GPS preciso marca el pin A y pasa solo a preguntar a dónde vas', async ({ page }) => {
         await page.route('https://photon.komoot.io/**', route => route.fulfill({
             status: 200,
             contentType: 'application/json',
@@ -125,7 +125,7 @@ test.describe('ubicación automática en Cómo llegar con GPS preciso', () => {
         await expect(page.locator('#location-prompt-overlay')).toHaveClass(/hidden/);
         await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
         await expect(page.locator('.directions-pin-origin')).toHaveCount(1, { timeout: 8000 });
-        await expect(page.locator('#directions-next-dest')).toBeEnabled();
+        await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'destination', { timeout: 4000 });
         await expect(page.locator('#nearby-panel')).not.toHaveClass(/is-open/);
     });
 });

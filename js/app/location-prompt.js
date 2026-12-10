@@ -233,7 +233,7 @@ function _placePickMarker(lat, lon, { accuracy = null, manual = false } = {}) {
             marker.getElement()?.classList.remove('is-dragging');
             const pos = marker.getLatLng();
             _placePickMarker(pos.lat, pos.lng, { manual: true });
-            _setLocationPromptMessage('¡Listo! Si el pin está bien, confirmá tu ubicación.', 'success');
+            _setLocationPromptMessage('Pin ajustado. Confirmá.', 'success');
         });
         _locationPrompt.marker = marker;
     }
@@ -260,7 +260,7 @@ function _enableMapPick() {
         if (!_isLocationPromptVisible()) return;
         _cancelPromptGPS();
         _placePickMarker(e.latlng.lat, e.latlng.lng, { manual: true });
-        _setLocationPromptMessage('Marcaste tu ubicación. Podés arrastrar el pin para ajustarla o confirmarla.', 'success');
+        _setLocationPromptMessage('Punto marcado. Confirmá o arrastrá el pin.', 'success');
     };
     map.on('click', _locationPrompt.mapHandler);
 }
@@ -286,24 +286,18 @@ function _cancelPromptGPS() {
 }
 
 function _describeLocationError(err, hasPin) {
-    if (err?.insecure) {
-        return 'El navegador bloquea el GPS sin HTTPS. Abrí la app por HTTPS o localhost, o marcá tu punto en el mapa.';
-    }
-    if (hasPin) {
-        return err?.code === 1
-            ? 'No tenemos permiso para usar el GPS. Podés arrastrar el pin hasta donde estás y confirmar.'
-            : 'No pudimos actualizar con el GPS. Podés arrastrar el pin hasta donde estás y confirmar.';
-    }
-    if (err?.code === 1) return `No tenemos permiso para usar tu ubicación. Activalo en el navegador o ${_lpMapAction(false)} para marcarla.`;
-    if (err?.code === 3) return `El GPS está tardando demasiado. Reintentá o ${_lpMapAction(false)} para marcar dónde estás.`;
-    return `No pudimos detectar tu ubicación. Verificá que la ubicación del dispositivo esté activa o ${_lpMapAction(false)}.`;
+    if (err?.insecure) return 'GPS bloqueado sin HTTPS.';
+    if (hasPin) return err?.code === 1 ? 'Sin permiso de GPS. Arrastrá el pin.' : 'No pudimos ubicarte. Arrastrá el pin.';
+    if (err?.code === 1) return `Sin permiso de GPS. ${_lpMapAction()}.`;
+    if (err?.code === 3) return `GPS lento. ${_lpMapAction()}.`;
+    return `No pudimos ubicarte. ${_lpMapAction()}.`;
 }
 
 function _requestPromptGPS({ auto = false } = {}) {
     if (_locationPrompt.gpsLoading) return; // ya hay uno en curso: el botón no "rebota"
     if (!navigator.geolocation) {
         _locationPrompt.gpsTried = true;
-        _setLocationPromptMessage(`Tu dispositivo no permite usar el GPS. ${_lpMapAction()} para marcar dónde estás.`, 'warning');
+        _setLocationPromptMessage(`Sin GPS. ${_lpMapAction()}.`, 'warning');
         _syncLocationPromptUI();
         return;
     }
@@ -313,9 +307,7 @@ function _requestPromptGPS({ auto = false } = {}) {
     _locationPrompt.gpsLoading = true;
     _locationPrompt.gpsTried = true;
     _setLocationPromptMessage(
-        auto && _locationPrompt.picked
-            ? 'Mostramos tu última ubicación guardada mientras buscamos una más precisa…'
-            : `Buscando tu ubicación… También podés ${_lpMapAction(false)}.`,
+        auto && _locationPrompt.picked ? 'Buscando ubicación más precisa…' : 'Buscando tu ubicación…',
         'info'
     );
     _syncLocationPromptUI();
@@ -349,19 +341,13 @@ function _requestPromptGPS({ auto = false } = {}) {
             return;
         }
         if (!_isInsideAmba(latitude, longitude)) {
-            _setLocationPromptMessage(
-                `Tu dispositivo devolvió una ubicación fuera de AMBA. ${_lpMapAction()} para marcar dónde estás.`,
-                'warning'
-            );
+            _setLocationPromptMessage(`Fuera de AMBA. ${_lpMapAction()}.`, 'warning');
             _syncLocationPromptUI();
             return;
         }
         const maxAllowed = auto ? LOCATION_GPS_AUTO_MAX_ACCURACY_M : LOCATION_GPS_MAX_USABLE_ACCURACY_M;
         if (Number.isFinite(accuracy) && accuracy > maxAllowed) {
-            _setLocationPromptMessage(
-                `La señal GPS es muy aproximada (±${_formatLocationAccuracy(accuracy)}). ${_lpMapAction()} para marcar tu esquina exacta.`,
-                'warning'
-            );
+            _setLocationPromptMessage(`Señal aproximada (±${_formatLocationAccuracy(accuracy)}). ${_lpMapAction()}.`, 'warning');
             _syncLocationPromptUI();
             return;
         }
@@ -370,9 +356,7 @@ function _requestPromptGPS({ auto = false } = {}) {
         _centerMapOnPick(latitude, longitude, getPickZoomForAccuracy(accuracy));
         const precise = !Number.isFinite(accuracy) || accuracy <= 180;
         _setLocationPromptMessage(
-            precise
-                ? '¡Te encontramos! Revisá que el pin esté bien y confirmá.'
-                : `Ubicación aproximada (±${_formatLocationAccuracy(accuracy)}). Arrastrá el pin o ${_lpMapAction(false)} para corregirla.`,
+            precise ? 'Te encontramos. Confirmá.' : `Ubicación aproximada (±${_formatLocationAccuracy(accuracy)}).`,
             precise ? 'success' : 'warning'
         );
         // Teclado: si el usuario pidió el GPS desde la tarjeta, el siguiente paso natural es confirmar.
@@ -481,7 +465,7 @@ function locationPromptUseGPS() {
 function locationPromptConfirm() {
     const picked = _locationPrompt.picked;
     if (!picked) {
-        _setLocationPromptMessage(`Primero marcá tu ubicación: usá el GPS o ${_lpMapAction(false)}.`, 'warning');
+        _setLocationPromptMessage(`Primero usá el GPS o ${_lpMapAction(false)}.`, 'warning');
         return;
     }
 
@@ -538,7 +522,7 @@ function startRelocateUser() {
         const center = (typeof getVisibleViewCenter === 'function' ? getVisibleViewCenter() : null) || map?.getCenter?.();
         if (center) _placePickMarker(center.lat, center.lng);
     }
-    _setLocationPromptMessage(`${_lpMapAction()} o arrastrá el pin hasta tu nueva ubicación, y confirmá.`, 'info');
+    _setLocationPromptMessage(`${_lpMapAction()} o arrastrá el pin.`, 'info');
 }
 
 function showLocationPrompt() {
