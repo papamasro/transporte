@@ -47,7 +47,7 @@ async function reverseGeocodePoint(lat, lon, field) {
 
 const USIG_NORMALIZAR_URL = 'https://servicios.usig.buenosaires.gob.ar/normalizar/';
 const CABA_BARRIOS_PATTERN = /\s+(caba|capital federal|capital|ciudad autonoma de buenos aires|palermo|belgrano|colegiales|caballito|recoleta|almagro|flores|floresta|boedo|chacarita|villa crespo|villa urquiza|villa devoto|villa del parque|villa pueyrredon|villa ortuzar|nunez|nuñez|saavedra|coghlan|retiro|san telmo|monserrat|san nicolas|balvanera|once|constitucion|barracas|la boca|parque patricios|parque chacabuco|parque avellaneda|mataderos|liniers|versalles|monte castro|velez sarsfield|villa luro|paternal|agronomia|puerto madero|san cristobal|pompeya|nueva pompeya|soldati|villa lugano|villa riachuelo|villa santa rita|villa general mitre|villa real)\s*$/i;
-const SPANISH_LOWER_WORDS = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y', 'e', 'en', 'al', 'a', 'san', 'santa']);
+const SPANISH_LOWER_WORDS = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y', 'e', 'en', 'al', 'a']);
 const USIG_ABBREV_MAP = {
     'AV.': 'Av.',
     'AV': 'Av.',

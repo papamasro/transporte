@@ -1860,3 +1860,10 @@ test('calculateDirectionsRoutes no bloquea más de ~1.5 s cuando SOFSE demora en
     assert.ok(elapsed < 2500, `No debe bloquear indefinidamente (tardó ${elapsed} ms)`);
     resolveSlowSofse({ success: false });
 });
+
+test('formatUsigStreetName capitaliza San y Santa correctamente', () => {
+    const { app } = createDirectionsApp();
+    assert.equal(app.formatUsigStreetName('SANTA FE AV.'), 'Av. Santa Fe');
+    assert.equal(app.formatUsigStreetName('SAN MARTIN AV.'), 'Av. San Martin');
+    assert.equal(app.formatUsigStreetName('SAN JUAN AV.'), 'Av. San Juan');
+});

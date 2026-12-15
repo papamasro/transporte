@@ -591,10 +591,27 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
 
             // ── Estaciones de subte/tren con horarios en tiempo real ────────────────
             if ((leg.mode === 'subte' || leg.mode === 'train') && Array.isArray(leg.stops)) {
+                const useCompactWaypoints = leg.stops.length > 5 && typeof L?.circleMarker === 'function';
                 leg.stops.forEach(st => {
                     const lineId = leg.mode === 'subte'
                         ? (leg.lineName || '').replace(/Línea\s*/i, '').trim()
                         : null;
+                    const isEndpoint = st.role === 'board' || st.role === 'alight';
+                    if (useCompactWaypoints && !isEndpoint) {
+                        const dotMarker = L.circleMarker([st.lat, st.lon], {
+                            radius: 4.5,
+                            fillColor: '#ffffff',
+                            color,
+                            weight: 2.5,
+                            fillOpacity: 1,
+                            opacity: 0.95
+                        }).addTo(layer);
+                        dotMarker.bindTooltip(
+                            () => buildStationScheduleHtml(leg.mode, st.name, st.id, lineId),
+                            { className: 'tooltip-dark directions-station-tooltip', direction: 'top', offset: [0, -8], sticky: false }
+                        );
+                        return;
+                    }
                     const baseIconSpec = typeof getMarkerIconSpec === 'function'
                         ? getMarkerIconSpec(leg.mode, st.name, color, st)
                         : null;
@@ -608,7 +625,7 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
                         });
                     const stationMarker = L.marker([st.lat, st.lon], {
                         icon: stationIcon,
-                        zIndexOffset: 100
+                        zIndexOffset: isEndpoint ? 140 : 100
                     }).addTo(layer);
                     stationMarker.bindTooltip(
                         () => buildStationScheduleHtml(leg.mode, st.name, st.id, lineId),
