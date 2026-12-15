@@ -57,7 +57,9 @@ const POLICY = {
     staticKV: { ttl: 3600, swr: 86_400, sie: 604_800 },
     bikeRoutes: { ttl: 86_400, swr: 604_800, sie: 2_592_000, timeoutMs: 15_000 },
     gtfs: { ttl: 86_400, swr: 604_800, sie: 604_800, negativeTtl: 3600 },
-    gtfsRoute: { ttl: 600, swr: 1800, sie: 3600, negativeTtl: 120 },
+    // /planificar-colectivo solo lee GTFS estático (el tiempo real se cruza en el cliente);
+    // invalidación vía GTFS_VERSION. 24 h + 7 d SWR evita recalcular en D1 cada 10 minutos.
+    gtfsRoute: { ttl: 86_400, swr: 604_800, sie: 604_800, negativeTtl: 600 },
 };
 
 const GCBA_ROUTES = {
@@ -89,11 +91,51 @@ const CLIENT_ERROR_RATE = { windowMs: 60_000, max: 10, maxTrackedIps: 5000 };
 const memory = new Map();
 let memoryBytes = 0;
 const inflight = new Map();
-const d1Features = { shapeRanges: null, stopRanges: null };
+const d1Features = {
+    shapeRanges: null,
+    stopRanges: null,
+    shapeGeoms: null,
+    canonicalTripStops: null,
+    canonicalStopTimes: null,
+};
 const parsedKv = new Map();
+const shapeMemo = new Map();
+const tripStopsMemo = new Map();
+const tripMetaMemo = new Map();
+let parsedRouteCatalog = null;
+let memoGtfsVersion = null;
+const MAX_SHAPE_MEMO = 350;
+const MAX_TRIP_STOPS_MEMO = 350;
+const MAX_TRIP_META_MEMO = 2000;
 const clientErrorHits = new Map();
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
+
+function syncMemoVersion(version) {
+    if (memoGtfsVersion === version) return;
+    memoGtfsVersion = version;
+    shapeMemo.clear();
+    tripStopsMemo.clear();
+    tripMetaMemo.clear();
+    parsedRouteCatalog = null;
+}
+
+function lruGet(map, key) {
+    const value = map.get(key);
+    if (value === undefined) return undefined;
+    map.delete(key);
+    map.set(key, value);
+    return value;
+}
+
+function lruSet(map, key, value, maxSize) {
+    if (map.has(key)) map.delete(key);
+    map.set(key, value);
+    while (map.size > maxSize) {
+        const oldest = map.keys().next().value;
+        map.delete(oldest);
+    }
+}
 
 export default {
     async fetch(request, env, ctx) {
@@ -817,6 +859,62 @@ function sanitizeClientError(payload) {
 
 // ─── GTFS (D1) ───────────────────────────────────────────────────────────────
 
+function indexRouteCatalog(rows) {
+    const list = (rows || []).map(row => ({
+        route_id: row.route_id,
+        route_short_name: String(row.route_short_name || ''),
+        normToken: normalizeLineToken(row.route_short_name),
+        trip_id: String(row.trip_id),
+        shape_id: row.shape_id !== null && row.shape_id !== undefined ? String(row.shape_id) : '',
+        trip_headsign: row.trip_headsign ?? '',
+        direction_id: row.direction_id ?? null,
+    }));
+    const byShortName = new Map();
+    const byShapeId = new Map();
+    const byTripId = new Map();
+    for (const item of list) {
+        if (!byShortName.has(item.route_short_name)) byShortName.set(item.route_short_name, []);
+        byShortName.get(item.route_short_name).push(item);
+        if (item.shape_id && !byShapeId.has(item.shape_id)) byShapeId.set(item.shape_id, item);
+        if (item.trip_id && !byTripId.has(item.trip_id)) {
+            byTripId.set(item.trip_id, item);
+            lruSet(tripMetaMemo, item.trip_id, item, MAX_TRIP_META_MEMO);
+        }
+    }
+    return { rows: list, byShortName, byShapeId, byTripId };
+}
+
+// Catálogo compacto de ramales (1 fila por shape_id, ~1.800 filas total) cacheado 24 h en Cache API + RAM.
+// Evita escanear routes + trips (~21.500 filas) en cada /buscar-linea y fallback de /info-trayecto.
+async function getRouteCatalog(request, ctx, db, version, stats) {
+    syncMemoVersion(version);
+    const { entry } = await getEntry(request, ctx, {
+        key: `gtfs:${version}:route-catalog-v1`,
+        policy: POLICY.gtfs,
+        load: async () => {
+            const loadStats = { rowsRead: 0 };
+            const { results } = await runD1(loadStats, db.prepare(`
+                SELECT r.route_id, r.route_short_name,
+                       MIN(t.trip_id) AS trip_id, t.shape_id, t.trip_headsign, t.direction_id
+                FROM routes r
+                JOIN trips t ON t.route_id = r.route_id
+                GROUP BY t.shape_id
+            `).bind());
+            return jsonEntry(results || [], 200, loadStats);
+        },
+    });
+    if (stats && entry.rowsRead && (!parsedRouteCatalog || parsedRouteCatalog.storedAt !== entry.storedAt)) {
+        stats.rowsRead += entry.rowsRead;
+    }
+    if (parsedRouteCatalog && parsedRouteCatalog.storedAt === entry.storedAt && parsedRouteCatalog.bytes === entry.body.byteLength) {
+        return parsedRouteCatalog.value;
+    }
+    const raw = JSON.parse(textDecoder.decode(entry.body));
+    const value = indexRouteCatalog(raw);
+    parsedRouteCatalog = { storedAt: entry.storedAt, bytes: entry.body.byteLength, value };
+    return value;
+}
+
 async function handleBuscarLinea(request, url, env, ctx, cors) {
     const db = getDb(env);
     if (!db) return errorResponse(500, 'Falta el binding MY_FEED en el worker.', cors);
@@ -825,33 +923,56 @@ async function handleBuscarLinea(request, url, env, ctx, cors) {
     if (!linea) return textResponse(400, 'Falta linea', cors);
     if (!isValidLineName(linea)) return errorResponse(400, 'Línea inválida', cors);
 
+    const version = gtfsVersion(env);
+    syncMemoVersion(version);
+
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${gtfsVersion(env)}:linea:${linea.toLowerCase()}`,
+        key: `gtfs:${version}:linea:${linea.toLowerCase()}`,
         policy: POLICY.gtfs,
-        load: () => loadBuscarLinea(db, linea),
+        load: () => loadBuscarLinea(request, ctx, db, version, linea),
     });
 }
 
-async function loadBuscarLinea(db, linea) {
+async function loadBuscarLinea(request, ctx, db, version, linea) {
     const stats = { rowsRead: 0 };
-    const runLookup = async (token) => {
-        const pattern = `${escapeLike(token)}%`;
-        const { results } = await runD1(stats, db.prepare(`
-            SELECT r.route_id, r.route_short_name, t.trip_id, t.shape_id, t.trip_headsign
-            FROM routes r
-            JOIN trips t ON t.route_id = r.route_id
-            WHERE r.route_short_name LIKE ?1 ESCAPE '\\'
-            GROUP BY t.shape_id
-        `).bind(pattern));
+    const catalog = await getRouteCatalog(request, ctx, db, version, stats);
+    const filterCatalog = (token) => {
         const queryToken = normalizeLineToken(token);
-        return (results || []).filter(row => matchesLineToken(normalizeLineToken(row.route_short_name), queryToken));
+        return catalog.rows
+            .filter(row => matchesLineToken(row.normToken, queryToken))
+            .map(({ route_id, route_short_name, trip_id, shape_id, trip_headsign }) => ({
+                route_id, route_short_name, trip_id, shape_id, trip_headsign,
+            }));
     };
 
-    let ramales = await runLookup(linea);
-    if (ramales.length === 0) {
-        const baseDigits = normalizeLineToken(linea).match(/^\d+/)?.[0] || '';
-        if (baseDigits && baseDigits !== normalizeLineToken(linea)) {
-            ramales = await runLookup(baseDigits);
+    let ramales = [];
+    if (catalog.rows.length > 0) {
+        ramales = filterCatalog(linea);
+        if (ramales.length === 0) {
+            const baseDigits = normalizeLineToken(linea).match(/^\d+/)?.[0] || '';
+            if (baseDigits && baseDigits !== normalizeLineToken(linea)) {
+                ramales = filterCatalog(baseDigits);
+            }
+        }
+    } else {
+        const runLookup = async (token) => {
+            const pattern = `${escapeLike(token)}%`;
+            const { results } = await runD1(stats, db.prepare(`
+                SELECT r.route_id, r.route_short_name, t.trip_id, t.shape_id, t.trip_headsign
+                FROM routes r
+                JOIN trips t ON t.route_id = r.route_id
+                WHERE r.route_short_name LIKE ?1 ESCAPE '\\'
+                GROUP BY t.shape_id
+            `).bind(pattern));
+            const queryToken = normalizeLineToken(token);
+            return (results || []).filter(row => matchesLineToken(normalizeLineToken(row.route_short_name), queryToken));
+        };
+        ramales = await runLookup(linea);
+        if (ramales.length === 0) {
+            const baseDigits = normalizeLineToken(linea).match(/^\d+/)?.[0] || '';
+            if (baseDigits && baseDigits !== normalizeLineToken(linea)) {
+                ramales = await runLookup(baseDigits);
+            }
         }
     }
     const shapes = await loadShapes(db, stats, ramales.map(row => row.shape_id));
@@ -879,6 +1000,7 @@ async function handleInfoTrayecto(request, url, env, ctx, cors) {
     if (direction !== null && !Number.isInteger(direction)) return errorResponse(400, 'direction inválida', cors);
 
     const version = gtfsVersion(env);
+    syncMemoVersion(version);
     const key = `gtfs:${version}:trayecto:${rawTripId}|${linea}|${direction ?? ''}`;
 
     return serveCached(request, ctx, cors, {
@@ -886,14 +1008,19 @@ async function handleInfoTrayecto(request, url, env, ctx, cors) {
         policy: POLICY.gtfs,
         load: async () => {
             const stats = { rowsRead: 0 };
-            const routeData = await resolveTrayectoRoute(db, stats, { rawTripId, linea, direction });
+            const routeData = await resolveTrayectoRoute(request, ctx, db, version, stats, { rawTripId, linea, direction });
             if (!routeData) return jsonEntry({ error: 'No encontrado' }, 404, stats);
 
-            // Distintos vehículos/URLs que resuelven al mismo trip comparten shape y paradas.
+            // Distintos servicios/días del mismo shape comparten exactamente shape y paradas:
+            // cachear por shape_id y usar el trip canónico evita lecturas duplicadas en D1.
+            const canonicalTripId = parsedRouteCatalog?.value?.byShapeId?.get(String(routeData.shape_id))?.trip_id || routeData.trip_id;
+            const detailKey = routeData.shape_id
+                ? `gtfs:${version}:shape-detail:${routeData.shape_id}`
+                : `gtfs:${version}:trip:${routeData.trip_id}`;
             const tripEntry = await getEntry(request, ctx, {
-                key: `gtfs:${version}:trip:${routeData.trip_id}`,
+                key: detailKey,
                 policy: POLICY.gtfs,
-                load: () => loadTripDetail(db, routeData),
+                load: () => loadTripDetail(db, routeData, canonicalTripId),
             });
             return { ...tripEntry.entry, storedAt: Date.now(), rowsRead: stats.rowsRead + (tripEntry.entry.rowsRead || 0) };
         },
@@ -919,11 +1046,12 @@ async function handleParadasCercanas(request, url, env, ctx, cors) {
     const keyLat = (Math.round(lat * 1000) / 1000).toFixed(3);
     const keyLon = (Math.round(lon * 1000) / 1000).toFixed(3);
     const version = gtfsVersion(env);
+    syncMemoVersion(version);
 
     return serveCached(request, ctx, cors, {
         key: `gtfs:${version}:nearby-stops-v2:${keyLat},${keyLon}:${radiusMeters}`,
         policy: POLICY.gtfs,
-        load: () => loadNearbyBusStops(db, { lat, lon }, radiusMeters),
+        load: () => loadNearbyBusStops(request, ctx, db, version, { lat, lon }, radiusMeters),
     });
 }
 
@@ -1017,7 +1145,7 @@ function serializeStopDestinations(byBaseLine) {
     return result;
 }
 
-async function loadNearbyBusStops(db, center, radiusMeters) {
+async function loadNearbyBusStops(request, ctx, db, version, center, radiusMeters) {
     const stats = { rowsRead: 0 };
     const latDelta = radiusMeters / 111_320;
     const lonDelta = radiusMeters / (111_320 * Math.max(Math.cos(center.lat * Math.PI / 180), 0.2));
@@ -1057,19 +1185,52 @@ async function loadNearbyBusStops(db, center, radiusMeters) {
     const tripVisits = new Map();
     const sampleTripByStopId = new Map();
 
+    // Si existe canonical_stop_times (1 trip canónico por shape) y tenemos catálogo,
+    // evitamos JOIN trips JOIN routes y leemos ~15x menos filas.
+    let catalogByTripId = parsedRouteCatalog?.value?.byTripId || null;
     for (let i = 0; i < stopIds.length; i += D1_MAX_PARAMS) {
         const chunk = stopIds.slice(i, i + D1_MAX_PARAMS);
         const placeholders = chunk.map((_, index) => `?${index + 1}`).join(', ');
-        const linesRes = await runD1(stats, db.prepare(`
-            SELECT st.stop_id, st.trip_id, st.stop_sequence,
-                   r.route_short_name, t.trip_headsign
-            FROM stop_times st
-            JOIN trips t ON t.trip_id = st.trip_id
-            JOIN routes r ON r.route_id = t.route_id
-            WHERE st.stop_id IN (${placeholders})
-        `).bind(...chunk));
+        let rows;
+        if (d1Features.canonicalStopTimes !== false) {
+            try {
+                const rawRes = await runD1(stats, db.prepare(`
+                    SELECT stop_id, trip_id, stop_sequence
+                    FROM canonical_stop_times
+                    WHERE stop_id IN (${placeholders})
+                `).bind(...chunk));
+                const rawRows = rawRes.results || [];
+                if (rawRows.length > 0 || d1Features.canonicalStopTimes === true) {
+                    if (!catalogByTripId) {
+                        const catalog = await getRouteCatalog(request, ctx, db, version, stats);
+                        catalogByTripId = catalog.byTripId;
+                    }
+                    if (catalogByTripId && catalogByTripId.size > 0) {
+                        d1Features.canonicalStopTimes = true;
+                        rows = rawRows.map(row => {
+                            const meta = catalogByTripId.get(String(row.trip_id));
+                            return meta ? { ...row, route_short_name: meta.route_short_name, trip_headsign: meta.trip_headsign } : null;
+                        }).filter(Boolean);
+                    }
+                }
+            } catch (error) {
+                if (!/no such table|no such column/i.test(String(error?.message || error))) throw error;
+                d1Features.canonicalStopTimes = false;
+            }
+        }
+        if (rows === undefined) {
+            const linesRes = await runD1(stats, db.prepare(`
+                SELECT st.stop_id, st.trip_id, st.stop_sequence,
+                       r.route_short_name, t.trip_headsign
+                FROM stop_times st
+                JOIN trips t ON t.trip_id = st.trip_id
+                JOIN routes r ON r.route_id = t.route_id
+                WHERE st.stop_id IN (${placeholders})
+            `).bind(...chunk));
+            rows = linesRes.results || [];
+        }
 
-        for (const row of linesRes.results || []) {
+        for (const row of rows) {
             const stopId = String(row.stop_id);
             const shortName = fixMojibake(String(row.route_short_name || '').trim());
             if (!shortName) continue;
@@ -1208,16 +1369,18 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     }
 
     const maxWalkMeters = readMaxWalkMeters(url.searchParams);
+    // Grilla de ~55 m (0.0005°): colapsa el drift GPS y multiplica los cache HITs sin perder paradas.
     const rounded = point => ({
-        lat: Math.round(point.lat * 100_000) / 100_000,
-        lon: Math.round(point.lon * 100_000) / 100_000,
+        lat: Math.round(point.lat * 2000) / 2000,
+        lon: Math.round(point.lon * 2000) / 2000,
     });
     const originKey = rounded(origin);
     const destinationKey = rounded(destination);
     const version = gtfsVersion(env);
+    syncMemoVersion(version);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v10:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v11:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(db, origin, destination, maxWalkMeters),
     });
@@ -1262,8 +1425,20 @@ function makeGeoBounds(point, radiusMeters) {
 
 async function loadTripMetadata(db, stats, tripIds) {
     const byId = new Map();
-    for (let i = 0; i < tripIds.length; i += D1_MAX_PARAMS) {
-        const chunk = tripIds.slice(i, i + D1_MAX_PARAMS);
+    const missing = [];
+    const catalogByTripId = parsedRouteCatalog?.value?.byTripId;
+    for (const rawId of tripIds || []) {
+        const id = String(rawId);
+        if (byId.has(id)) continue;
+        const cached = lruGet(tripMetaMemo, id) || catalogByTripId?.get(id);
+        if (cached) {
+            byId.set(id, cached);
+        } else {
+            missing.push(id);
+        }
+    }
+    for (let i = 0; i < missing.length; i += D1_MAX_PARAMS) {
+        const chunk = missing.slice(i, i + D1_MAX_PARAMS);
         const placeholders = chunk.map((_, index) => `?${index + 1}`).join(', ');
         const rows = await runD1(stats, db.prepare(`
             SELECT t.trip_id, t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name
@@ -1272,14 +1447,16 @@ async function loadTripMetadata(db, stats, tripIds) {
             WHERE t.trip_id IN (${placeholders})
         `).bind(...chunk));
         for (const row of rows.results || []) {
-            byId.set(String(row.trip_id), row);
+            const id = String(row.trip_id);
+            byId.set(id, row);
+            lruSet(tripMetaMemo, id, row, MAX_TRIP_META_MEMO);
         }
     }
     return byId;
 }
 
-// Busca colectivos directos en anillos concéntricos (500 m -> 1 km -> maxWalk) sin cortar
-// a 8 paradas en el origen, usando solo los índices idx_stops_lat_lon e idx_stop_times_stop_id.
+// Busca colectivos directos en anillos concéntricos (500 m -> 1 km -> maxWalk) sin re-leer
+// paradas del anillo anterior y conservando los datos para reutilizarlos si hace falta transbordo.
 async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters = 1000) {
     const rings = [];
     const addRing = radius => {
@@ -1292,45 +1469,106 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
     if (maxWalkMeters > 2000) addRing(maxWalkMeters);
 
     let bestByBaseLine = new Map();
+    let scannedRadius = 0;
+    let prevOriginBounds = null;
+    let prevDestBounds = null;
+    const originByTrip = new Map();
+    const destByTrip = new Map();
+    const seenOriginTripStop = new Set();
+    const seenDestTripStop = new Set();
+    const originStopsMap = new Map();
+    const destStopsMap = new Map();
+    const originStopTrips = new Map();
+    const destStopTrips = new Map();
 
-    for (const ringRadius of rings) {
-        const originBounds = makeGeoBounds(origin, ringRadius);
-        const destBounds = makeGeoBounds(destination, ringRadius);
-        const rows = await runD1(stats, db.prepare(`
+    const queryRing = (tableName, originBounds, destBounds) => {
+        if (!prevOriginBounds) {
+            return runD1(stats, db.prepare(`
+                SELECT st.trip_id, st.stop_id, st.stop_sequence,
+                       s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon, 'o' AS side
+                FROM stops s
+                JOIN ${tableName} st ON st.stop_id = s.stop_id
+                WHERE s.stop_lat BETWEEN ?1 AND ?2 AND s.stop_lon BETWEEN ?3 AND ?4
+                UNION ALL
+                SELECT st.trip_id, st.stop_id, st.stop_sequence,
+                       s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon, 'd' AS side
+                FROM stops s
+                JOIN ${tableName} st ON st.stop_id = s.stop_id
+                WHERE s.stop_lat BETWEEN ?5 AND ?6 AND s.stop_lon BETWEEN ?7 AND ?8
+            `).bind(
+                originBounds.minLat, originBounds.maxLat, originBounds.minLon, originBounds.maxLon,
+                destBounds.minLat, destBounds.maxLat, destBounds.minLon, destBounds.maxLon
+            ));
+        }
+        return runD1(stats, db.prepare(`
             SELECT st.trip_id, st.stop_id, st.stop_sequence,
                    s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon, 'o' AS side
             FROM stops s
-            JOIN stop_times st ON st.stop_id = s.stop_id
+            JOIN ${tableName} st ON st.stop_id = s.stop_id
             WHERE s.stop_lat BETWEEN ?1 AND ?2 AND s.stop_lon BETWEEN ?3 AND ?4
+              AND NOT (s.stop_lat BETWEEN ?9 AND ?10 AND s.stop_lon BETWEEN ?11 AND ?12)
             UNION ALL
             SELECT st.trip_id, st.stop_id, st.stop_sequence,
                    s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon, 'd' AS side
             FROM stops s
-            JOIN stop_times st ON st.stop_id = s.stop_id
+            JOIN ${tableName} st ON st.stop_id = s.stop_id
             WHERE s.stop_lat BETWEEN ?5 AND ?6 AND s.stop_lon BETWEEN ?7 AND ?8
+              AND NOT (s.stop_lat BETWEEN ?13 AND ?14 AND s.stop_lon BETWEEN ?15 AND ?16)
         `).bind(
             originBounds.minLat, originBounds.maxLat, originBounds.minLon, originBounds.maxLon,
-            destBounds.minLat, destBounds.maxLat, destBounds.minLon, destBounds.maxLon
+            destBounds.minLat, destBounds.maxLat, destBounds.minLon, destBounds.maxLon,
+            prevOriginBounds.minLat, prevOriginBounds.maxLat, prevOriginBounds.minLon, prevOriginBounds.maxLon,
+            prevDestBounds.minLat, prevDestBounds.maxLat, prevDestBounds.minLon, prevDestBounds.maxLon
         ));
+    };
 
-        const originByTrip = new Map();
-        const destByTrip = new Map();
+    for (const ringRadius of rings) {
+        const originBounds = makeGeoBounds(origin, ringRadius);
+        const destBounds = makeGeoBounds(destination, ringRadius);
+        const rows = await withFeatureTable(
+            'canonicalStopTimes',
+            () => queryRing('canonical_stop_times', originBounds, destBounds),
+            () => queryRing('stop_times', originBounds, destBounds)
+        );
+        scannedRadius = ringRadius;
+        prevOriginBounds = originBounds;
+        prevDestBounds = destBounds;
+
         for (const row of rows.results || []) {
-            const point = row.side === 'o' ? origin : destination;
+            const isOrigin = row.side === 'o';
+            const point = isOrigin ? origin : destination;
             const distance = distanceMeters(point, row);
             if (!Number.isFinite(distance) || distance > ringRadius) continue;
+            const stopId = String(row.stop_id);
+            const tripId = String(row.trip_id);
+            const stopSeq = Number(row.stop_sequence);
+            const dedupeSet = isOrigin ? seenOriginTripStop : seenDestTripStop;
+            const tsKey = `${tripId}|${stopId}|${stopSeq}`;
+            if (dedupeSet.has(tsKey)) continue;
+            dedupeSet.add(tsKey);
+
+            const cleanName = fixMojibake(row.stop_name);
+            const lat = Number(row.lat);
+            const lon = Number(row.lon);
             const entry = {
-                stop_id: String(row.stop_id),
-                stop_sequence: Number(row.stop_sequence),
-                name: fixMojibake(row.stop_name),
-                lat: Number(row.lat),
-                lon: Number(row.lon),
+                stop_id: stopId,
+                stop_sequence: stopSeq,
+                name: cleanName,
+                lat,
+                lon,
                 distance,
             };
-            const map = row.side === 'o' ? originByTrip : destByTrip;
-            const tripId = String(row.trip_id);
+            const map = isOrigin ? originByTrip : destByTrip;
             if (!map.has(tripId)) map.set(tripId, []);
             map.get(tripId).push(entry);
+
+            const stopsMap = isOrigin ? originStopsMap : destStopsMap;
+            if (!stopsMap.has(stopId)) {
+                stopsMap.set(stopId, { stop_id: stopId, stop_name: row.stop_name, name: cleanName, lat, lon, distance });
+            }
+            const stopTrips = isOrigin ? originStopTrips : destStopTrips;
+            if (!stopTrips.has(stopId)) stopTrips.set(stopId, []);
+            stopTrips.get(stopId).push({ trip_id: tripId, stop_id: stopId, stop_sequence: stopSeq });
         }
 
         const matchedTrips = [];
@@ -1423,7 +1661,8 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
         }
     }
 
-    if (!bestByBaseLine.size) return [];
+    const scanContext = { scannedRadius, originStopsMap, destStopsMap, originStopTrips, destStopTrips };
+    if (!bestByBaseLine.size) return { routes: [], ...scanContext };
 
     const shortlisted = [...bestByBaseLine.values()]
         .sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk)
@@ -1446,7 +1685,7 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
             tripStops: stopsByTripId.get(item.tripId) || [],
         }, shapes, origin, destination))
         .filter(Boolean);
-    return dedupeBusRoutes(routes);
+    return { routes: dedupeBusRoutes(routes), ...scanContext };
 }
 
 // Elige hasta `limit` pares (trip, parada más cercana) diversificando por línea base y sentido
@@ -1493,33 +1732,98 @@ function selectDiverseTripStopEntries(rows, stopById, limit = 60, maxPerLineDir 
     return selected;
 }
 
-async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000) {
-    const stats = { rowsRead: 0 };
-    const directRoutes = await findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters);
-    if (directRoutes.length >= 2 || (directRoutes.length === 1 && directRoutes[0].durationMin < 65)) {
-        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+async function enrichScanStopTrips(db, stats, stops, stopTripsMap) {
+    const rawEntries = [];
+    const uniqueTripIds = new Set();
+    for (const stop of stops) {
+        const list = stopTripsMap.get(String(stop.stop_id)) || [];
+        for (const item of list) {
+            rawEntries.push(item);
+            uniqueTripIds.add(String(item.trip_id));
+        }
     }
-
-    const [originStops, destinationStops] = await findNearbyBusStopsForRoute(db, stats, origin, destination, maxWalkMeters);
-    if (!originStops.length || !destinationStops.length) {
-        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+    if (!rawEntries.length) return [];
+    const metaByTrip = await loadTripMetadata(db, stats, [...uniqueTripIds]);
+    const rows = [];
+    for (const item of rawEntries) {
+        const meta = metaByTrip.get(String(item.trip_id));
+        if (!meta || !meta.route_short_name) continue;
+        rows.push({
+            trip_id: item.trip_id,
+            stop_id: item.stop_id,
+            stop_sequence: item.stop_sequence,
+            shape_id: meta.shape_id,
+            trip_headsign: meta.trip_headsign,
+            direction_id: meta.direction_id,
+            route_short_name: meta.route_short_name,
+        });
     }
+    return rows;
+}
 
-    const stopIds = originStops.map(stop => String(stop.stop_id)).slice(0, D1_MAX_PARAMS);
-    const placeholders = stopIds.map((_, index) => `?${index + 1}`).join(', ');
-    const boardRows = await runD1(stats, db.prepare(`
+async function queryStopTripsForTransfer(db, stats, stopIds) {
+    const ids = stopIds.slice(0, D1_MAX_PARAMS);
+    if (!ids.length) return [];
+    const placeholders = ids.map((_, index) => `?${index + 1}`).join(', ');
+    const queryOn = tableName => runD1(stats, db.prepare(`
         SELECT MIN(st.trip_id) AS trip_id, st.stop_id, st.stop_sequence,
                t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name
-        FROM stop_times st
+        FROM ${tableName} st
         JOIN trips t ON t.trip_id = st.trip_id
         JOIN routes r ON r.route_id = t.route_id
         WHERE st.stop_id IN (${placeholders})
         GROUP BY t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name, st.stop_id, st.stop_sequence
         LIMIT 2000
-    `).bind(...stopIds));
+    `).bind(...ids));
+    const res = await withFeatureTable(
+        'canonicalStopTimes',
+        () => queryOn('canonical_stop_times'),
+        () => queryOn('stop_times')
+    );
+    return res.results || [];
+}
+
+async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000) {
+    const stats = { rowsRead: 0 };
+    const direct = await findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters);
+    const directRoutes = direct.routes;
+    if (directRoutes.length >= 2 || (directRoutes.length === 1 && directRoutes[0].durationMin < 65)) {
+        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+    }
+
+    const canReuseScan = direct.scannedRadius >= maxWalkMeters
+        && direct.originStopsMap.size > 0
+        && direct.destStopsMap.size > 0;
+    let originStops;
+    let destinationStops;
+    let boardRowList;
+    let preloadedDestRows = null;
+
+    if (canReuseScan) {
+        originStops = [...direct.originStopsMap.values()]
+            .sort((a, b) => a.distance - b.distance)
+            .slice(0, BUS_ROUTE_ORIGIN_STOP_LIMIT);
+        destinationStops = [...direct.destStopsMap.values()]
+            .sort((a, b) => a.distance - b.distance)
+            .slice(0, BUS_ROUTE_DESTINATION_STOP_LIMIT);
+        [boardRowList, preloadedDestRows] = await Promise.all([
+            enrichScanStopTrips(db, stats, originStops, direct.originStopTrips),
+            enrichScanStopTrips(db, stats, destinationStops, direct.destStopTrips),
+        ]);
+    } else {
+        [originStops, destinationStops] = await findNearbyBusStopsForRoute(db, stats, origin, destination, maxWalkMeters);
+        if (!originStops.length || !destinationStops.length) {
+            return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+        }
+        boardRowList = await queryStopTripsForTransfer(db, stats, originStops.map(stop => String(stop.stop_id)));
+    }
+
+    if (!originStops.length || !destinationStops.length) {
+        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+    }
 
     const originStopById = new Map(originStops.map(stop => [String(stop.stop_id), stop]));
-    const primaryBoardings = selectDiverseTripStopEntries(boardRows.results || [], originStopById, 60, 2)
+    const primaryBoardings = selectDiverseTripStopEntries(boardRowList, originStopById, 60, 2)
         .map(({ row, stop }) => ({ boarding: row, boardStop: stop }));
     const tripIds = [...new Set(primaryBoardings.map(item => String(item.boarding.trip_id)).filter(Boolean))];
     if (!tripIds.length) {
@@ -1535,7 +1839,7 @@ async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000
     }
 
     const transferRoutes = await loadBusTransferOptions(
-        db, stats, origin, destination, originStops, destinationStops, primaryBoardings, tripStopsById, maxWalkMeters
+        db, stats, origin, destination, originStops, destinationStops, primaryBoardings, tripStopsById, maxWalkMeters, preloadedDestRows
     );
     const directBaseLines = new Set(
         directRoutes.flatMap(r => r.legs.filter(l => l.mode === 'bus').map(l => baseBusLineKey(l.lineName)))
@@ -1590,26 +1894,16 @@ const BUS_TRANSFER_MAX_WALK_METERS = 250;
 const BUS_TRANSFER_GRID_LAT = 0.0023; // ~255 m
 const BUS_TRANSFER_GRID_LON = 0.0028; // ~255 m en lat -34.6
 
-async function loadBusTransferOptions(db, stats, origin, destination, originStops, destinationStops, primaryBoardings, tripStopsById, maxWalkMeters = 1000) {
+async function loadBusTransferOptions(db, stats, origin, destination, originStops, destinationStops, primaryBoardings, tripStopsById, maxWalkMeters = 1000, preloadedDestRows = null) {
     const destStopById = new Map(destinationStops.map(stop => [String(stop.stop_id), stop]));
     if (!primaryBoardings.length) return [];
 
-    // 2. Meet-in-the-middle: consultar viajes que llegan a destinationStops (1 sola query)
-    const destStopIds = destinationStops.map(stop => String(stop.stop_id)).slice(0, D1_MAX_PARAMS);
-    if (!destStopIds.length) return [];
-    const destPlaceholders = destStopIds.map((_, index) => `?${index + 1}`).join(', ');
-    const destRowsResult = await runD1(stats, db.prepare(`
-        SELECT MIN(st.trip_id) AS trip_id, st.stop_id, st.stop_sequence,
-               t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name
-        FROM stop_times st
-        JOIN trips t ON t.trip_id = st.trip_id
-        JOIN routes r ON r.route_id = t.route_id
-        WHERE st.stop_id IN (${destPlaceholders})
-        GROUP BY t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name, st.stop_id, st.stop_sequence
-        LIMIT 2000
-    `).bind(...destStopIds));
+    // 2. Meet-in-the-middle: reutiliza el barrido de anillos cuando existe (0 queries D1 extra).
+    const destRowList = Array.isArray(preloadedDestRows)
+        ? preloadedDestRows
+        : await queryStopTripsForTransfer(db, stats, destinationStops.map(stop => String(stop.stop_id)));
 
-    const destEntries = selectDiverseTripStopEntries(destRowsResult.results || [], destStopById, 60, 2)
+    const destEntries = selectDiverseTripStopEntries(destRowList, destStopById, 60, 2)
         .map(({ row, stop }) => ({ arrival: row, alightStop: stop }));
     if (!destEntries.length) return [];
 
@@ -1719,7 +2013,9 @@ async function loadBusTransferOptions(db, stats, origin, destination, originStop
     }
 
     const candidates = [...bestByLinePair.values()].sort((a, b) => a.estimatedDuration - b.estimatedDuration);
-    const shortlisted = candidates.slice(0, 20);
+    // loadBusRouteOptions devuelve como máximo 6 rutas: pedir shapes solo para las 8 mejores combinaciones
+    // ahorra ~60 % de lecturas de shapes en D1 sin recortar resultados.
+    const shortlisted = candidates.slice(0, 8);
     if (!shortlisted.length) return [];
     const shapes = await loadShapes(db, stats, shortlisted.flatMap(option => [
         option.boarding.shape_id, option.secondBoarding.shape_id,
@@ -1867,64 +2163,130 @@ async function findNearbyBusStopsForRoute(db, stats, origin, destination, maxWal
     };
     const originBounds = bounds(origin);
     const destinationBounds = bounds(destination);
-    const result = await runD1(stats, db.prepare(`
-        SELECT stop_id, stop_name, stop_lat AS lat, stop_lon AS lon
-        FROM stops
-        WHERE (stop_lat BETWEEN ?1 AND ?2 AND stop_lon BETWEEN ?3 AND ?4)
-           OR (stop_lat BETWEEN ?5 AND ?6 AND stop_lon BETWEEN ?7 AND ?8)
-    `).bind(
-        originBounds.minLat,
-        originBounds.maxLat,
-        originBounds.minLon,
-        originBounds.maxLon,
-        destinationBounds.minLat,
-        destinationBounds.maxLat,
-        destinationBounds.minLon,
-        destinationBounds.maxLon
-    ));
+    const [originRes, destRes] = await Promise.all([
+        runD1(stats, db.prepare(`
+            SELECT stop_id, stop_name, stop_lat AS lat, stop_lon AS lon
+            FROM stops
+            WHERE stop_lat BETWEEN ?1 AND ?2 AND stop_lon BETWEEN ?3 AND ?4
+        `).bind(originBounds.minLat, originBounds.maxLat, originBounds.minLon, originBounds.maxLon)),
+        runD1(stats, db.prepare(`
+            SELECT stop_id, stop_name, stop_lat AS lat, stop_lon AS lon
+            FROM stops
+            WHERE stop_lat BETWEEN ?1 AND ?2 AND stop_lon BETWEEN ?3 AND ?4
+        `).bind(destinationBounds.minLat, destinationBounds.maxLat, destinationBounds.minLon, destinationBounds.maxLon)),
+    ]);
 
-    const stops = (result.results || []).map(stop => ({
-        ...stop,
-        name: fixMojibake(stop.stop_name),
-    }));
-    const nearest = (point, limit) => stops
+    const dedupeStops = (rows) => {
+        const seen = new Set();
+        const out = [];
+        for (const stop of rows || []) {
+            const id = String(stop.stop_id);
+            if (seen.has(id)) continue;
+            seen.add(id);
+            out.push({ ...stop, name: fixMojibake(stop.stop_name) });
+        }
+        return out;
+    };
+    const nearest = (rows, point, limit) => dedupeStops(rows)
         .map(stop => ({ ...stop, distance: distanceMeters(point, stop) }))
         .filter(stop => Number.isFinite(stop.distance) && stop.distance <= radiusMeters)
         .sort((a, b) => a.distance - b.distance)
         .slice(0, limit);
 
     return [
-        nearest(origin, BUS_ROUTE_ORIGIN_STOP_LIMIT),
-        nearest(destination, BUS_ROUTE_DESTINATION_STOP_LIMIT),
+        nearest(originRes.results, origin, BUS_ROUTE_ORIGIN_STOP_LIMIT),
+        nearest(destRes.results, destination, BUS_ROUTE_DESTINATION_STOP_LIMIT),
     ];
 }
 
 async function loadStopsForTrips(db, stats, tripIds) {
+    const uniqueIds = [...new Set((tripIds || []).filter(id => id !== null && id !== undefined).map(String))];
     const allStops = [];
-    for (let i = 0; i < tripIds.length; i += D1_MAX_PARAMS) {
-        const chunk = tripIds.slice(i, i + D1_MAX_PARAMS);
+    const missing = [];
+    for (const id of uniqueIds) {
+        const cached = lruGet(tripStopsMemo, id);
+        if (cached) allStops.push(...cached);
+        else missing.push(id);
+    }
+
+    for (let i = 0; i < missing.length; i += D1_MAX_PARAMS) {
+        const chunk = missing.slice(i, i + D1_MAX_PARAMS);
         const placeholders = chunk.map((_, index) => `?${index + 1}`).join(', ');
-        const rows = await withRangeFallback('stopRanges', () => runD1(stats, db.prepare(`
-            SELECT st.trip_id, st.stop_id, st.stop_sequence,
-                   s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon
-            FROM trip_stop_ranges g
-            JOIN stop_times st ON st.rowid BETWEEN g.lo AND g.hi AND st.trip_id = g.trip_id
-            JOIN stops s ON s.stop_id = st.stop_id
-            WHERE g.trip_id IN (${placeholders})
-            ORDER BY st.trip_id, st.stop_sequence
-        `).bind(...chunk)), () => runD1(stats, db.prepare(`
-            SELECT st.trip_id, st.stop_id, st.stop_sequence,
-                   s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon
-            FROM stop_times st
-            JOIN stops s ON s.stop_id = st.stop_id
-            WHERE st.trip_id IN (${placeholders})
-            ORDER BY st.trip_id, st.stop_sequence
-        `).bind(...chunk)));
-        allStops.push(...(rows.results || []).map(stop => ({
-            ...stop,
-            trip_id: String(stop.trip_id),
-            name: fixMojibake(stop.stop_name),
-        })));
+        const fetchedByTrip = new Map(chunk.map(id => [id, []]));
+
+        let loadedCompact = false;
+        if (d1Features.canonicalTripStops !== false) {
+            try {
+                const compactRes = await runD1(stats, db.prepare(`
+                    SELECT trip_id, stops_json
+                    FROM canonical_trip_stops
+                    WHERE trip_id IN (${placeholders})
+                `).bind(...chunk));
+                d1Features.canonicalTripStops = true;
+                for (const row of compactRes.results || []) {
+                    const tid = String(row.trip_id);
+                    const parsed = JSON.parse(row.stops_json || '[]');
+                    const mapped = parsed.map(item => {
+                        const cleanName = fixMojibake(item[2]);
+                        return {
+                            trip_id: tid,
+                            stop_id: String(item[0]),
+                            stop_sequence: Number(item[1]),
+                            stop_name: cleanName,
+                            name: cleanName,
+                            lat: Number(item[3]),
+                            lon: Number(item[4]),
+                        };
+                    });
+                    fetchedByTrip.set(tid, mapped);
+                }
+                loadedCompact = (compactRes.results || []).length > 0;
+            } catch (error) {
+                if (!/no such table|no such column/i.test(String(error?.message || error))) throw error;
+                d1Features.canonicalTripStops = false;
+            }
+        }
+
+        const stillMissing = loadedCompact
+            ? chunk.filter(id => (fetchedByTrip.get(id)?.length || 0) === 0)
+            : chunk;
+
+        if (stillMissing.length > 0) {
+            const missPlaceholders = stillMissing.map((_, index) => `?${index + 1}`).join(', ');
+            const rows = await withRangeFallback('stopRanges', () => runD1(stats, db.prepare(`
+                SELECT st.trip_id, st.stop_id, st.stop_sequence,
+                       s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon
+                FROM trip_stop_ranges g
+                JOIN stop_times st ON st.rowid BETWEEN g.lo AND g.hi AND st.trip_id = g.trip_id
+                JOIN stops s ON s.stop_id = st.stop_id
+                WHERE g.trip_id IN (${missPlaceholders})
+                ORDER BY st.trip_id, st.stop_sequence
+            `).bind(...stillMissing)), () => runD1(stats, db.prepare(`
+                SELECT st.trip_id, st.stop_id, st.stop_sequence,
+                       s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon
+                FROM stop_times st
+                JOIN stops s ON s.stop_id = st.stop_id
+                WHERE st.trip_id IN (${missPlaceholders})
+                ORDER BY st.trip_id, st.stop_sequence
+            `).bind(...stillMissing)));
+            for (const stop of rows.results || []) {
+                const tid = String(stop.trip_id);
+                const cleanName = fixMojibake(stop.stop_name);
+                if (!fetchedByTrip.has(tid)) fetchedByTrip.set(tid, []);
+                fetchedByTrip.get(tid).push({
+                    ...stop,
+                    trip_id: tid,
+                    stop_name: cleanName,
+                    name: cleanName,
+                });
+            }
+        }
+
+        for (const id of chunk) {
+            const list = fetchedByTrip.get(id) || [];
+            if (list.length > 0) lruSet(tripStopsMemo, id, list, MAX_TRIP_STOPS_MEMO);
+            allStops.push(...list);
+        }
     }
     return allStops;
 }
@@ -2114,12 +2476,17 @@ function formatDistance(meters) {
     return meters < 1000 ? `${meters} m` : `${(meters / 1000).toFixed(1)} km`;
 }
 
-async function resolveTrayectoRoute(db, stats, { rawTripId, linea, direction }) {
+async function resolveTrayectoRoute(request, ctx, db, version, stats, { rawTripId, linea, direction }) {
     const directionParam = Number.isInteger(direction) ? direction : null;
     const lineaParam = linea || null;
 
     if (rawTripId) {
         const cleanId = rawTripId.replaceAll('-', '');
+        const memoHit = lruGet(tripMetaMemo, rawTripId) || lruGet(tripMetaMemo, cleanId)
+            || parsedRouteCatalog?.value?.byTripId?.get(rawTripId)
+            || parsedRouteCatalog?.value?.byTripId?.get(cleanId);
+        if (memoHit) return memoHit;
+
         const route = await runD1First(stats, db.prepare(`
             SELECT t.trip_id, t.shape_id, r.route_short_name, t.trip_headsign, t.direction_id
             FROM trips t
@@ -2128,10 +2495,31 @@ async function resolveTrayectoRoute(db, stats, { rawTripId, linea, direction }) 
             ORDER BY (r.route_short_name = ?3) DESC, (t.direction_id = ?4) DESC
             LIMIT 1
         `).bind(rawTripId, cleanId, lineaParam, directionParam));
-        if (route) return route;
+        if (route) {
+            lruSet(tripMetaMemo, String(route.trip_id), route, MAX_TRIP_META_MEMO);
+            return route;
+        }
     }
 
     if (!lineaParam) return null;
+    // Evita full-scan de routes (~1.200 filas por llamada) usando el catálogo cacheado 24 h.
+    const catalog = await getRouteCatalog(request, ctx, db, version, stats);
+    if (catalog.rows.length > 0) {
+        const matches = catalog.byShortName.get(lineaParam) || [];
+        if (matches.length > 0) {
+            const preferred = directionParam !== null
+                ? (matches.find(item => Number(item.direction_id) === directionParam) || matches[0])
+                : matches[0];
+            return {
+                trip_id: preferred.trip_id,
+                shape_id: preferred.shape_id,
+                route_short_name: preferred.route_short_name,
+                trip_headsign: preferred.trip_headsign,
+                direction_id: preferred.direction_id,
+            };
+        }
+        return null;
+    }
     return runD1First(stats, db.prepare(`
         SELECT t.trip_id, t.shape_id, r.route_short_name, t.trip_headsign, t.direction_id
         FROM routes r
@@ -2142,11 +2530,11 @@ async function resolveTrayectoRoute(db, stats, { rawTripId, linea, direction }) 
     `).bind(lineaParam, directionParam));
 }
 
-async function loadTripDetail(db, routeData) {
+async function loadTripDetail(db, routeData, canonicalTripId = routeData.trip_id) {
     const stats = { rowsRead: 0 };
     const [shapes, stops] = await Promise.all([
         loadShapes(db, stats, [routeData.shape_id]),
-        loadStops(db, stats, routeData.trip_id),
+        loadStops(db, stats, canonicalTripId || routeData.trip_id),
     ]);
     return jsonEntry({
         info: { ...routeData, trip_headsign: fixMojibake(routeData.trip_headsign) },
@@ -2155,56 +2543,86 @@ async function loadTripDetail(db, routeData) {
     }, 200, stats);
 }
 
-// shape_ranges / trip_stop_ranges (migración 0002) guardan el rango de rowid de cada shape/trip:
-// permiten leer solo esas filas sin crear índices sobre tablas de millones de filas.
+// Orden de consulta de shapes: memoria del isolate -> shape_geoms (1 fila/shape) -> shape_ranges -> shapes.
 async function loadShapes(db, stats, shapeIds) {
     const ids = [...new Set(shapeIds.filter(id => id !== null && id !== undefined).map(String))];
-    const byShape = new Map(ids.map(id => [id, []]));
-    if (ids.length === 0) return byShape;
+    const byShape = new Map();
+    const missing = [];
+    for (const id of ids) {
+        const cached = lruGet(shapeMemo, id);
+        if (cached) byShape.set(id, cached);
+        else {
+            byShape.set(id, []);
+            missing.push(id);
+        }
+    }
+    if (missing.length === 0) return byShape;
 
-    for (let i = 0; i < ids.length; i += D1_MAX_PARAMS) {
-        const chunk = ids.slice(i, i + D1_MAX_PARAMS);
+    for (let i = 0; i < missing.length; i += D1_MAX_PARAMS) {
+        const chunk = missing.slice(i, i + D1_MAX_PARAMS);
         const placeholders = chunk.map((_, index) => `?${index + 1}`).join(', ');
-        const rows = await withRangeFallback('shapeRanges', () => runD1(stats, db.prepare(`
-            SELECT s.shape_id, s.shape_pt_lat AS lat, s.shape_pt_lon AS lon
-            FROM shape_ranges g
-            JOIN shapes s ON s.rowid BETWEEN g.lo AND g.hi AND s.shape_id = g.shape_id
-            WHERE g.shape_id IN (${placeholders})
-            ORDER BY s.shape_id, s.shape_pt_sequence
-        `).bind(...chunk)), () => runD1(stats, db.prepare(`
-            SELECT shape_id, shape_pt_lat AS lat, shape_pt_lon AS lon
-            FROM shapes
-            WHERE shape_id IN (${placeholders})
-            ORDER BY shape_id, shape_pt_sequence
-        `).bind(...chunk)));
+        let loadedCompact = false;
+        if (d1Features.shapeGeoms !== false) {
+            try {
+                const compactRes = await runD1(stats, db.prepare(`
+                    SELECT shape_id, coords
+                    FROM shape_geoms
+                    WHERE shape_id IN (${placeholders})
+                `).bind(...chunk));
+                d1Features.shapeGeoms = true;
+                for (const row of compactRes.results || []) {
+                    const sid = String(row.shape_id);
+                    const pts = JSON.parse(row.coords || '[]').map(pt => ({ lat: Number(pt[0]), lon: Number(pt[1]) }));
+                    byShape.set(sid, pts);
+                }
+                loadedCompact = (compactRes.results || []).length > 0;
+            } catch (error) {
+                if (!/no such table|no such column/i.test(String(error?.message || error))) throw error;
+                d1Features.shapeGeoms = false;
+            }
+        }
 
-        for (const row of rows.results || []) {
-            byShape.get(String(row.shape_id))?.push({ lat: row.lat, lon: row.lon });
+        const stillMissing = loadedCompact
+            ? chunk.filter(id => (byShape.get(id)?.length || 0) === 0)
+            : chunk;
+
+        if (stillMissing.length > 0) {
+            const missPlaceholders = stillMissing.map((_, index) => `?${index + 1}`).join(', ');
+            const rows = await withRangeFallback('shapeRanges', () => runD1(stats, db.prepare(`
+                SELECT s.shape_id, s.shape_pt_lat AS lat, s.shape_pt_lon AS lon
+                FROM shape_ranges g
+                JOIN shapes s ON s.rowid BETWEEN g.lo AND g.hi AND s.shape_id = g.shape_id
+                WHERE g.shape_id IN (${missPlaceholders})
+                ORDER BY s.shape_id, s.shape_pt_sequence
+            `).bind(...stillMissing)), () => runD1(stats, db.prepare(`
+                SELECT shape_id, shape_pt_lat AS lat, shape_pt_lon AS lon
+                FROM shapes
+                WHERE shape_id IN (${missPlaceholders})
+                ORDER BY shape_id, shape_pt_sequence
+            `).bind(...stillMissing)));
+
+            for (const row of rows.results || []) {
+                byShape.get(String(row.shape_id))?.push({ lat: row.lat, lon: row.lon });
+            }
+        }
+
+        for (const id of chunk) {
+            const pts = byShape.get(id);
+            if (pts && pts.length > 0) lruSet(shapeMemo, id, pts, MAX_SHAPE_MEMO);
         }
     }
     return byShape;
 }
 
 async function loadStops(db, stats, tripId) {
-    const rows = await withRangeFallback('stopRanges', () => runD1(stats, db.prepare(`
-        SELECT s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon, st.stop_sequence
-        FROM trip_stop_ranges g
-        JOIN stop_times st ON st.rowid BETWEEN g.lo AND g.hi AND st.trip_id = g.trip_id
-        JOIN stops s ON s.stop_id = st.stop_id
-        WHERE g.trip_id = ?1
-        ORDER BY st.stop_sequence
-    `).bind(tripId)), () => runD1(stats, db.prepare(`
-        SELECT s.stop_name, s.stop_lat AS lat, s.stop_lon AS lon, st.stop_sequence
-        FROM stop_times st
-        JOIN stops s ON s.stop_id = st.stop_id
-        WHERE st.trip_id = ?1
-        ORDER BY st.stop_sequence
-    `).bind(tripId)));
-
-    return (rows.results || []).map(row => {
-        const name = fixMojibake(row.stop_name);
-        return { stop_name: name, name, lat: row.lat, lon: row.lon, stop_sequence: row.stop_sequence };
-    });
+    const list = await loadStopsForTrips(db, stats, [String(tripId)]);
+    return list.map(row => ({
+        stop_name: row.name,
+        name: row.name,
+        lat: row.lat,
+        lon: row.lon,
+        stop_sequence: row.stop_sequence,
+    }));
 }
 
 async function withRangeFallback(feature, rangedQuery, plainQuery) {
@@ -2213,6 +2631,24 @@ async function withRangeFallback(feature, rangedQuery, plainQuery) {
             const result = await rangedQuery();
             d1Features[feature] = true;
             return result;
+        } catch (error) {
+            if (!/no such table|no such column/i.test(String(error?.message || error))) throw error;
+            d1Features[feature] = false;
+        }
+    }
+    return plainQuery();
+}
+
+// Variante segura para tablas compactas opcionales: si la tabla no existe o está vacía en mocks,
+// cae automáticamente a la consulta sobre tablas GTFS originales.
+async function withFeatureTable(feature, compactQuery, plainQuery) {
+    if (d1Features[feature] !== false) {
+        try {
+            const result = await compactQuery();
+            if ((result?.results?.length || 0) > 0 || d1Features[feature] === true) {
+                d1Features[feature] = true;
+                return result;
+            }
         } catch (error) {
             if (!/no such table|no such column/i.test(String(error?.message || error))) throw error;
             d1Features[feature] = false;

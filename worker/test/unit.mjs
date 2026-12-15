@@ -560,5 +560,86 @@ function SOFSE_BREAKER_MAX_CALLS() {
         JSON.stringify(titles));
 }
 
+// ─── Optimización D1: catálogo cacheado, tablas compactas y grilla de 55 m ───
+{
+    let routeCatalogQueries = 0;
+    let shapeGeomQueries = 0;
+    let compactStopsQueries = 0;
+    let canonicalStopTimesQueries = 0;
+
+    const fakeDb = {
+        prepare(sql) {
+            return {
+                bind(...params) {
+                    return {
+                        async all() {
+                            if (/FROM routes r/i.test(sql)) {
+                                routeCatalogQueries += 1;
+                                return {
+                                    results: [
+                                        { route_id: 'R60', route_short_name: '60A', trip_id: 'T60', shape_id: 'SH60', trip_headsign: 'A Tigre', direction_id: 0 },
+                                        { route_id: 'R152', route_short_name: '152A', trip_id: 'T152', shape_id: 'SH152', trip_headsign: 'A Retiro', direction_id: 0 },
+                                    ],
+                                    meta: { rows_read: 2 },
+                                };
+                            }
+                            if (/FROM shape_geoms/i.test(sql)) {
+                                shapeGeomQueries += 1;
+                                const geoms = {
+                                    SH60: '[[-34.60,-58.40],[-34.58,-58.40]]',
+                                    SH152: '[[-34.60,-58.40],[-34.59,-58.40],[-34.58,-58.40]]',
+                                };
+                                const out = params.filter(id => geoms[id]).map(id => ({ shape_id: id, coords: geoms[id] }));
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            if (/FROM canonical_trip_stops/i.test(sql)) {
+                                compactStopsQueries += 1;
+                                const stops = {
+                                    T152: '[["S1",1,"1000 CABILDO AV.",-34.60,-58.40],["S2",5,"3000 CABILDO AV.",-34.58,-58.40]]',
+                                };
+                                const out = params.filter(id => stops[id]).map(id => ({ trip_id: id, stops_json: stops[id] }));
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            if (/canonical_stop_times/i.test(sql)) {
+                                canonicalStopTimesQueries += 1;
+                                return {
+                                    results: [
+                                        { trip_id: 'T152', stop_id: 'S1', stop_sequence: 1, stop_name: '1000 CABILDO AV.', lat: -34.60, lon: -58.40, side: 'o' },
+                                        { trip_id: 'T152', stop_id: 'S2', stop_sequence: 5, stop_name: '3000 CABILDO AV.', lat: -34.58, lon: -58.40, side: 'd' },
+                                    ],
+                                    meta: { rows_read: 2 },
+                                };
+                            }
+                            return { results: [], meta: { rows_read: 0 } };
+                        },
+                    };
+                },
+            };
+        },
+    };
+
+    const worker = await freshWorker();
+    const env = { ...baseEnv, MY_FEED: fakeDb };
+
+    const l60 = await call(worker, '/buscar-linea?numero=60', {}, env);
+    const l152 = await call(worker, '/buscar-linea?numero=152', {}, env);
+    const tr152 = await call(worker, '/info-trayecto?linea=152A&direction=0', {}, env);
+    check('catálogo GTFS cacheado: 2 líneas + 1 fallback consultan routes/trips solo 1 vez',
+        l60.status === 200 && l152.status === 200 && tr152.status === 200 && routeCatalogQueries === 1,
+        `routeCatalogQueries=${routeCatalogQueries}`);
+    check('tablas compactas shape_geoms y canonical_trip_stops se usan automáticamente',
+        shapeGeomQueries >= 2 && compactStopsQueries === 1 && (await tr152.json()).stops?.length === 2,
+        `shapeGeoms=${shapeGeomQueries} compactStops=${compactStopsQueries}`);
+
+    const p1 = await call(worker, '/planificar-colectivo?origin_lat=-34.6001&origin_lon=-58.4001&destination_lat=-34.5801&destination_lon=-58.4001', {}, env);
+    const p2 = await call(worker, '/planificar-colectivo?origin_lat=-34.6002&origin_lon=-58.4002&destination_lat=-34.5802&destination_lon=-58.4002', {}, env);
+    check('planificar-colectivo usa canonical_stop_times, grilla 55 m (HIT con drift) y TTL 24 h',
+        p1.status === 200 && p2.status === 200
+        && canonicalStopTimesQueries >= 1
+        && p2.headers.get('x-worker-cache') === 'HIT'
+        && /max-age=86400\b/.test(p2.headers.get('cache-control') || ''),
+        `cache2=${p2.headers.get('x-worker-cache')} cc=${p2.headers.get('cache-control')}`);
+}
+
 console.log(failures === 0 ? '\nTodo OK' : `\n${failures} fallas`);
 process.exit(failures === 0 ? 0 : 1);

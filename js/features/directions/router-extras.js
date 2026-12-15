@@ -342,8 +342,10 @@ async function findBusRouteOptions(origin, destination) {
     if (typeof fetchAPI !== 'function') return useStaticFallback();
 
     const path = globalThis.APP_CONFIG?.PATHS?.busRoutePlan || '/planificar-colectivo';
-    const endpoint = `${path}?origin_lat=${encodeURIComponent(origin.lat)}&origin_lon=${encodeURIComponent(origin.lon)}`
-        + `&destination_lat=${encodeURIComponent(destination.lat)}&destination_lon=${encodeURIComponent(destination.lon)}`
+    // Redondear a grilla de ~55 m (0.0005°): coincide con la clave del Worker y habilita HITs en Workers Edge Cache.
+    const snapCoord = value => (Math.round(Number(value) * 2000) / 2000).toFixed(4);
+    const endpoint = `${path}?origin_lat=${encodeURIComponent(snapCoord(origin.lat))}&origin_lon=${encodeURIComponent(snapCoord(origin.lon))}`
+        + `&destination_lat=${encodeURIComponent(snapCoord(destination.lat))}&destination_lon=${encodeURIComponent(snapCoord(destination.lon))}`
         + `&max_walk=${getMaxWalkRadiusMeters()}`;
     const response = await fetchAPI(endpoint);
     if (!response?.success) return useStaticFallback();
@@ -359,8 +361,18 @@ async function findBusRouteOptions(origin, destination) {
             const normalized = normalizeBusRouteStopNames(route);
             const firstWalk = normalized.legs.find(leg => leg.mode === 'walk');
             const lastWalk = [...normalized.legs].reverse().find(leg => leg.mode === 'walk');
-            if (firstWalk) firstWalk.fromName = origin.label || 'Origen';
-            if (lastWalk) lastWalk.toName = destination.label || 'Destino';
+            if (firstWalk) {
+                firstWalk.fromName = origin.label || 'Origen';
+                if (Array.isArray(firstWalk.coords) && firstWalk.coords.length >= 2) {
+                    firstWalk.coords = [[origin.lat, origin.lon], ...firstWalk.coords.slice(1)];
+                }
+            }
+            if (lastWalk) {
+                lastWalk.toName = destination.label || 'Destino';
+                if (Array.isArray(lastWalk.coords) && lastWalk.coords.length >= 2) {
+                    lastWalk.coords = [...lastWalk.coords.slice(0, -1), [destination.lat, destination.lon]];
+                }
+            }
             return normalized;
         });
 

@@ -400,11 +400,13 @@ test('computeDirectionsRoutes incorpora colectivos devueltos por el Worker', asy
 
     const routes = await app.computeDirectionsRoutes(origin, destination);
     const busRoute = routes.find(r => r.type === 'bus');
-    assert.ok(requestedEndpoint.startsWith('/planificar-colectivo?origin_lat=-34.6037'));
-    assert.ok(requestedEndpoint.includes('destination_lat=-34.559'));
+    assert.ok(requestedEndpoint.startsWith('/planificar-colectivo?origin_lat=-34.6035&origin_lon=-58.3815'));
+    assert.ok(requestedEndpoint.includes('destination_lat=-34.5590&destination_lon=-58.4510'));
     assert.equal(busRoute?.title, 'Línea 60');
     assert.equal(busRoute?.legs[0].fromName, 'Obelisco');
+    assert.deepEqual(Array.from(busRoute?.legs[0].coords[0] || []), [origin.lat, origin.lon]);
     assert.equal(busRoute?.legs[2].toName, 'Belgrano');
+    assert.deepEqual(Array.from(busRoute?.legs[2].coords.at(-1) || []), [destination.lat, destination.lon]);
 });
 
 test('computeDirectionsRoutes prioriza un colectivo directo sobre una combinación', async () => {
