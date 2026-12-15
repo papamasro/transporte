@@ -1836,3 +1836,27 @@ test('syncRouteAfterWalkEnrichment sincroniza pasos, píldoras y formatDurationT
     assert.match(route.steps[0].text, /345 m/);
     assert.match(route.steps[0].text, /~4 min/);
 });
+
+test('calculateDirectionsRoutes no bloquea más de ~1.5 s cuando SOFSE demora en responder', async () => {
+    let resolveSlowSofse;
+    const slowPromise = new Promise(resolve => { resolveSlowSofse = resolve; });
+    const { app } = createDirectionsApp({}, {
+        setTimeout,
+        clearTimeout,
+        getAppPath: () => '/trenes/arribosLinea',
+        fetchAPI: async endpoint => {
+            if (endpoint.includes('/trenes/arribosLinea')) return slowPromise;
+            return { success: false };
+        }
+    });
+
+    app.directionsState.origin = { lat: -34.5920, lon: -58.3750, label: 'Retiro' };
+    app.directionsState.destination = { lat: -34.5590, lon: -58.4510, label: 'Belgrano C' };
+    const t0 = Date.now();
+    await app.calculateDirectionsRoutes();
+    const elapsed = Date.now() - t0;
+
+    assert.ok(app.directionsState.routes.some(r => r.type === 'train'), 'Debe devolver el tren sin quedarse esperando a SOFSE');
+    assert.ok(elapsed < 2500, `No debe bloquear indefinidamente (tardó ${elapsed} ms)`);
+    resolveSlowSofse({ success: false });
+});

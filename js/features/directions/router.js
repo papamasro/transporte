@@ -92,38 +92,60 @@ async function calculateDirectionsRoutes() {
         const routes = await computeRoutes(origin, destination);
         if (directionsState.routingRequestId !== routingId) return;
 
-        // Cargar arribos en tiempo real solo para las líneas de tren efectivamente recomendadas
+        // Cargar arribos en tiempo real para las líneas de tren recomendadas sin bloquear los resultados (>1.5 s sigue en segundo plano)
+        const noRealtimeLines = new Set(
+            (globalThis.APP_CONFIG?.FEATURES?.trainLinesWithoutRealtime || []).map(x => String(x).toUpperCase())
+        );
         const recommendedTrainLegs = routes
-            .flatMap(r => (r.legs || []).filter(l => l && l.mode === 'train'));
+            .flatMap(r => (r.legs || []).filter(l => l && l.mode === 'train'))
+            .filter(l => !l.lineId || !noRealtimeLines.has(String(l.lineId).toUpperCase()));
         if (recommendedTrainLegs.length > 0) {
-            if (typeof fetchAPI === 'function' && typeof getAppPath === 'function') {
-                const trainPath = getAppPath('trainLineArrivals', '/trenes/arribosLinea');
-                const trainLineIds = Array.from(new Set(recommendedTrainLegs.map(l => l.lineId).filter(Boolean)));
-                if (trainLineIds.length > 0) {
-                    await Promise.all(trainLineIds.map(l => fetchAPI(`${trainPath}?linea=${encodeURIComponent(l)}`)))
-                        .then(responses => {
-                            responses.forEach(res => {
-                                if (res?.success && typeof storeTrainLineArrivals === 'function') {
-                                    storeTrainLineArrivals(res.data);
-                                }
-                            });
-                        }).catch(() => {});
-                    if (directionsState.routingRequestId !== routingId) return;
+            const trainLivePromise = (async () => {
+                let updated = false;
+                if (typeof fetchAPI === 'function' && typeof getAppPath === 'function') {
+                    const trainPath = getAppPath('trainLineArrivals', '/trenes/arribosLinea');
+                    const trainLineIds = Array.from(new Set(recommendedTrainLegs.map(l => l.lineId).filter(Boolean)));
+                    if (trainLineIds.length > 0) {
+                        await Promise.all(trainLineIds.map(l => fetchAPI(`${trainPath}?linea=${encodeURIComponent(l)}`)))
+                            .then(responses => {
+                                responses.forEach(res => {
+                                    if (res?.success && typeof storeTrainLineArrivals === 'function') {
+                                        storeTrainLineArrivals(res.data);
+                                        updated = true;
+                                    }
+                                });
+                            }).catch(() => {});
+                    }
                 }
-            }
-            if (typeof getTrainArrivalsForStation === 'function') {
-                const missingTrainStations = recommendedTrainLegs
-                    .filter(leg => leg.boardStopId && !globalThis.cache?.trainArrivalsByStation?.[leg.boardStopId]?.data)
-                    .slice(0, 2);
-                if (missingTrainStations.length > 0) {
-                    await Promise.all(missingTrainStations.map(leg => {
-                        const st = globalThis.cache?.trainStatic?.stations?.[leg.boardStopId];
-                        if (!st) return Promise.resolve();
-                        return getTrainArrivalsForStation({ ...st, id: leg.boardStopId, lineId: leg.lineId }).catch(() => {});
-                    }));
-                    if (directionsState.routingRequestId !== routingId) return;
+                if (directionsState.routingRequestId !== routingId) return;
+                if (typeof getTrainArrivalsForStation === 'function') {
+                    const missingTrainStations = recommendedTrainLegs
+                        .filter(leg => leg.boardStopId && !globalThis.cache?.trainArrivalsByStation?.[leg.boardStopId]?.data)
+                        .slice(0, 2);
+                    if (missingTrainStations.length > 0) {
+                        await Promise.all(missingTrainStations.map(leg => {
+                            const st = globalThis.cache?.trainStatic?.stations?.[leg.boardStopId];
+                            if (!st) return Promise.resolve();
+                            return getTrainArrivalsForStation({ ...st, id: leg.boardStopId, lineId: leg.lineId })
+                                .then(data => { if (data) updated = true; })
+                                .catch(() => {});
+                        }));
+                    }
                 }
+                if (updated && directionsState.isOpen && directionsState.routingRequestId === routingId && directionsState.routes.length > 0) {
+                    refreshDirectionsTimings();
+                }
+            })().catch(() => {});
+
+            if (typeof setTimeout === 'function') {
+                await Promise.race([
+                    trainLivePromise,
+                    new Promise(resolve => setTimeout(resolve, 1500))
+                ]);
+            } else {
+                await trainLivePromise;
             }
+            if (directionsState.routingRequestId !== routingId) return;
         }
 
         if (routes.length > 0) {

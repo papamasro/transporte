@@ -194,12 +194,15 @@ function normalizeTrainStaticData(rawLines, rawStations) {
         if (lat === null || lon === null) return;
 
         const sofseStationId = toFiniteNumber(stationValue.sofseStationId);
+        // En el dataset KV, Haedo del Sarmiento figura como "M. J. Haedo Cabina Oeste" (playa de maniobras a 1.8 km).
+        const isHaedoSarmientoYard = /haedo\s+cabina\s+oeste/i.test(String(stationValue.name || ''));
 
         stations[stationId] = {
             ...stationValue,
             id: stationId,
-            lat,
-            lon,
+            name: isHaedoSarmientoYard ? 'Haedo' : stationValue.name,
+            lat: isHaedoSarmientoYard ? -34.645019 : lat,
+            lon: isHaedoSarmientoYard ? -58.591832 : lon,
             sofseStationId
         };
     });
