@@ -377,7 +377,7 @@ function acquireUserLocationOnce({
                     return;
                 }
                 if (accuracy !== null && accuracy > maxAcceptableAccuracy) {
-                    resolve({ ok: false, reason: 'imprecise', accuracy });
+                    resolve({ ok: false, reason: 'imprecise', lat, lon, accuracy });
                     return;
                 }
                 const precision = (accuracy === null || accuracy <= 180) ? 'exact' : 'approximate';
@@ -479,7 +479,11 @@ async function locateUser(options = {}) {
 
     const locateBtn = document.getElementById('map-locate-fab');
     locateBtn?.classList.add('is-loading');
-    const { promise } = acquireUserLocationOnce({ auto: false, timeoutMs: 12000 });
+    const { promise } = acquireUserLocationOnce({
+        auto: false,
+        timeoutMs: 12000,
+        maxAcceptableAccuracy: LOCATION_GPS_AUTO_MAX_ACCURACY_M
+    });
     let result;
     try {
         result = await promise;
@@ -487,11 +491,16 @@ async function locateUser(options = {}) {
         locateBtn?.classList.remove('is-loading');
     }
     if (!result.ok) {
+        if (result.reason === 'imprecise' && Number.isFinite(result.lat) && Number.isFinite(result.lon) && map) {
+            try {
+                moveMapTo(map, getVisibleMapCenter([result.lat, result.lon], 14), 14, { animate: true, duration: 0.8 });
+            } catch {}
+        }
         if (typeof showToast === 'function') {
             if (result.reason === 'insecure') {
                 showToast('El GPS requiere abrir la app por HTTPS o localhost.', { id: 'geo-warn' });
             } else if (result.reason === 'imprecise') {
-                showToast(`Ubicación poco precisa (±${_formatLocationAccuracy(result.accuracy)}). Tocá el mapa para marcarte.`, { id: 'geo-warn' });
+                showToast(`Ubicación aproximada (±${_formatLocationAccuracy(result.accuracy)}). Marcá tu punto exacto en el mapa.`, { id: 'geo-warn' });
             } else if (result.reason === 'denied') {
                 showToast('Sin permiso de ubicación. Activalo en el navegador o marcá tu punto en el mapa.', { id: 'geo-warn' });
             } else if (result.reason === 'outside-amba') {
@@ -505,6 +514,10 @@ async function locateUser(options = {}) {
         if (knownLocation) {
             const tooltipData = { coords: { latitude: knownLocation.lat, longitude: knownLocation.lon } };
             return applyUserLocation(knownLocation, tooltipData, false);
+        }
+        if (!options.skipRelocatePrompt && (result.reason === 'imprecise' || result.reason === 'denied' || result.reason === 'timeout' || result.reason === 'unavailable')
+            && typeof startRelocateUser === 'function') {
+            startRelocateUser();
         }
         return null;
     }

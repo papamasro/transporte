@@ -343,6 +343,15 @@ function confirmDirectionsOriginStep() {
         setFieldStatus('origin', 'Primero elegí dónde estás.', 'warning');
         return;
     }
+    const { lat, lon, label } = directionsState.origin;
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        const confirmed = { lat, lon, timestamp: Date.now(), ...(label && label !== 'Mi ubicación' ? { label } : {}) };
+        try {
+            if (globalThis.cache) globalThis.cache.userLocation = confirmed;
+            if (typeof persistUserLocation === 'function') persistUserLocation(confirmed);
+            if (typeof drawUserMarker === 'function') drawUserMarker(lat, lon);
+        } catch {}
+    }
     goToDirectionsStep('destination');
 }
 
@@ -540,25 +549,42 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
                 return;
             }
 
+            const pickHint = isTouchPointer()
+                ? 'Escribí tu dirección o tocá «Elegir en el mapa».'
+                : 'Escribí tu dirección o hacé clic en el mapa.';
             if (res?.reason === 'insecure') {
                 setFieldStatus('origin', 'GPS bloqueado sin HTTPS', 'warning');
             } else if (res?.reason === 'imprecise') {
-                setFieldStatus('origin', accText ? `Ubicación aproximada (±${accText})` : 'Ubicación aproximada', 'warning');
+                if (Number.isFinite(res.lat) && Number.isFinite(res.lon)) {
+                    centerMapOnDirectionsPoint(res.lat, res.lon, 14);
+                    if (typeof drawDirectionsApproxArea === 'function') {
+                        drawDirectionsApproxArea(res.lat, res.lon, res.accuracy);
+                    }
+                }
+                setFieldStatus('origin', accText
+                    ? `Ubicación aproximada (±${accText}). ${pickHint}`
+                    : `Ubicación aproximada. ${pickHint}`, 'warning');
             } else if (res?.reason === 'outside-amba') {
-                setFieldStatus('origin', 'Fuera de AMBA', 'warning');
+                setFieldStatus('origin', `Fuera de AMBA. ${pickHint}`, 'warning');
             } else if (res?.reason === 'denied') {
-                setFieldStatus('origin', 'Sin permiso de GPS', auto ? 'info' : 'warning');
+                setFieldStatus('origin', `Sin permiso de GPS. ${pickHint}`, auto ? 'info' : 'warning');
             } else {
-                setFieldStatus('origin', auto ? '' : 'No pudimos ubicarte', auto ? 'info' : 'warning');
+                setFieldStatus('origin', auto ? `No detectamos tu ubicación. ${pickHint}` : `No pudimos ubicarte. ${pickHint}`, 'warning');
+            }
+            if (!isMobileSheetViewport() && directionsState.step === 'origin') {
+                document.getElementById('directions-origin')?.focus?.({ preventScroll: true });
             }
             return;
         }
 
-        const locationPayload = { lat: res.lat, lon: res.lon, timestamp: Date.now() };
-        try {
-            if (globalThis.cache) globalThis.cache.userLocation = locationPayload;
-            if (typeof persistUserLocation === 'function') persistUserLocation(locationPayload);
-        } catch {}
+        const isApproximate = res.precision === 'approximate';
+        if (!isApproximate) {
+            const locationPayload = { lat: res.lat, lon: res.lon, timestamp: Date.now() };
+            try {
+                if (globalThis.cache) globalThis.cache.userLocation = locationPayload;
+                if (typeof persistUserLocation === 'function') persistUserLocation(locationPayload);
+            } catch {}
+        }
 
         directionsState.origin = {
             lat: res.lat,
@@ -568,9 +594,13 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
             accuracy: res.accuracy
         };
 
-        const isApproximate = res.precision === 'approximate';
         if (isApproximate) {
-            setFieldStatus('origin', '¿Es acá? Ubicación aproximada', 'warning');
+            const accText = (res?.accuracy && typeof formatLocationAccuracy === 'function')
+                ? formatLocationAccuracy(res.accuracy)
+                : (res?.accuracy ? `${Math.round(res.accuracy)} m` : '');
+            setFieldStatus('origin', accText
+                ? `¿Es acá? (±${accText}) Arrastrá el pin o escribí tu dirección y tocá Seguir.`
+                : '¿Es acá? Arrastrá el pin o escribí tu dirección y tocá Seguir.', 'warning');
         } else {
             setFieldStatus('origin', '✓ Te encontramos', 'success');
         }

@@ -4943,6 +4943,16 @@ html[data-map-theme="dark"] .ig-troubleshoot-summary {
     font-weight: 800;
 }
 
+.nearby-empty-actions {
+    margin-top: 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+.nearby-empty-actions .lp-btn {
+    width: 100%;
+}
+
 @media (min-width: 640px) {
     .install-guide-overlay {
         align-items: center;

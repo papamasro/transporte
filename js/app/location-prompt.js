@@ -347,7 +347,11 @@ function _requestPromptGPS({ auto = false } = {}) {
         }
         const maxAllowed = auto ? LOCATION_GPS_AUTO_MAX_ACCURACY_M : LOCATION_GPS_MAX_USABLE_ACCURACY_M;
         if (Number.isFinite(accuracy) && accuracy > maxAllowed) {
-            _setLocationPromptMessage(`Señal aproximada (±${_formatLocationAccuracy(accuracy)}). ${_lpMapAction()}.`, 'warning');
+            if (!_locationPrompt.picked && accuracy <= LOCATION_GPS_MAX_USABLE_ACCURACY_M) {
+                _centerMapOnPick(latitude, longitude, getPickZoomForAccuracy(accuracy));
+                _updatePickAccuracyCircle(latitude, longitude, accuracy);
+            }
+            _setLocationPromptMessage(`Señal aproximada (±${_formatLocationAccuracy(accuracy)}). ${_lpMapAction()} donde estás.`, 'warning');
             _syncLocationPromptUI();
             return;
         }
@@ -486,8 +490,8 @@ function locationPromptConfirm() {
     try { if (typeof announce === 'function') announce('Ubicación confirmada'); } catch {}
 
     try {
-        if (globalThis.nearbyState?.active && typeof refreshNearbyTransport === 'function') {
-            Promise.resolve(refreshNearbyTransport({ silent: true })).catch(() => {});
+        if ((globalThis.nearbyState?.active || globalThis.isNearbyPanelOpen) && typeof refreshNearbyTransport === 'function') {
+            Promise.resolve(refreshNearbyTransport({ silent: false, allowLocatePrompt: false })).catch(() => {});
         }
     } catch {}
 

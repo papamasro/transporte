@@ -249,3 +249,81 @@ test('persistUserLocation conserva la dirección (label) y openDirectionsPanel l
     assert.match(elements.get('directions-origin-status-text').textContent, /última ubicación guardada/i);
     assert.ok(Array.isArray(centered));
 });
+
+test('GPS aproximado (±2 km) sin ubicación guardada centra la zona, dibuja halo y guía al usuario sin guardar en localStorage', async () => {
+    const store = new Map();
+    let centered = null;
+    let approxHalo = null;
+    let inputFocused = false;
+    const elements = new Map();
+    const makeEl = id => {
+        const el = {
+            id,
+            value: '',
+            textContent: '',
+            innerHTML: '',
+            hidden: false,
+            disabled: false,
+            dataset: {},
+            style: {},
+            focus() { if (id === 'directions-origin') inputFocused = true; },
+            classList: { add() {}, remove() {}, toggle() {}, contains: () => false },
+            setAttribute() {},
+            removeAttribute() {},
+            addEventListener() {},
+            querySelector: () => null,
+            querySelectorAll: () => []
+        };
+        elements.set(id, el);
+        return el;
+    };
+    ['directions-panel', 'directions-origin', 'directions-dest', 'directions-origin-status', 'directions-origin-status-text'].forEach(makeEl);
+
+    const dirCtx = loadScripts(['js/shared/utils.js', 'js/features/directions.js'], {
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        localStorage: {
+            getItem: k => store.get(k) ?? null,
+            setItem: (k, v) => store.set(k, String(v)),
+            removeItem: k => store.delete(k)
+        },
+        document: {
+            readyState: 'complete',
+            getElementById: id => elements.get(id) || null,
+            addEventListener() {}
+        },
+        map: {
+            setView(coords) { centered = coords; },
+            getZoom: () => 14,
+            on() {},
+            off() {}
+        },
+        L: {
+            circle(coords, opts) {
+                approxHalo = { coords, radius: opts.radius };
+                return { addTo() { return this; } };
+            }
+        },
+        layers: { directionsRoute: { clearLayers() {} } },
+        cache: {},
+        getKnownUserLocation: () => null,
+        persistUserLocation: loc => store.set('persisted', JSON.stringify(loc)),
+        formatLocationAccuracy: m => `${(m / 1000).toFixed(1)} km`,
+        acquireUserLocationOnce: () => ({
+            promise: Promise.resolve({ ok: false, reason: 'imprecise', lat: -34.5602, lon: -58.4701, accuracy: 2000 }),
+            cancel() {}
+        })
+    });
+
+    await dirCtx.openDirectionsPanel({ autoLocate: true });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    assert.equal(dirCtx.directionsState.origin, null);
+    assert.equal(store.has('persisted'), false);
+    assert.deepEqual([...centered], [-34.5602, -58.4701]);
+    assert.equal(approxHalo?.radius, 2000);
+    assert.equal(inputFocused, true);
+    assert.match(elements.get('directions-origin-status-text').textContent, /Escribí tu dirección|clic en el mapa/i);
+});

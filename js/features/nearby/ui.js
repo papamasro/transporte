@@ -291,6 +291,20 @@ function buildNearbyEmptyHtml(radiusMeters) {
         </div>`;
 }
 
+function renderNearbyLocationRequired() {
+    const container = document.getElementById('nearby-container');
+    if (!container) return;
+    container.innerHTML = `
+        <div class="nearby-empty-state">
+            <p class="nearby-empty-title">Necesitamos saber dónde estás</p>
+            <p class="nearby-empty-text">Tu dispositivo no nos dio una ubicación exacta. Marcá tu punto en el mapa para ver las paradas cerca tuyo.</p>
+            <div class="nearby-empty-actions">
+                <button type="button" class="lp-btn lp-btn-primary" data-action="relocate-user">Marcar mi ubicación</button>
+                <button type="button" class="lp-btn lp-btn-secondary" data-action="nearby-area">Buscar en esta zona</button>
+            </div>
+        </div>`;
+}
+
 function buildNearbySkeletonHtml(rows = 4) {
     const row = '<div class="skeleton-row"><span class="skeleton-badge"></span><span class="skeleton-lines"><span></span><span></span></span><span class="skeleton-side"></span></div>';
     return `<div class="skeleton-list" aria-hidden="true">${row.repeat(rows)}</div>`;
@@ -573,5 +587,5 @@ async function activateNearbyFromLocation() {
     await refreshNearbyTransport({ allowLocatePrompt: false });
 }
 
-Object.assign(globalThis, { clampNearbyRadius, getNearbyRadius, getNearbyRadiusOptions, formatNearbyRadiusLabel, renderNearbyRadiusChips, getNearbySortMode, setNearbyRadius, setNearbySortMode, handleNearbyContainerClick, initNearbyControls, formatDistance, getEtaMinutes, getNearbyItemEtaMinutes, sortNearbyItems, formatNearbyEta, buildNearbyItemHtml, isNearbySectionOpen, buildNearbySectionHtml, buildNearbyLocationHintHtml, buildNearbyEmptyHtml, buildNearbySkeletonHtml, parseNearbyBusLine, formatNearbyBusMeta, buildNearbySections, renderNearbyDetails, closeNearbyPanel, openNearbyPanel, searchNearbyInMapArea, toggleNearbyPanel, activateNearbyFromLocation });
-export { clampNearbyRadius, getNearbyRadius, getNearbyRadiusOptions, formatNearbyRadiusLabel, renderNearbyRadiusChips, getNearbySortMode, setNearbyRadius, setNearbySortMode, handleNearbyContainerClick, initNearbyControls, formatDistance, getEtaMinutes, getNearbyItemEtaMinutes, sortNearbyItems, formatNearbyEta, buildNearbyItemHtml, isNearbySectionOpen, buildNearbySectionHtml, buildNearbyLocationHintHtml, buildNearbyEmptyHtml, buildNearbySkeletonHtml, parseNearbyBusLine, formatNearbyBusMeta, buildNearbySections, renderNearbyDetails, closeNearbyPanel, openNearbyPanel, searchNearbyInMapArea, toggleNearbyPanel, activateNearbyFromLocation };
+Object.assign(globalThis, { clampNearbyRadius, getNearbyRadius, getNearbyRadiusOptions, formatNearbyRadiusLabel, renderNearbyRadiusChips, getNearbySortMode, setNearbyRadius, setNearbySortMode, handleNearbyContainerClick, initNearbyControls, formatDistance, getEtaMinutes, getNearbyItemEtaMinutes, sortNearbyItems, formatNearbyEta, buildNearbyItemHtml, isNearbySectionOpen, buildNearbySectionHtml, buildNearbyLocationHintHtml, buildNearbyEmptyHtml, renderNearbyLocationRequired, buildNearbySkeletonHtml, parseNearbyBusLine, formatNearbyBusMeta, buildNearbySections, renderNearbyDetails, closeNearbyPanel, openNearbyPanel, searchNearbyInMapArea, toggleNearbyPanel, activateNearbyFromLocation });
+export { clampNearbyRadius, getNearbyRadius, getNearbyRadiusOptions, formatNearbyRadiusLabel, renderNearbyRadiusChips, getNearbySortMode, setNearbyRadius, setNearbySortMode, handleNearbyContainerClick, initNearbyControls, formatDistance, getEtaMinutes, getNearbyItemEtaMinutes, sortNearbyItems, formatNearbyEta, buildNearbyItemHtml, isNearbySectionOpen, buildNearbySectionHtml, buildNearbyLocationHintHtml, buildNearbyEmptyHtml, renderNearbyLocationRequired, buildNearbySkeletonHtml, parseNearbyBusLine, formatNearbyBusMeta, buildNearbySections, renderNearbyDetails, closeNearbyPanel, openNearbyPanel, searchNearbyInMapArea, toggleNearbyPanel, activateNearbyFromLocation };

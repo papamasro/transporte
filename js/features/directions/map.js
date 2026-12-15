@@ -60,6 +60,18 @@ function drawDirectionsPreviewMarkers({ fitBounds = false } = {}) {
 
     if (origin && typeof L?.marker === 'function') {
         points.push([origin.lat, origin.lon]);
+        if (Number.isFinite(origin.accuracy) && origin.accuracy > 180 && origin.accuracy <= 5000 && typeof L?.circle === 'function') {
+            L.circle([origin.lat, origin.lon], {
+                radius: origin.accuracy,
+                interactive: false,
+                color: '#6366f1',
+                weight: 1.5,
+                dashArray: '6, 6',
+                opacity: 0.65,
+                fillColor: '#6366f1',
+                fillOpacity: 0.1
+            }).addTo(layer);
+        }
         createDraggableDirectionsPin(origin.lat, origin.lon, 'origin', origin.label).addTo(layer);
     }
 
@@ -76,6 +88,23 @@ function drawDirectionsPreviewMarkers({ fitBounds = false } = {}) {
     }
 }
 
+
+function drawDirectionsApproxArea(lat, lon, accuracy) {
+    const layer = getDirectionsLayer();
+    if (!layer || !Number.isFinite(lat) || !Number.isFinite(lon) || typeof L?.circle !== 'function') return;
+    const radius = Math.min(5000, Math.max(250, Number(accuracy) || 1000));
+    layer.clearLayers();
+    L.circle([lat, lon], {
+        radius,
+        interactive: false,
+        color: '#f59e0b',
+        weight: 1.5,
+        dashArray: '6, 6',
+        opacity: 0.75,
+        fillColor: '#f59e0b',
+        fillOpacity: 0.08
+    }).addTo(layer);
+}
 
 function applyMapPickedPoint(field, lat, lon, { fromDrag = false } = {}) {
     if (typeof clearDirectionsAutoAdvance === 'function') clearDirectionsAutoAdvance();
@@ -749,5 +778,5 @@ function focusDirectionsFullRoute() {
     }
 }
 
-Object.assign(globalThis, { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute });
-export { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute };
+Object.assign(globalThis, { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute });
+export { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute };

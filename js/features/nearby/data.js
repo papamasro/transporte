@@ -115,8 +115,8 @@ async function getNearbyCenterPosition(options = {}) {
         nearbyNextGeolocationAttemptAt = Date.now() + NEARBY_GEO_RETRY_COOLDOWN_MS;
 
         try {
-            // Si el GPS falla, locateUser restaura la ubicación conocida (con su timestamp viejo).
-            const loc = toNearbyCenter(await locateUser({ autoActivateNearby: false, refreshNearby: false }));
+            // Si el GPS falla o es aproximado, locateUser restaura la ubicación conocida o devuelve null.
+            const loc = toNearbyCenter(await locateUser({ autoActivateNearby: false, refreshNearby: false, skipRelocatePrompt: true }));
             if (loc) {
                 const current = globalThis.cache?.userLocation;
                 if (isNearbyLocationFresh(current)) {
@@ -132,9 +132,7 @@ async function getNearbyCenterPosition(options = {}) {
 
     if (knownCenter) return { ...knownCenter, source: 'stale', timestamp: Number(known.timestamp) || null };
 
-    const mapCenter = getNearbyCenterFromMapFallback();
-    if (mapCenter) return { ...mapCenter, source: 'map' };
-    return null;
+    return { source: 'missing' };
 }
 
 function getSubteEtaInfo(station) {
@@ -715,6 +713,14 @@ async function resolveNearbyRefreshContext(requestId, allowLocatePrompt, previou
 
     if (!center) throw new Error('Sin ubicación disponible');
     if (!isCurrentNearbyRefresh(requestId)) return null;
+    if (center.source === 'missing') {
+        clearNearbyMapOverlay();
+        globalThis.nearbyState.active = false;
+        globalThis.nearbyState.lastResults = null;
+        if (typeof renderNearbyLocationRequired === 'function') renderNearbyLocationRequired();
+        if (typeof setMapStatusNearbyCount === 'function') setMapStatusNearbyCount(0, { loading: false });
+        return null;
+    }
 
     // "Buscar en esta zona" no mueve el mapa y con movimiento reducido el salto es instantáneo:
     // en ambos casos no hay animación que esperar para dibujar el círculo.
