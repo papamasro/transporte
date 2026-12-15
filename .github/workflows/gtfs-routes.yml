@@ -24,9 +24,11 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Tests del generador
+        id: generator_tests
         run: python3 -m unittest scripts/test_build_static_routes.py
 
       - name: Bajar GTFS y muestra en vivo
+        id: download
         shell: bash
         env:
           GCBA_CLIENT_ID: ${{ secrets.GCBA_CLIENT_ID }}
@@ -89,11 +91,13 @@ jobs:
 
       # Si el GTFS no corresponde al feed en vivo (route_id renumerados) no se publica.
       - name: Generar data/routes
+        id: generate
         run: |
           python3 scripts/build-static-routes.py --gtfs "$RUNNER_TEMP/gtfs.zip" \
             --realtime-sample "$RUNNER_TEMP/live.json" --min-exact-pct 90
 
       - name: Commitear si cambió
+        id: commit
         run: |
           git add data/routes
           if git diff --cached --quiet; then
@@ -104,3 +108,27 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "data: recorridos GTFS $(date -u +%Y-%m-%d)"
           git push
+
+      - name: Resumen del run (Step Summary)
+        if: always()
+        shell: bash
+        run: |
+          icon() {
+            case "$1" in
+              success) echo "✅" ;;
+              failure) echo "❌" ;;
+              skipped) echo "⏭️" ;;
+              cancelled) echo "🚫" ;;
+              *) echo "ℹ️" ;;
+            esac
+          }
+          {
+            echo "## Resumen — Recorridos GTFS (data/routes)"
+            echo ""
+            echo "| Etapa | Estado |"
+            echo "| --- | :---: |"
+            echo "| Tests del generador | $(icon "${{ steps.generator_tests.outcome }}") ${{ steps.generator_tests.outcome }} |"
+            echo "| Bajar GTFS y muestra en vivo | $(icon "${{ steps.download.outcome }}") ${{ steps.download.outcome }} |"
+            echo "| Generar data/routes | $(icon "${{ steps.generate.outcome }}") ${{ steps.generate.outcome }} |"
+            echo "| Commitear si cambió | $(icon "${{ steps.commit.outcome }}") ${{ steps.commit.outcome }} |"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

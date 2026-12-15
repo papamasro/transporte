@@ -34,28 +34,65 @@ jobs:
 
       # tailwind.css y main.css se versionan (GitHub Pages sirve el repo tal cual): tienen que estar regenerados.
       - name: CSS compilado al día
+        id: css
+        shell: bash
         run: |
-          npm run build:css
-          git diff --exit-code -- assets/styles/tailwind.css assets/styles/main.css || {
-            echo "::error::CSS desactualizado: correr 'npm run build:css' y commitear."
-            exit 1
-          }
+          set -o pipefail
+          {
+            npm run build:css
+            git diff --exit-code -- assets/styles/tailwind.css assets/styles/main.css || {
+              echo "::error::CSS desactualizado: correr 'npm run build:css' y commitear."
+              exit 1
+            }
+          } 2>&1 | tee "$RUNNER_TEMP/ci-css.log"
 
       - name: Sintaxis JS (node --check)
-        run: npm run check:js
+        id: js
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run check:js 2>&1 | tee "$RUNNER_TEMP/ci-js.log"
 
       - name: Tests unitarios del front
-        run: npm run test:unit
+        id: unit
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:unit 2>&1 | tee "$RUNNER_TEMP/ci-unit.log"
 
       # Sin dependencias: worker/test/unit.mjs solo usa módulos de Node (no hace falta wrangler).
       - name: Tests unitarios del worker
-        run: npm run test:worker
+        id: worker
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:worker 2>&1 | tee "$RUNNER_TEMP/ci-worker.log"
 
       - name: Instalar Chromium para Playwright
         run: npx playwright install --with-deps chromium
 
       - name: Tests e2e (Playwright, mobile + desktop)
-        run: npm run test:e2e
+        id: e2e
+        shell: bash
+        run: |
+          set -o pipefail
+          npm run test:e2e 2>&1 | tee "$RUNNER_TEMP/ci-e2e.log"
+
+      - name: Resumen del run (Step Summary)
+        if: always()
+        env:
+          OUTCOME_CSS: ${{ steps.css.outcome }}
+          OUTCOME_JS: ${{ steps.js.outcome }}
+          OUTCOME_UNIT: ${{ steps.unit.outcome }}
+          OUTCOME_WORKER: ${{ steps.worker.outcome }}
+          OUTCOME_E2E: ${{ steps.e2e.outcome }}
+          LOG_CSS: ${{ runner.temp }}/ci-css.log
+          LOG_JS: ${{ runner.temp }}/ci-js.log
+          LOG_UNIT: ${{ runner.temp }}/ci-unit.log
+          LOG_WORKER: ${{ runner.temp }}/ci-worker.log
+          LOG_E2E: ${{ runner.temp }}/ci-e2e.log
+          PLAYWRIGHT_JSON: test-results/results.json
+        run: node scripts/ci-summary.mjs
 
       - name: Subir reporte de Playwright
         if: failure()
