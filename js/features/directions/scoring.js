@@ -129,13 +129,26 @@ function getNearbySingleBusRoute(route, destination) {
     };
 }
 
-// Penaliza caminar frente a viajar en transporte (~1.2 min equivalentes por cuadra caminada)
-// para priorizar rutas más cómodas cuando los tiempos totales son parecidos.
+// Penaliza caminar (~1.2 min/cuadra) y transbordos en minutos equivalentes (Subte +8m, Tren/intermodal +12m, Colectivo +18m)
+// para preferir rutas directas a tiempos parecidos sin ocultar combinaciones mucho más rápidas.
+function getRouteTransferPenaltyMin(route) {
+    if (!route) return 0;
+    if (route.type === 'walk') {
+        return (Number(route.durationMin) || 0) > 20 ? 25 : 0;
+    }
+    const transfers = getRouteTransferCount(route);
+    if (transfers <= 0) return 0;
+    const transitModes = new Set((route.legs || []).filter(leg => leg.mode !== 'walk').map(leg => leg.mode));
+    if (transitModes.size === 1 && transitModes.has('subte')) return transfers * 8;
+    if (transitModes.has('bus')) return transfers * 18;
+    return transfers * 12;
+}
+
 function getRouteRankingScore(route) {
     const durationMin = Number(route?.durationMin) || 0;
-    if (route?.type === 'walk') return durationMin;
+    if (route?.type === 'walk') return durationMin + getRouteTransferPenaltyMin(route);
     const walkMeters = getRouteTotalWalkMeters(route);
-    return durationMin + (walkMeters / 100) * 1.2;
+    return durationMin + (walkMeters / 100) * 1.2 + getRouteTransferPenaltyMin(route);
 }
 
 function getRouteTransferCount(route) {
@@ -147,8 +160,8 @@ function getRouteTransferCount(route) {
 }
 
 function compareDirectionsRoutes(a, b) {
-    return getRouteTransferCount(a) - getRouteTransferCount(b)
-        || getRouteRankingScore(a) - getRouteRankingScore(b)
+    return getRouteRankingScore(a) - getRouteRankingScore(b)
+        || getRouteTransferCount(a) - getRouteTransferCount(b)
         || getRouteTotalWalkMeters(a) - getRouteTotalWalkMeters(b)
         || (Number(a?.durationMin) || 0) - (Number(b?.durationMin) || 0);
 }

@@ -367,5 +367,116 @@ function SOFSE_BREAKER_MAX_CALLS() {
         JSON.stringify({ directionId: busLeg?.directionId, approachCoords: busLeg?.approachCoords }));
 }
 
+// ─── /planificar-colectivo (transbordo espacial entre postes distintos <= 250 m) ─
+{
+    const stopsTable = [
+        { stop_id: 'O1', stop_name: '1000 CABILDO AV.', lat: -34.5624, lon: -58.4564 },
+        { stop_id: 'X1', stop_name: '2000 LIBERTADOR AV.', lat: -34.5580, lon: -58.4400 },
+        { stop_id: 'X2', stop_name: '2050 LIBERTADOR AV.', lat: -34.5588, lon: -58.4392 }, // ~115 m de X1
+        { stop_id: 'D1', stop_name: 'AEROPARQUE', lat: -34.5592, lon: -58.4156 },
+    ];
+    const tripStops = {
+        T1: [
+            { trip_id: 'T1', stop_id: 'O1', stop_sequence: 1, stop_name: '1000 CABILDO AV.', lat: -34.5624, lon: -58.4564 },
+            { trip_id: 'T1', stop_id: 'X1', stop_sequence: 5, stop_name: '2000 LIBERTADOR AV.', lat: -34.5580, lon: -58.4400 },
+        ],
+        T2: [
+            { trip_id: 'T2', stop_id: 'X2', stop_sequence: 2, stop_name: '2050 LIBERTADOR AV.', lat: -34.5588, lon: -58.4392 },
+            { trip_id: 'T2', stop_id: 'D1', stop_sequence: 8, stop_name: 'AEROPARQUE', lat: -34.5592, lon: -58.4156 },
+        ],
+    };
+    const boardByStop = {
+        O1: [{ trip_id: 'T1', stop_id: 'O1', stop_sequence: 1, shape_id: 'SH1', trip_headsign: 'A Retiro', direction_id: 0, route_short_name: '152A' }],
+        D1: [{ trip_id: 'T2', stop_id: 'D1', stop_sequence: 8, shape_id: 'SH2', trip_headsign: 'A Aeroparque', direction_id: 0, route_short_name: '37A' }],
+    };
+    const shapeRows = [
+        { shape_id: 'SH1', lat: -34.5624, lon: -58.4564 },
+        { shape_id: 'SH1', lat: -34.5580, lon: -58.4400 },
+        { shape_id: 'SH2', lat: -34.5588, lon: -58.4392 },
+        { shape_id: 'SH2', lat: -34.5592, lon: -58.4156 },
+    ];
+    const fakeDb = {
+        prepare(sql) {
+            return {
+                bind(...params) {
+                    return {
+                        async all() {
+                            if (/UNION ALL/i.test(sql)) return { results: [], meta: { rows_read: 0 } };
+                            if (/FROM stops\s+WHERE/i.test(sql)) return { results: stopsTable, meta: { rows_read: stopsTable.length } };
+                            if (/MIN\(st\.trip_id\)/i.test(sql)) {
+                                const out = params.flatMap(id => boardByStop[String(id)] || []);
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            if (/FROM trip_stop_ranges|FROM stop_times st/i.test(sql)) {
+                                const out = params.flatMap(id => tripStops[String(id)] || []);
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            if (/FROM shape_ranges|FROM shapes/i.test(sql)) {
+                                const allowed = new Set(params.map(String));
+                                const out = shapeRows.filter(r => allowed.has(String(r.shape_id)));
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            return { results: [], meta: { rows_read: 0 } };
+                        },
+                    };
+                },
+            };
+        },
+    };
+    const worker = await freshWorker();
+    const res = await call(
+        worker,
+        '/planificar-colectivo?origin_lat=-34.5624&origin_lon=-58.4564&destination_lat=-34.5592&destination_lon=-58.4156&max_walk=1000',
+        {},
+        { ...baseEnv, MY_FEED: fakeDb }
+    );
+    const body = await res.json();
+    const first = body.routes?.[0];
+    const busLegs = first?.legs?.filter(l => l.mode === 'bus') || [];
+    check('planificar-colectivo encuentra transbordo espacial entre paradas distintas (<= 250 m)',
+        res.status === 200 && busLegs.length === 2 && first?.title === 'Línea 152A + Línea 37A',
+        JSON.stringify({ title: first?.title, busLegs: busLegs.length }));
+}
+
+// ─── /buscar-linea (fallback de ramal 60A -> base 60) ────────────────────────
+{
+    const fakeDb = {
+        prepare(sql) {
+            return {
+                bind(...params) {
+                    return {
+                        async all() {
+                            if (/FROM routes r/i.test(sql)) {
+                                const pat = String(params[0] || '');
+                                if (pat.startsWith('60A')) return { results: [], meta: { rows_read: 0 } };
+                                return {
+                                    results: [{ route_id: 'R60', route_short_name: '60C', trip_id: 'T60C', shape_id: 'SH60C', trip_headsign: 'A Tigre' }],
+                                    meta: { rows_read: 1 },
+                                };
+                            }
+                            if (/FROM shape_ranges|FROM shapes/i.test(sql)) {
+                                return {
+                                    results: [
+                                        { shape_id: 'SH60C', lat: -34.60, lon: -58.38 },
+                                        { shape_id: 'SH60C', lat: -34.58, lon: -58.42 },
+                                    ],
+                                    meta: { rows_read: 2 },
+                                };
+                            }
+                            return { results: [], meta: { rows_read: 0 } };
+                        },
+                    };
+                },
+            };
+        },
+    };
+    const worker = await freshWorker();
+    const res = await call(worker, '/buscar-linea?numero=60A', {}, { ...baseEnv, MY_FEED: fakeDb });
+    const body = await res.json();
+    check('buscar-linea hace fallback al número base (60A -> 60) si el ramal exacto no existe en D1',
+        res.status === 200 && Array.isArray(body.recorridos) && body.recorridos.length === 1 && body.recorridos[0].route_short_name === '60C',
+        JSON.stringify(body.recorridos?.map(r => r.route_short_name)));
+}
+
 console.log(failures === 0 ? '\nTodo OK' : `\n${failures} fallas`);
 process.exit(failures === 0 ? 0 : 1);

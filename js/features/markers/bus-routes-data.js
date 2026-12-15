@@ -435,10 +435,19 @@ async function fetchLineSearchInfo(numero) {
     }
 
     const searchLinePath = getConfiguredPath('busSearchLine', '/buscar-linea');
-    const queryCandidates = Array.from(new Set([
+    const baseDigits = getStaticRouteFileBase(numero);
+    const seenCandidates = new Set();
+    const queryCandidates = [
         (numero || '').toString().trim(),
-        compactNumero
-    ].filter(Boolean)));
+        compactNumero,
+        baseDigits
+    ].filter(candidate => {
+        if (!candidate) return false;
+        const key = candidate.toLowerCase();
+        if (seenCandidates.has(key)) return false;
+        seenCandidates.add(key);
+        return true;
+    });
 
     for (const candidate of queryCandidates) {
         const response = await globalThis.fetchAPI(`${searchLinePath}?numero=${encodeURIComponent(candidate)}`);
@@ -453,7 +462,10 @@ async function fetchLineSearchInfo(numero) {
 
         if (!normalizedData) continue;
 
-        const recorridos = selectRecorridosForLine(normalizedData.recorridos, compactNumero);
+        let recorridos = selectRecorridosForLine(normalizedData.recorridos, compactNumero);
+        if (recorridos.length === 0 && baseDigits && baseDigits !== compactNumero) {
+            recorridos = selectRecorridosForLine(normalizedData.recorridos, baseDigits);
+        }
         if (recorridos.length === 0) continue;
 
         const lineData = { ...normalizedData, recorridos };

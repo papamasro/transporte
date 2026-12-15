@@ -7,6 +7,15 @@ function formatDistanceText(meters) {
     return `${(value / 1000).toFixed(1)} km`;
 }
 
+function formatDurationText(minutes) {
+    const value = Math.round(Number(minutes));
+    if (!Number.isFinite(value) || value < 0) return '-';
+    if (value < 60) return `${value} min`;
+    const hours = Math.floor(value / 60);
+    const rem = value % 60;
+    return rem === 0 ? `${hours} h` : `${hours} h ${rem} min`;
+}
+
 function formatLocationAccuracy(meters) {
     if (!Number.isFinite(meters) || meters <= 0) return '';
     if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km`;
@@ -48,11 +57,12 @@ function formatEtaMinutes(arrivalTime, referenceTs) {
 }
 
 globalThis.formatDistanceText = formatDistanceText;
+globalThis.formatDurationText = formatDurationText;
 globalThis.formatLocationAccuracy = formatLocationAccuracy;
 globalThis.parseBusLineParts = parseBusLineParts;
 globalThis.formatTimestamp = formatTimestamp;
 globalThis.formatDelay = formatDelay;
 globalThis.formatEtaMinutes = formatEtaMinutes;
 
-Object.assign(globalThis, { formatDistanceText, formatLocationAccuracy, parseBusLineParts, formatTimestamp, formatDelay, formatEtaMinutes });
-export { formatDistanceText, formatLocationAccuracy, parseBusLineParts, formatTimestamp, formatDelay, formatEtaMinutes };
+Object.assign(globalThis, { formatDistanceText, formatDurationText, formatLocationAccuracy, parseBusLineParts, formatTimestamp, formatDelay, formatEtaMinutes });
+export { formatDistanceText, formatDurationText, formatLocationAccuracy, parseBusLineParts, formatTimestamp, formatDelay, formatEtaMinutes };

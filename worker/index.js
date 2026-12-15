@@ -834,18 +834,26 @@ async function handleBuscarLinea(request, url, env, ctx, cors) {
 
 async function loadBuscarLinea(db, linea) {
     const stats = { rowsRead: 0 };
-    const pattern = `${escapeLike(linea)}%`;
-    const { results } = await runD1(stats, db.prepare(`
-        SELECT r.route_id, r.route_short_name, t.trip_id, t.shape_id, t.trip_headsign
-        FROM routes r
-        JOIN trips t ON t.route_id = r.route_id
-        WHERE r.route_short_name LIKE ?1 ESCAPE '\\'
-        GROUP BY t.shape_id
-    `).bind(pattern));
+    const runLookup = async (token) => {
+        const pattern = `${escapeLike(token)}%`;
+        const { results } = await runD1(stats, db.prepare(`
+            SELECT r.route_id, r.route_short_name, t.trip_id, t.shape_id, t.trip_headsign
+            FROM routes r
+            JOIN trips t ON t.route_id = r.route_id
+            WHERE r.route_short_name LIKE ?1 ESCAPE '\\'
+            GROUP BY t.shape_id
+        `).bind(pattern));
+        const queryToken = normalizeLineToken(token);
+        return (results || []).filter(row => matchesLineToken(normalizeLineToken(row.route_short_name), queryToken));
+    };
 
-    // Mismo criterio que el frontend (matchesLineToken): "60" incluye "60A" pero no "600".
-    const queryToken = normalizeLineToken(linea);
-    const ramales = (results || []).filter(row => matchesLineToken(normalizeLineToken(row.route_short_name), queryToken));
+    let ramales = await runLookup(linea);
+    if (ramales.length === 0) {
+        const baseDigits = normalizeLineToken(linea).match(/^\d+/)?.[0] || '';
+        if (baseDigits && baseDigits !== normalizeLineToken(linea)) {
+            ramales = await runLookup(baseDigits);
+        }
+    }
     const shapes = await loadShapes(db, stats, ramales.map(row => row.shape_id));
 
     const recorridos = ramales.map(row => ({
@@ -1209,7 +1217,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     const version = gtfsVersion(env);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v7:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v8:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(db, origin, destination, maxWalkMeters),
     });
@@ -1502,55 +1510,61 @@ function getFinalBusWalkDistance(route) {
     return Math.max(0, Number(finalWalk?.distanceMeters) || 0);
 }
 
+const BUS_TRANSFER_MAX_WALK_METERS = 250;
+const BUS_TRANSFER_GRID_LAT = 0.0023; // ~255 m
+const BUS_TRANSFER_GRID_LON = 0.0028; // ~255 m en lat -34.6
+
 async function loadBusTransferOptions(db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById, maxWalkMeters = 1000) {
-    const destinationStopIds = new Set(destinationStops.map(stop => String(stop.stop_id)));
+    const originStopById = new Map(originStops.map(stop => [String(stop.stop_id), stop]));
+    const destStopById = new Map(destinationStops.map(stop => [String(stop.stop_id), stop]));
+
+    // 1. Seleccionar los mejores viajes que pasan por origen (hasta 60, priorizando cercanía al origen)
     const primaryBoardings = [];
     const seenBoardings = new Set();
-
     for (const boarding of [...boardings].sort((a, b) =>
-        distanceMeters(origin, originStops.find(stop => String(stop.stop_id) === String(a.stop_id)) || origin)
-        - distanceMeters(origin, originStops.find(stop => String(stop.stop_id) === String(b.stop_id)) || origin))) {
-        const boardStop = originStops.find(stop => String(stop.stop_id) === String(boarding.stop_id));
+        (originStopById.get(String(a.stop_id))?.distance ?? Infinity)
+        - (originStopById.get(String(b.stop_id))?.distance ?? Infinity))) {
+        const boardStop = originStopById.get(String(boarding.stop_id));
         const key = `${boarding.trip_id}|${boarding.stop_id}|${boarding.stop_sequence}`;
         if (!boardStop || seenBoardings.has(key)) continue;
         seenBoardings.add(key);
         primaryBoardings.push({ boarding, boardStop });
         if (primaryBoardings.length >= 60) break;
     }
+    if (!primaryBoardings.length) return [];
 
-    const transferChoices = [];
-    const transferStopIds = new Set();
-    for (const { boarding, boardStop } of primaryBoardings) {
-        const stops = tripStopsById.get(String(boarding.trip_id)) || [];
-        const connectors = stops
-            .filter(stop => stop.stop_sequence > boarding.stop_sequence && !destinationStopIds.has(String(stop.stop_id)))
-            .sort((a, b) => distanceMeters(a, destination) - distanceMeters(b, destination))
-            .slice(0, 6);
-        for (const transferStop of connectors) {
-            const stopId = String(transferStop.stop_id);
-            if (!transferStopIds.has(stopId) && transferStopIds.size >= D1_MAX_PARAMS) continue;
-            transferStopIds.add(stopId);
-            transferChoices.push({ boarding, boardStop, transferStop, firstTripStops: stops });
-        }
-    }
-    if (!transferStopIds.size) return [];
-
-    const transferIds = [...transferStopIds];
-    const placeholders = transferIds.map((_, index) => `?${index + 1}`).join(', ');
-    const secondBoardingsResult = await runD1(stats, db.prepare(`
+    // 2. Meet-in-the-middle: consultar viajes que llegan a destinationStops (1 sola query)
+    const destStopIds = destinationStops.map(stop => String(stop.stop_id)).slice(0, D1_MAX_PARAMS);
+    if (!destStopIds.length) return [];
+    const destPlaceholders = destStopIds.map((_, index) => `?${index + 1}`).join(', ');
+    const destRowsResult = await runD1(stats, db.prepare(`
         SELECT MIN(st.trip_id) AS trip_id, st.stop_id, st.stop_sequence,
                t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name
         FROM stop_times st
         JOIN trips t ON t.trip_id = st.trip_id
         JOIN routes r ON r.route_id = t.route_id
-        WHERE st.stop_id IN (${placeholders})
+        WHERE st.stop_id IN (${destPlaceholders})
         GROUP BY t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name, st.stop_id, st.stop_sequence
-        LIMIT 500
-    `).bind(...transferIds));
-    const secondBoardings = secondBoardingsResult.results || [];
-    const secondTripIds = [...new Set(secondBoardings.map(row => String(row.trip_id)).filter(Boolean))].slice(0, 100);
-    if (!secondTripIds.length) return [];
+        LIMIT 250
+    `).bind(...destStopIds));
 
+    const rawDestArrivals = destRowsResult.results || [];
+    const bestArrivalByTrip = new Map();
+    for (const row of rawDestArrivals) {
+        const alightStop = destStopById.get(String(row.stop_id));
+        if (!alightStop) continue;
+        const tripId = String(row.trip_id);
+        const existing = bestArrivalByTrip.get(tripId);
+        if (!existing || alightStop.distance < existing.alightStop.distance) {
+            bestArrivalByTrip.set(tripId, { arrival: row, alightStop });
+        }
+    }
+    const destEntries = [...bestArrivalByTrip.values()]
+        .sort((a, b) => a.alightStop.distance - b.alightStop.distance)
+        .slice(0, 60);
+    if (!destEntries.length) return [];
+
+    const secondTripIds = destEntries.map(entry => String(entry.arrival.trip_id));
     const secondTripStops = await loadStopsForTrips(db, stats, secondTripIds);
     const secondStopsByTripId = new Map();
     for (const stop of secondTripStops) {
@@ -1559,54 +1573,105 @@ async function loadBusTransferOptions(db, stats, origin, destination, originStop
         secondStopsByTripId.get(tripId).push(stop);
     }
 
-    const secondBoardingsByStop = new Map();
-    for (const boarding of secondBoardings) {
-        const stopId = String(boarding.stop_id);
-        if (!secondBoardingsByStop.has(stopId)) secondBoardingsByStop.set(stopId, []);
-        secondBoardingsByStop.get(stopId).push(boarding);
+    // 3. Indexar espacialmente (celdas ~250 m) todas las paradas previas al destino del 2º colectivo
+    const grid = new Map();
+    const cellKey = (cx, cy) => `${cx}:${cy}`;
+    for (const { arrival, alightStop } of destEntries) {
+        const secondStops = secondStopsByTripId.get(String(arrival.trip_id)) || [];
+        const secondLine = fixMojibake(String(arrival.route_short_name || '').trim());
+        const secondBase = baseBusLineKey(secondLine);
+        if (!secondLine) continue;
+        for (const stop of secondStops) {
+            if (stop.stop_sequence >= arrival.stop_sequence) continue;
+            if (!Number.isFinite(stop.lat) || !Number.isFinite(stop.lon)) continue;
+            const cx = Math.floor(stop.lat / BUS_TRANSFER_GRID_LAT);
+            const cy = Math.floor(stop.lon / BUS_TRANSFER_GRID_LON);
+            const key = cellKey(cx, cy);
+            if (!grid.has(key)) grid.set(key, []);
+            grid.get(key).push({
+                arrival,
+                alightStop,
+                board2Stop: stop,
+                secondLine,
+                secondBase,
+                secondStops,
+            });
+        }
     }
 
-    const candidates = [];
-    const seenOptions = new Set();
-    for (const choice of transferChoices) {
-        const firstLine = fixMojibake(String(choice.boarding.route_short_name || '').trim());
-        for (const secondBoarding of secondBoardingsByStop.get(String(choice.transferStop.stop_id)) || []) {
-            const secondLine = fixMojibake(String(secondBoarding.route_short_name || '').trim());
-            if (!firstLine || !secondLine || secondLine === firstLine) continue;
+    // 4. Cruzar paradas posteriores al origen del 1º colectivo contra las 3×3 celdas vecinas (<= 250 m)
+    const bestByLinePair = new Map();
+    for (const { boarding, boardStop } of primaryBoardings) {
+        const firstLine = fixMojibake(String(boarding.route_short_name || '').trim());
+        const firstBase = baseBusLineKey(firstLine);
+        if (!firstLine) continue;
+        const firstStops = tripStopsById.get(String(boarding.trip_id)) || [];
+        const accessDistance = boardStop.distance;
 
-            const secondStops = secondStopsByTripId.get(String(secondBoarding.trip_id)) || [];
-            const alightCandidates = secondStops
-                .filter(stop => stop.stop_sequence > secondBoarding.stop_sequence
-                    && destinationStopIds.has(String(stop.stop_id)))
-                .sort((a, b) => distanceMeters(a, destination) - distanceMeters(b, destination))
-                .slice(0, 2);
+        for (const transferStop of firstStops) {
+            if (transferStop.stop_sequence <= boarding.stop_sequence) continue;
+            if (!Number.isFinite(transferStop.lat) || !Number.isFinite(transferStop.lon)) continue;
+            const cx = Math.floor(transferStop.lat / BUS_TRANSFER_GRID_LAT);
+            const cy = Math.floor(transferStop.lon / BUS_TRANSFER_GRID_LON);
 
-            for (const alightStop of alightCandidates) {
-                const accessDistance = distanceMeters(origin, choice.boardStop);
-                const egressDistance = distanceMeters(alightStop, destination);
-                if (accessDistance + egressDistance > maxWalkMeters) continue;
-                const optionKey = [
-                    firstLine, secondLine, choice.boardStop.stop_id, choice.transferStop.stop_id, alightStop.stop_id,
-                ].join('|');
-                if (seenOptions.has(optionKey)) continue;
-                seenOptions.add(optionKey);
-                candidates.push({
-                    ...choice,
-                    secondBoarding,
-                    secondStops,
-                    alightStop,
-                    estimatedDuration: Math.ceil(accessDistance * 1.25 / 80)
-                        + Math.ceil(distanceMeters(choice.boardStop, choice.transferStop) * 1.3 / 220)
-                        + 10
-                        + Math.ceil(distanceMeters(choice.transferStop, alightStop) * 1.3 / 220)
-                        + Math.ceil(egressDistance * 1.25 / 80),
-                });
+            for (let dx = -1; dx <= 1; dx += 1) {
+                for (let dy = -1; dy <= 1; dy += 1) {
+                    const bucket = grid.get(cellKey(cx + dx, cy + dy));
+                    if (!bucket) continue;
+                    for (const second of bucket) {
+                        if (second.secondBase === firstBase) continue;
+                        const transferWalk = String(transferStop.stop_id) === String(second.board2Stop.stop_id)
+                            ? 0
+                            : distanceMeters(transferStop, second.board2Stop);
+                        if (!Number.isFinite(transferWalk) || transferWalk > BUS_TRANSFER_MAX_WALK_METERS) continue;
+
+                        const egressDistance = second.alightStop.distance;
+                        if (accessDistance + transferWalk + egressDistance > maxWalkMeters) continue;
+
+                        const leg1Dist = distanceMeters(boardStop, transferStop);
+                        const leg2Dist = distanceMeters(second.board2Stop, second.alightStop);
+                        if (leg1Dist < 250 || leg2Dist < 250) continue;
+
+                        const estimatedDuration = Math.ceil(accessDistance * 1.25 / 80)
+                            + Math.ceil(leg1Dist * 1.3 / 220)
+                            + 10
+                            + (transferWalk >= 30 ? Math.ceil(transferWalk * 1.25 / 80) : 0)
+                            + Math.ceil(leg2Dist * 1.3 / 220)
+                            + Math.ceil(egressDistance * 1.25 / 80);
+
+                        const pairKey = `${firstBase}+${second.secondBase}`;
+                        const existing = bestByLinePair.get(pairKey);
+                        if (!existing || estimatedDuration < existing.estimatedDuration
+                            || (estimatedDuration === existing.estimatedDuration && transferWalk < existing.transferWalk)) {
+                            bestByLinePair.set(pairKey, {
+                                boarding,
+                                boardStop,
+                                transferStop,
+                                transferBoardStop: second.board2Stop,
+                                transferWalk,
+                                firstTripStops: firstStops,
+                                secondBoarding: {
+                                    ...second.arrival,
+                                    stop_id: second.board2Stop.stop_id,
+                                    stop_sequence: second.board2Stop.stop_sequence,
+                                },
+                                secondStops: second.secondStops,
+                                alightStop: {
+                                    ...second.alightStop,
+                                    stop_sequence: second.arrival.stop_sequence,
+                                },
+                                estimatedDuration,
+                            });
+                        }
+                    }
+                }
             }
         }
     }
 
-    candidates.sort((a, b) => a.estimatedDuration - b.estimatedDuration);
-    const shortlisted = candidates.slice(0, 30);
+    const candidates = [...bestByLinePair.values()].sort((a, b) => a.estimatedDuration - b.estimatedDuration);
+    const shortlisted = candidates.slice(0, 20);
+    if (!shortlisted.length) return [];
     const shapes = await loadShapes(db, stats, shortlisted.flatMap(option => [
         option.boarding.shape_id, option.secondBoarding.shape_id,
     ]));
@@ -1618,30 +1683,37 @@ async function loadBusTransferOptions(db, stats, origin, destination, originStop
 function buildBusTransferRouteOption(option, shapes, origin, destination) {
     const firstLine = fixMojibake(String(option.boarding.route_short_name || '').trim());
     const secondLine = fixMojibake(String(option.secondBoarding.route_short_name || '').trim());
-    const transferName = option.transferStop.name || option.transferStop.stop_name || 'parada de combinación';
+    const transferAlight = option.transferStop;
+    const transferBoard = option.transferBoardStop || option.transferStop;
+    const transferName = transferAlight.name || transferAlight.stop_name || 'parada de combinación';
+    const transferBoardName = transferBoard.name || transferBoard.stop_name || transferName;
     const firstShape = shapes.get(String(option.boarding.shape_id)) || [];
     const secondShape = shapes.get(String(option.secondBoarding.shape_id)) || [];
     const firstStart = nearestShapePointIndex(firstShape, option.boardStop);
-    const firstEnd = nearestShapePointIndex(firstShape, option.transferStop);
-    const secondStart = nearestShapePointIndex(secondShape, option.transferStop);
+    const firstEnd = nearestShapePointIndex(firstShape, transferAlight);
+    const secondStart = nearestShapePointIndex(secondShape, transferBoard);
     const secondEnd = nearestShapePointIndex(secondShape, option.alightStop);
     if (firstStart < 0 || firstEnd <= firstStart || secondStart < 0 || secondEnd <= secondStart) return null;
 
     const firstCoords = [
         [option.boardStop.lat, option.boardStop.lon],
         ...firstShape.slice(firstStart, firstEnd + 1).map(point => [point.lat, point.lon]),
-        [option.transferStop.lat, option.transferStop.lon],
+        [transferAlight.lat, transferAlight.lon],
     ];
     const secondCoords = [
-        [option.transferStop.lat, option.transferStop.lon],
+        [transferBoard.lat, transferBoard.lon],
         ...secondShape.slice(secondStart, secondEnd + 1).map(point => [point.lat, point.lon]),
         [option.alightStop.lat, option.alightStop.lon],
     ];
     const firstDistance = Math.round(pathLengthMeters(firstCoords));
     const secondDistance = Math.round(pathLengthMeters(secondCoords));
     const walkToMeters = Math.round(distanceMeters(origin, option.boardStop) * 1.25);
+    const walkTransferMeters = Math.round((Number.isFinite(option.transferWalk)
+        ? option.transferWalk
+        : distanceMeters(transferAlight, transferBoard)) * 1.25);
     const walkFromMeters = Math.round(distanceMeters(option.alightStop, destination) * 1.25);
     const walkToMinutes = Math.ceil(walkToMeters / 80);
+    const walkTransferMinutes = walkTransferMeters >= 30 ? Math.max(1, Math.ceil(walkTransferMeters / 80)) : 0;
     const walkFromMinutes = Math.ceil(walkFromMeters / 80);
     const firstMinutes = Math.max(3, Math.round(firstDistance / 220));
     const secondMinutes = Math.max(3, Math.round(secondDistance / 220));
@@ -1670,24 +1742,33 @@ function buildBusTransferRouteOption(option, shapes, origin, destination) {
         fromName: option.boardStop.name, toName: transferName, coords: firstCoords,
         stops: option.firstTripStops
             .filter(stop => stop.stop_sequence >= option.boarding.stop_sequence
-                && stop.stop_sequence <= option.transferStop.stop_sequence)
+                && stop.stop_sequence <= transferAlight.stop_sequence)
             .map(stop => ({
                 name: stop.name, lat: stop.lat, lon: stop.lon,
                 role: String(stop.stop_id) === String(option.boarding.stop_id) ? 'board'
-                    : String(stop.stop_id) === String(option.transferStop.stop_id) ? 'alight' : undefined,
+                    : String(stop.stop_id) === String(transferAlight.stop_id) ? 'alight' : undefined,
             })),
     });
     steps.push({ icon: '🚌', text: `Tomar Línea ${firstLine} en ${option.boardStop.name} y bajar en ${transferName} (~${firstMinutes} min)` });
     summaryPills.push({ icon: '🚌', text: `Línea ${firstLine}`, color: '#f59e0b' });
 
+    if (walkTransferMeters >= 30) {
+        legs.push({
+            mode: 'walk', distanceMeters: walkTransferMeters, durationMin: walkTransferMinutes,
+            fromName: transferName, toName: transferBoardName,
+            coords: [[transferAlight.lat, transferAlight.lon], [transferBoard.lat, transferBoard.lon]],
+        });
+        steps.push({ icon: '🚶', text: `Caminar ${formatDistance(walkTransferMeters)} hasta ${transferBoardName} (~${walkTransferMinutes} min)` });
+    }
+
     const secondDirectionId = parseDirectionId(option.secondBoarding.direction_id);
-    const secondApproachCoords = buildBusApproachCoords(secondShape, secondStart, option.transferStop);
+    const secondApproachCoords = buildBusApproachCoords(secondShape, secondStart, transferBoard);
     legs.push({
         mode: 'bus', lineName: `Línea ${secondLine}`, durationMin: secondMinutes,
         distanceMeters: secondDistance, headsign: fixMojibake(option.secondBoarding.trip_headsign || ''),
         ...(secondDirectionId !== null ? { directionId: secondDirectionId } : {}),
         ...(secondApproachCoords.length >= 2 ? { approachCoords: secondApproachCoords } : {}),
-        fromName: transferName, toName: option.alightStop.name, coords: secondCoords,
+        fromName: transferBoardName, toName: option.alightStop.name, coords: secondCoords,
         stops: option.secondStops
             .filter(stop => stop.stop_sequence >= option.secondBoarding.stop_sequence
                 && stop.stop_sequence <= option.alightStop.stop_sequence)
@@ -1697,7 +1778,7 @@ function buildBusTransferRouteOption(option, shapes, origin, destination) {
                     : String(stop.stop_id) === String(option.alightStop.stop_id) ? 'alight' : undefined,
             })),
     });
-    steps.push({ icon: '🔁', text: `En ${transferName}, combinar con Línea ${secondLine} hacia ${option.alightStop.name}` });
+    steps.push({ icon: '🔁', text: `En ${transferBoardName}, combinar con Línea ${secondLine} hacia ${option.alightStop.name}` });
     summaryPills.push({ icon: '🚌', text: `Línea ${secondLine}`, color: '#f59e0b' });
 
     if (walkFromMeters >= 30) {
@@ -1714,8 +1795,8 @@ function buildBusTransferRouteOption(option, shapes, origin, destination) {
         id: `bus-transfer-${option.boarding.trip_id}-${option.secondBoarding.trip_id}-${option.alightStop.stop_id}`,
         type: 'bus',
         title: linePair,
-        durationMin: walkToMinutes + firstMinutes + secondMinutes + walkFromMinutes + 10,
-        distanceMeters: walkToMeters + firstDistance + secondDistance + walkFromMeters,
+        durationMin: walkToMinutes + firstMinutes + walkTransferMinutes + secondMinutes + walkFromMinutes + 10,
+        distanceMeters: walkToMeters + firstDistance + walkTransferMeters + secondDistance + walkFromMeters,
         summaryPills,
         legs,
         steps,

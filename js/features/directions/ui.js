@@ -894,13 +894,19 @@ function renderDirectionsResults() {
 
     const routes = directionsState.routes;
     if (!routes || routes.length === 0) {
-        container.innerHTML = `
-            <p class="directions-empty">No encontramos rutas dentro de ${directionsState.walkBlocks} cuadras a pie. Probá subir el límite de cuadras arriba.</p>
-        `;
+        const { origin, destination } = directionsState;
+        const distM = (origin && destination && typeof haversineMeters === 'function')
+            ? haversineMeters(origin.lat, origin.lon, destination.lat, destination.lon)
+            : 0;
+        const longHint = distM > 6000
+            ? 'No encontramos una ruta directa en transporte público para este trayecto. Probá subir el límite de cuadras arriba o elegir un punto intermedio.'
+            : `No encontramos rutas dentro de ${directionsState.walkBlocks} cuadras a pie. Probá subir el límite de cuadras arriba.`;
+        container.innerHTML = `<p class="directions-empty">${longHint}</p>`;
         return;
     }
 
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
+    const fmtDur = typeof formatDurationText === 'function' ? formatDurationText : m => `${m} min`;
     const nowMs = Date.now();
     const headerHtml = `
         <div class="dir-options-header">
@@ -933,7 +939,7 @@ function renderDirectionsResults() {
                 </div>
                 <div class="card-header-row">
                     <div class="card-duration-wrap">
-                        <span class="card-duration">⏱️ ${route.durationMin} min</span>
+                        <span class="card-duration">⏱️ ${safeHtml(fmtDur(route.durationMin))}</span>
                         <span class="card-distance">(${formatDistanceText(route.distanceMeters)})</span>
                     </div>
                     <span class="dir-walk-pill">🚶 ${safeHtml(walkSummary)}</span>
@@ -975,6 +981,7 @@ function renderSelectedRouteDetail(route, index) {
     if (!container || !route) return;
 
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
+    const fmtDur = typeof formatDurationText === 'function' ? formatDurationText : m => `${m} min`;
     const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
     const timing = computeRouteDepartureTiming(route, Date.now());
     route._timing = timing;
@@ -1015,7 +1022,7 @@ function renderSelectedRouteDetail(route, index) {
                 </div>
                 <div class="card-header-row">
                     <div class="card-duration-wrap">
-                        <span class="card-duration">⏱️ ${route.durationMin} min</span>
+                        <span class="card-duration">⏱️ ${safeHtml(fmtDur(route.durationMin))}</span>
                         <span class="card-distance">(${formatDistanceText(route.distanceMeters)})</span>
                     </div>
                     <span class="dir-walk-pill">🚶 ${safeHtml(walkSummary)}</span>

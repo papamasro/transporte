@@ -1648,3 +1648,191 @@ test('subte muestra etiqueta ETA en vivo sobre la estación y bici resalta recor
     assert.ok(bikeTooltips.some(t => t.includes('Devolvés bici:')));
     assert.ok(polylines.some(p => p.opts?.color === '#10b981' && p.opts?.weight === 6));
 });
+
+test('no recomienda bucle de Subte en viajes muy cortos (0 m o < 400 m)', async () => {
+    const { app } = createDirectionsApp({
+        subteStatic: {
+            lines: {
+                LineaA: { short: 'A', color: '#0072ce', stationIds: ['A1', 'A2', 'A3'] },
+                LineaD: { short: 'D', color: '#008033', stationIds: ['D1', 'D2', 'D3'] }
+            },
+            stations: {
+                A1: { name: 'Perú', lat: -34.6085, lon: -58.3748 },
+                A2: { name: 'Piedras', lat: -34.6089, lon: -58.3790 },
+                A3: { name: 'Lima', lat: -34.6091, lon: -58.3822 },
+                D1: { name: 'Catedral', lat: -34.6076, lon: -58.3742 },
+                D2: { name: '9 de Julio', lat: -34.6043, lon: -58.3802 },
+                D3: { name: 'Tribunales', lat: -34.6018, lon: -58.3845 }
+            }
+        }
+    });
+
+    const samePointRoutes = await app.computeDirectionsRoutes(
+        { lat: -34.6037, lon: -58.3816, label: 'Obelisco' },
+        { lat: -34.6037, lon: -58.3816, label: 'Obelisco' }
+    );
+    assert.equal(samePointRoutes.length, 1);
+    assert.equal(samePointRoutes[0].type, 'walk');
+
+    const shortRoutes = await app.computeDirectionsRoutes(
+        { lat: -34.6037, lon: -58.3816, label: 'Obelisco' },
+        { lat: -34.6042, lon: -58.3810, label: 'Obelisco 60m' }
+    );
+    assert.ok(!shortRoutes.some(r => r.type === 'subte'), 'No debe sugerir subte para 60 metros');
+});
+
+test('conecta ramales particionados de tren (Mitre Retiro -> Tigre y Roca Constitución -> Ezeiza)', async () => {
+    const { app } = createDirectionsApp({
+        subteStatic: { lines: {}, stations: {} },
+        trainStatic: {
+            lines: {
+                MITRE4: { name: 'Mitre', short: 'Mitre', color: '#ef4444', stationIds: ['M_RET', 'M_3FEB', 'M_BELR'] },
+                MITRE2: { name: 'Mitre', short: 'Mitre', color: '#06b6d4', stationIds: ['M_EMPALME', 'M_BELC', 'M_TIGRE'] },
+                ROCA8: { name: 'Roca', short: 'Roca', color: '#84cc16', stationIds: ['R_CONST', 'R_KOST', 'R_QUIL'] },
+                ROCA1: { name: 'Roca', short: 'Roca', color: '#6366f1', stationIds: ['R_LOMAS', 'R_LANUS', 'R_YRI'] },
+                ROCA6: { name: 'Roca', short: 'Roca', color: '#ec4899', stationIds: ['R_TEMP', 'R_BOSQ'] },
+                ROCA3: { name: 'Roca', short: 'Roca', color: '#22c55e', stationIds: ['R_TURD', 'R_EZE'] }
+            },
+            stations: {
+                M_RET: { name: 'Retiro', lat: -34.5908, lon: -58.3751 },
+                M_3FEB: { name: '3 de Febrero', lat: -34.5724, lon: -58.4237 },
+                M_BELR: { name: 'Belgrano R', lat: -34.5681, lon: -58.4648 },
+                M_EMPALME: { name: 'Empalme Maldonado', lat: -34.5676, lon: -58.4133 },
+                M_BELC: { name: 'Belgrano C', lat: -34.5586, lon: -58.4496 },
+                M_TIGRE: { name: 'Tigre', lat: -34.4236, lon: -58.5817 },
+                R_CONST: { name: 'Plaza Constitución', lat: -34.6290, lon: -58.3804 },
+                R_KOST: { name: 'Darío Santillán y Maximiliano Kosteki', lat: -34.6619, lon: -58.3746 },
+                R_QUIL: { name: 'Quilmes', lat: -34.7244, lon: -58.2607 },
+                R_YRI: { name: 'Hipólito Yrigoyen', lat: -34.6536, lon: -58.3787 },
+                R_LANUS: { name: 'Lanús', lat: -34.7077, lon: -58.3914 },
+                R_LOMAS: { name: 'Lomas de Zamora', lat: -34.7606, lon: -58.3976 },
+                R_TEMP: { name: 'Temperley', lat: -34.7757, lon: -58.3967 },
+                R_BOSQ: { name: 'Bosques', lat: -34.8150, lon: -58.2290 },
+                R_TURD: { name: 'Turdera', lat: -34.7951, lon: -58.4080 },
+                R_EZE: { name: 'Ezeiza', lat: -34.8540, lon: -58.5229 }
+            }
+        }
+    });
+
+    const mitreRoutes = await app.computeDirectionsRoutes(
+        { lat: -34.5914, lon: -58.3746, label: 'Retiro' },
+        { lat: -34.4243, lon: -58.5816, label: 'Tigre' }
+    );
+    const mitre = mitreRoutes.find(r => r.type === 'train');
+    assert.ok(mitre, 'Debe encontrar Tren Mitre de Retiro a Tigre');
+    assert.equal(mitre.title, 'Mitre');
+
+    const rocaRoutes = await app.computeDirectionsRoutes(
+        { lat: -34.6278, lon: -58.3806, label: 'Constitución' },
+        { lat: -34.8535, lon: -58.5227, label: 'Ezeiza' }
+    );
+    const roca = rocaRoutes.find(r => r.type === 'train');
+    assert.ok(roca, 'Debe encontrar Tren Roca de Constitución a Ezeiza');
+    assert.equal(roca.title, 'Roca');
+});
+
+test('encuentra combinación intermodal Tren + Subte para viaje GBA -> CABA y oculta caminatas > 60 min', async () => {
+    const { app } = createDirectionsApp({
+        subteStatic: {
+            lines: {
+                LineaH: { short: 'H', color: '#fec300', stationIds: ['H_ONCE', 'H_LASHERAS'] }
+            },
+            stations: {
+                H_ONCE: { name: 'Once', lat: -34.6095, lon: -58.4062 },
+                H_LASHERAS: { name: 'Las Heras', lat: -34.5874, lon: -58.3974 }
+            }
+        },
+        trainStatic: {
+            lines: {
+                SARMIENTO1: { name: 'Sarmiento', short: 'Sarmiento', color: '#009ee2', stationIds: ['S_ONCE', 'S_MORON'] }
+            },
+            stations: {
+                S_ONCE: { name: 'Once', lat: -34.6083, lon: -58.4075 },
+                S_MORON: { name: 'Morón', lat: -34.6487, lon: -58.6212 }
+            }
+        }
+    });
+
+    const routes = await app.computeDirectionsRoutes(
+        { lat: -34.6487, lon: -58.6212, label: 'Morón' },
+        { lat: -34.5875, lon: -58.3970, label: 'Recoleta' }
+    );
+    assert.ok(routes.some(r => r.id.startsWith('intermodal-train-subte')), 'Debe sugerir Tren Sarmiento + Subte H');
+    assert.ok(!routes.some(r => r.type === 'walk'), 'No debe sugerir caminar > 60 min');
+});
+
+test('ranking prioriza combinación de Subte mucho más rápida que colectivo o Ecobici directos', () => {
+    const { app } = createDirectionsApp();
+    const subteCombo = {
+        id: 'subte-transfer-H-B',
+        type: 'subte',
+        title: 'Subte Líneas H y B',
+        durationMin: 36,
+        legs: [
+            { mode: 'walk', distanceMeters: 200 },
+            { mode: 'subte', lineName: 'Línea H' },
+            { mode: 'subte', lineName: 'Línea B' },
+            { mode: 'walk', distanceMeters: 200 }
+        ]
+    };
+    const slowBus = {
+        id: 'bus-65',
+        type: 'bus',
+        title: 'Línea 65A',
+        durationMin: 60,
+        legs: [
+            { mode: 'walk', distanceMeters: 250 },
+            { mode: 'bus', lineName: 'Línea 65A' },
+            { mode: 'walk', distanceMeters: 200 }
+        ]
+    };
+    const slowBike = {
+        id: 'ecobici',
+        type: 'bike',
+        title: 'Ecobici',
+        durationMin: 74,
+        legs: [
+            { mode: 'walk', distanceMeters: 200 },
+            { mode: 'bike' },
+            { mode: 'walk', distanceMeters: 200 }
+        ]
+    };
+    const ranked = app.selectTopDirectionsRoutes([slowBike, slowBus, subteCombo], 3);
+    assert.equal(ranked[0].id, 'subte-transfer-H-B');
+});
+
+test('syncRouteAfterWalkEnrichment sincroniza pasos, píldoras y formatDurationText formatea horas', () => {
+    const { app } = createDirectionsApp();
+    assert.equal(app.formatDurationText(45), '45 min');
+    assert.equal(app.formatDurationText(60), '1 h');
+    assert.equal(app.formatDurationText(75), '1 h 15 min');
+
+    const route = {
+        id: 'bus-59',
+        type: 'bus',
+        durationMin: 35,
+        distanceMeters: 5000,
+        summaryPills: [
+            { icon: '🚶', text: '3m', color: '#64748b' },
+            { icon: '🚌', text: 'Línea 59A', color: '#4f46e5' },
+            { icon: '🚶', text: '2m', color: '#64748b' }
+        ],
+        legs: [
+            { mode: 'walk', distanceMeters: 194, durationMin: 3 },
+            { mode: 'bus', lineName: 'Línea 59A', distanceMeters: 4658, durationMin: 25 },
+            { mode: 'walk', distanceMeters: 148, durationMin: 2 }
+        ],
+        steps: [
+            { icon: '🚶', text: 'Caminar 194 m (~3 min) hasta Lavalle 1059' },
+            { icon: '🚌', text: 'Tomar Línea 59A' },
+            { icon: '🚶', text: 'Caminar 148 m (~2 min) hasta destino' }
+        ]
+    };
+
+    app.syncRouteAfterWalkEnrichment(route, 0, 345);
+    assert.equal(route.legs[0].distanceMeters, 345);
+    assert.equal(route.legs[0].durationMin, 4);
+    assert.equal(route.summaryPills[0].text, '4m');
+    assert.match(route.steps[0].text, /345 m/);
+    assert.match(route.steps[0].text, /~4 min/);
+});

@@ -805,6 +805,19 @@ function startDirectionsTimingLoop() {
     directionsState.timingRefreshTimer = timer;
 }
 
+function syncWalkStepText(step, newDist, newDur) {
+    if (!step || typeof step.text !== 'string') return;
+    const distLabel = formatDistanceText(newDist);
+    let text = step.text;
+    if (/\b\d+(?:[.,]\d+)?\s*(?:km|m)\b/i.test(text)) {
+        text = text.replace(/\b\d+(?:[.,]\d+)?\s*(?:km|m)\b/i, distLabel);
+    }
+    if (/\(~?\d+\s*min\)/i.test(text)) {
+        text = text.replace(/\(~?\d+\s*min\)/i, `(~${newDur} min)`);
+    }
+    step.text = text;
+}
+
 function syncRouteAfterWalkEnrichment(route, walkLegIndex, routedDistanceMeters) {
     if (!route || !Number.isFinite(routedDistanceMeters) || routedDistanceMeters <= 0) return;
     const leg = route.legs?.[walkLegIndex];
@@ -825,11 +838,12 @@ function syncRouteAfterWalkEnrichment(route, walkLegIndex, routedDistanceMeters)
         route.durationMin = Math.max(1, route.durationMin - oldDur + newDur);
     }
 
+    const walkLegOrdinal = route.legs
+        .slice(0, walkLegIndex + 1)
+        .filter(l => l && l.mode === 'walk').length - 1;
+
     // Actualizar la píldora de caminata correspondiente si existe
     if (Array.isArray(route.summaryPills)) {
-        const walkLegOrdinal = route.legs
-            .slice(0, walkLegIndex + 1)
-            .filter(l => l && l.mode === 'walk').length - 1;
         let seenWalkPills = 0;
         for (const pill of route.summaryPills) {
             if (pill.icon === '🚶') {
@@ -838,6 +852,20 @@ function syncRouteAfterWalkEnrichment(route, walkLegIndex, routedDistanceMeters)
                     break;
                 }
                 seenWalkPills += 1;
+            }
+        }
+    }
+
+    // Mantener el paso a paso sincronizado con el recorrido peatonal real
+    if (Array.isArray(route.steps)) {
+        let seenWalkSteps = 0;
+        for (const step of route.steps) {
+            if (step?.icon === '🚶') {
+                if (seenWalkSteps === walkLegOrdinal) {
+                    syncWalkStepText(step, newDist, newDur);
+                    break;
+                }
+                seenWalkSteps += 1;
             }
         }
     }
@@ -872,7 +900,11 @@ function enrichAccessWalkingLegsForRoutes(extraRoutes, routingId) {
         if (!results.some(Boolean)) return;
         if (directionsState.routingRequestId !== routingId) return;
         if (!directionsState.isOpen) return;
-        refreshDirectionsTimings();
+        if (directionsState.step === 'options' && typeof renderDirectionsResults === 'function') {
+            renderDirectionsResults();
+        } else {
+            refreshDirectionsTimings();
+        }
     }).catch(() => {});
 }
 

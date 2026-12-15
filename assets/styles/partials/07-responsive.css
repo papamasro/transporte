@@ -14,6 +14,19 @@
     .dir-question-title { font-size: 20px; }
     .dir-step-pill { font-size: 11.5px; gap: 4px; padding: 4px 5px; min-height: 35px; }
     .dir-step-num { width: 18px; height: 18px; font-size: 10.5px; }
+
+    /* Compacta el resumen en mobile cuando se muestran opciones para que Opción 1 sea visible sin scrollear. */
+    #directions-panel[data-step="options"] .directions-view-header { padding-bottom: 4px; }
+    #directions-panel[data-step="options"] .dir-trip-summary { gap: 6px; padding: 9px 12px; border-radius: 14px; }
+    #directions-panel[data-step="options"] .dir-summary-text { font-size: 13px; }
+    #directions-panel[data-step="options"] .dir-summary-edit { padding: 3px 9px; font-size: 11.5px; }
+    #directions-panel[data-step="options"] .dir-inline-walk-bar { flex-direction: row; align-items: center; gap: 6px; padding-top: 6px; }
+    #directions-panel[data-step="options"] .dir-inline-walk-bar .dir-summary-walk-badge { font-size: 11.5px; white-space: nowrap; }
+    #directions-panel[data-step="options"] .dir-inline-walk-chips { flex: 1; gap: 4px; }
+    #directions-panel[data-step="options"] .dir-inline-walk-chip { min-height: 30px; padding: 0 4px; font-size: 11.5px; }
+    #directions-panel[data-step="options"] .dir-options-header { margin-top: 2px; gap: 6px; }
+    #directions-panel[data-step="options"] .dir-options-title { font-size: 15px; }
+    #directions-panel[data-step="options"] .dir-options-subtitle { font-size: 11.5px; }
 }
 
 @media (pointer: coarse) {

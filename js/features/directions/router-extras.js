@@ -282,6 +282,54 @@ async function findBusRoutesFromStatic(origin, destination) {
     return results;
 }
 
+function formatRouteBusStopLabel(rawName) {
+    const text = String(rawName || '').trim();
+    if (!text) return '';
+    return typeof formatBusStopName === 'function' ? formatBusStopName(text) : text;
+}
+
+function normalizeBusRouteStopNames(route) {
+    const replacements = [];
+    const registerRaw = raw => {
+        const cleanRaw = String(raw || '').trim();
+        if (!cleanRaw) return cleanRaw;
+        const formatted = formatRouteBusStopLabel(cleanRaw);
+        if (formatted && formatted !== cleanRaw) {
+            replacements.push([cleanRaw, formatted]);
+        }
+        return formatted || cleanRaw;
+    };
+
+    const legs = (route.legs || []).map(leg => {
+        const nextLeg = { ...leg };
+        if (leg.mode === 'bus') {
+            if (nextLeg.fromName) nextLeg.fromName = registerRaw(nextLeg.fromName);
+            if (nextLeg.toName) nextLeg.toName = registerRaw(nextLeg.toName);
+            if (Array.isArray(nextLeg.stops)) {
+                nextLeg.stops = nextLeg.stops.map(s => (s?.name ? { ...s, name: registerRaw(s.name) } : s));
+            }
+        } else if (leg.mode === 'walk') {
+            if (nextLeg.fromName && nextLeg.fromName !== 'Origen') nextLeg.fromName = registerRaw(nextLeg.fromName);
+            if (nextLeg.toName && nextLeg.toName !== 'Destino') nextLeg.toName = registerRaw(nextLeg.toName);
+        }
+        return nextLeg;
+    });
+
+    // Reemplazar nombres crudos más largos primero para no romper subcadenas
+    const uniqueReplacements = Array.from(new Map(replacements).entries())
+        .sort((a, b) => b[0].length - a[0].length);
+    const steps = (route.steps || []).map(step => {
+        if (!step?.text || uniqueReplacements.length === 0) return step;
+        let text = step.text;
+        for (const [raw, formatted] of uniqueReplacements) {
+            if (text.includes(raw)) text = text.split(raw).join(formatted);
+        }
+        return { ...step, text };
+    });
+
+    return { ...route, legs, steps };
+}
+
 async function findBusRouteOptions(origin, destination) {
     const useStaticFallback = async () => {
         try {
@@ -308,7 +356,7 @@ async function findBusRouteOptions(origin, destination) {
         .filter(route => route?.type === 'bus' && Number.isFinite(route.durationMin) &&
             Array.isArray(route.legs) && Array.isArray(route.steps) && Array.isArray(route.summaryPills))
         .map(route => {
-            const normalized = { ...route, legs: route.legs.map(leg => ({ ...leg })) };
+            const normalized = normalizeBusRouteStopNames(route);
             const firstWalk = normalized.legs.find(leg => leg.mode === 'walk');
             const lastWalk = [...normalized.legs].reverse().find(leg => leg.mode === 'walk');
             if (firstWalk) firstWalk.fromName = origin.label || 'Origen';
@@ -334,8 +382,10 @@ const WALK_ROUTER_DEFAULT_URL = 'https://routing.openstreetmap.de/routed-foot/ro
 const WALK_ROUTE_TIMEOUT_MS = 4000;
 const WALK_ROUTE_CACHE_MAX = 200;
 const WALK_ROUTE_MIN_METERS = 15;
+const WALK_ROUTER_RATE_LIMIT_COOLDOWN_MS = 45000;
 const walkRouteCache = new Map();
 const walkRouteInflight = new Map();
+let walkRouterCooldownUntilMs = 0;
 
 function getWalkRouterBaseUrl() {
     return (globalThis.APP_CONFIG?.API?.walkRouterBaseUrl || WALK_ROUTER_DEFAULT_URL).replace(/\/+$/, '');
@@ -381,6 +431,7 @@ async function fetchWalkingStreetPath(fromLat, fromLon, toLat, toLon) {
     const key = walkCacheKey(fromLat, fromLon, toLat, toLon);
     if (walkRouteCache.has(key)) return walkRouteCache.get(key);
     if (walkRouteInflight.has(key)) return walkRouteInflight.get(key);
+    if (Date.now() < walkRouterCooldownUntilMs) return null;
 
     const requestPromise = (async () => {
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -390,6 +441,10 @@ async function fetchWalkingStreetPath(fromLat, fromLon, toLat, toLon) {
         try {
             const url = `${getWalkRouterBaseUrl()}/${fromLon},${fromLat};${toLon},${toLat}?overview=full&geometries=geojson&steps=false`;
             const response = await fetch(url, controller ? { signal: controller.signal } : undefined);
+            if (response?.status === 429) {
+                walkRouterCooldownUntilMs = Date.now() + WALK_ROUTER_RATE_LIMIT_COOLDOWN_MS;
+                return null;
+            }
             if (!response?.ok) return null;
             const data = await response.json();
             const route = data?.code === 'Ok' && Array.isArray(data.routes) ? data.routes[0] : null;
@@ -490,7 +545,11 @@ function selectDirectionsRoute(index) {
         if (directionsState.routingRequestId !== routingId) return;
         if (directionsState.routes[directionsState.selectedRouteIndex] !== route) return;
         if (directionsState.step !== 'route') return;
-        refreshDirectionsTimings();
+        if (typeof renderSelectedRouteDetail === 'function') {
+            renderSelectedRouteDetail(route, directionsState.selectedRouteIndex);
+        } else {
+            refreshDirectionsTimings();
+        }
         drawDirectionsRoute(route, { fitBounds: false });
     }).catch(() => {});
 }

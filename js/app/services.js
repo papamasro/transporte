@@ -211,9 +211,19 @@ function normalizeTrainStaticData(rawLines, rawStations) {
             .map(id => id?.toString?.())
             .filter(id => !!id && !!stations[id]);
 
+        const isTrenDeLaCosta = /^tren\s+de\s+la\s+costa/i.test(lineId);
+        const normalizedName = isTrenDeLaCosta && (!lineValue.name || /^mitre$/i.test(String(lineValue.name).trim()))
+            ? 'Tren de la Costa'
+            : lineValue.name;
+        const normalizedShort = isTrenDeLaCosta && (!lineValue.short || /^mitre$/i.test(String(lineValue.short).trim()))
+            ? 'Tren de la Costa'
+            : lineValue.short;
+
         lines[lineId] = {
             ...lineValue,
             id: lineId,
+            name: normalizedName,
+            short: normalizedShort,
             stations: stationIds
         };
     });

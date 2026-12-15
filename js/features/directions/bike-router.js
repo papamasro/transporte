@@ -4,7 +4,7 @@ import { formatDistanceText } from '../../shared/format.js';
 import { getMaxWalkRadiusMeters } from './state.js';
 
 const bikeRouteNetworkCache = new WeakMap();
-const BIKE_ROUTE_SNAP_DISTANCE_M = 400;
+const BIKE_ROUTE_SNAP_DISTANCE_M = 900;
 
 function getBikeRouteNetwork(source) {
     if (!source || typeof source !== 'object' || !Array.isArray(source.features)) return null;
