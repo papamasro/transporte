@@ -1,8 +1,8 @@
 /* ─── Breakpoints ─────────────────────────────────────────────────────────────────────── */
 
 @media (max-width: 767px) {
-    /* Con la hoja abajo el menú se abre hacia arriba (sobre el mapa), salvo con la hoja completa. */
-    .app-sheet:not([data-sheet-state="full"]) .app-menu {
+    /* En mobile el menú decide dinámicamente abrir hacia arriba o abajo según espacio disponible (layout.js). */
+    .app-menu[data-open-direction="up"] {
         top: auto;
         bottom: calc(100% + 8px);
     }
@@ -349,6 +349,195 @@ html[data-map-theme="dark"] .ig-callout {
 
 .ig-actions .lp-btn {
     flex: 1 1 0;
+}
+
+/* Botón destacado "Instalar app" en la parte superior del menú ••• */
+.menu-item-install.install-ready {
+    color: var(--accent-text);
+    background: var(--accent-bg);
+}
+.menu-item-install.install-ready svg {
+    color: var(--accent);
+}
+html[data-map-theme="dark"] .menu-item-install.install-ready svg {
+    color: #c7d2fe;
+}
+
+/* Barra compacta y descartable para instalar la PWA en mobile */
+.install-banner {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 10px;
+    margin-bottom: 10px;
+    border-radius: 14px;
+    background: var(--accent-bg);
+    border: 1px solid var(--accent-border);
+}
+.install-banner[hidden] { display: none !important; }
+.sheet-body:has(#directions-panel[data-step="options"]) .install-banner,
+.sheet-body:has(#directions-panel[data-step="route"]) .install-banner,
+.sheet-body:has(#live-panel.is-open) .install-banner,
+.sheet-body:has(#nearby-panel.is-open) .install-banner,
+.sheet-body:has(#alerts-panel.is-open) .install-banner {
+    display: none;
+}
+.install-banner-icon {
+    flex: none;
+    width: 30px;
+    height: 30px;
+    border-radius: 9px;
+    display: block;
+}
+.install-banner-copy {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+.install-banner-title {
+    font-size: 13px;
+    font-weight: 800;
+    line-height: 1.2;
+    color: var(--text);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.install-banner-sub {
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.25;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.install-banner-cta {
+    flex: none;
+    min-height: 32px;
+    padding: 0 11px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 800;
+    cursor: pointer;
+    white-space: nowrap;
+}
+.install-banner-close {
+    flex: none;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+}
+
+/* Diagrama visual de barra de Safari y bloque de solución de problemas en el modal iOS */
+.ig-visual {
+    margin-top: 12px;
+}
+.ig-safari-mock {
+    padding: 12px;
+    border-radius: 14px;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-soft);
+}
+.ig-safari-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 6px 14px;
+    border-radius: 12px;
+    background: var(--surface-popover);
+    border: 1px solid var(--line);
+}
+.ig-safari-glyph {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--text-muted);
+    opacity: 0.7;
+    user-select: none;
+}
+.ig-safari-share-target {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    display: grid;
+    place-items: center;
+    color: #fff;
+    background: var(--accent);
+    box-shadow: 0 0 0 4px var(--accent-bg);
+}
+.ig-safari-share-target svg {
+    width: 18px;
+    height: 18px;
+}
+.ig-safari-caption {
+    margin-top: 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-muted);
+    text-align: center;
+}
+.ig-safari-caption strong {
+    color: var(--text);
+}
+
+.ig-troubleshoot {
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 14px;
+    background: rgba(245, 158, 11, 0.08);
+    border: 1px solid rgba(245, 158, 11, 0.28);
+}
+html[data-map-theme="dark"] .ig-troubleshoot {
+    background: rgba(245, 158, 11, 0.11);
+    border-color: rgba(251, 191, 36, 0.28);
+}
+.ig-troubleshoot-summary {
+    font-size: 13px;
+    font-weight: 800;
+    color: #92400e;
+    cursor: pointer;
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+}
+.ig-troubleshoot-summary::-webkit-details-marker { display: none; }
+.ig-troubleshoot-summary::after {
+    content: '▾';
+    font-size: 13px;
+    transition: transform 0.15s ease;
+}
+.ig-troubleshoot[open] .ig-troubleshoot-summary::after {
+    transform: rotate(180deg);
+}
+html[data-map-theme="dark"] .ig-troubleshoot-summary {
+    color: #fde68a;
+}
+.ig-troubleshoot-list {
+    margin: 10px 0 2px;
+    padding-left: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--text);
+}
+.ig-troubleshoot-list strong {
+    font-weight: 800;
 }
 
 @media (min-width: 640px) {

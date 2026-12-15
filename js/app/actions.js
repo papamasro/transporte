@@ -35,6 +35,7 @@ const UI_ACTIONS = {
     'lp-confirm': () => globalThis.locationPromptConfirm?.(),
     'install-guide-close': () => globalThis.closeInstallGuide?.(),
     'install-guide-copy': () => globalThis.copyInstallGuideUrl?.(),
+    'dismiss-install-banner': () => globalThis.dismissInstallBanner?.(),
     'set-consent': arg => globalThis.setAnalyticsConsent?.(arg)
 };
 

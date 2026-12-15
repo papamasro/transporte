@@ -33,7 +33,10 @@ test('detectInstallEnvironment distingue Safari, Chrome y navegadores in-app en 
     const safariGuide = ctx.buildInstallGuide(safari);
     assert.match(safariGuide.subtitle, /Safari/);
     assert.match(safariGuide.steps[1].html, /Deslizá hacia abajo/);
-    assert.equal(safariGuide.showCopyLink, false);
+    assert.equal(safariGuide.showCopyLink, true);
+    assert.ok(safariGuide.visualHtml && safariGuide.visualHtml.includes('ig-safari-mock'));
+    assert.ok(Array.isArray(safariGuide.troubleshoot) && safariGuide.troubleshoot.length >= 2);
+    assert.match(safariGuide.troubleshoot[0], /WhatsApp/i);
 
     const chromeIos = ctx.detectInstallEnvironment({
         userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/132.0.0.0 Mobile/15E148 Safari/604.1'
@@ -153,4 +156,54 @@ test('beforeinstallprompt se captura temprano y cancelar no deshabilita el botó
     // Segundo clic abre la guía manual de Android en vez de quedar bloqueado.
     await ctx.installApp();
     assert.match(openedGuide || '', /Instalar app/);
+});
+
+test('install-banner se muestra en iPhone no instalado y se oculta al descartar o en standalone', () => {
+    const store = new Map();
+    const banner = { hidden: true };
+    const titleEl = { textContent: '' };
+    const subEl = { textContent: '' };
+    const ctaEl = { textContent: '' };
+
+    const ctx = loadScripts(['js/app/ui.js'], {
+        setTimeout,
+        clearTimeout,
+        location: { protocol: 'https:', href: 'https://papamasro.github.io/transporte/' },
+        navigator: {
+            userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1',
+            standalone: false
+        },
+        localStorage: {
+            getItem: k => store.get(k) ?? null,
+            setItem: (k, v) => store.set(k, String(v))
+        },
+        document: {
+            referrer: '',
+            getElementById(id) {
+                if (id === 'install-banner') return banner;
+                if (id === 'install-banner-title') return titleEl;
+                if (id === 'install-banner-sub') return subEl;
+                if (id === 'install-banner-cta') return ctaEl;
+                return null;
+            }
+        },
+        addEventListener() {},
+        matchMedia: () => ({ matches: false })
+    });
+
+    ctx.updateInstallBanner();
+    assert.equal(banner.hidden, false);
+    assert.match(titleEl.textContent, /iPhone/);
+    assert.equal(ctaEl.textContent, 'Ver cómo');
+
+    // Al descartarlo, se oculta y persiste en localStorage
+    ctx.dismissInstallBanner();
+    assert.equal(banner.hidden, true);
+    ctx.updateInstallBanner();
+    assert.equal(banner.hidden, true);
+
+    // En modo standalone nunca se muestra
+    store.clear();
+    ctx.updateInstallBanner({ platform: 'ios', browser: 'safari', inApp: null, isStandalone: true });
+    assert.equal(banner.hidden, true);
 });

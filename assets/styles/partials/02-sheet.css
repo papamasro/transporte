@@ -254,7 +254,8 @@ html[data-map-theme="dark"] .header-alerts-btn.is-active {
 }
 
 /* Menú "Más opciones". */
-.menu-wrap { position: relative; flex: none; }
+.sheet-drag-zone { position: relative; z-index: 40; }
+.menu-wrap { position: relative; flex: none; z-index: 41; }
 
 .app-menu {
     position: absolute;

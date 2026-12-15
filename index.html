@@ -19,7 +19,10 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./assets/icons/icon-192.png">
     <link rel="icon" type="image/png" sizes="512x512" href="./assets/icons/icon-512.png">
     <link rel="icon" type="image/svg+xml" href="./assets/icons/icon.svg">
+    <link rel="apple-touch-icon" href="./assets/icons/icon-maskable-192.png">
+    <link rel="apple-touch-icon" sizes="180x180" href="./assets/icons/icon-maskable-192.png">
     <link rel="apple-touch-icon" sizes="192x192" href="./assets/icons/icon-maskable-192.png">
+    <link rel="apple-touch-icon" sizes="512x512" href="./assets/icons/icon-maskable-512.png">
     
     <link rel="preload" href="./assets/fonts/outfit/outfit-latin.woff2" as="font" type="font/woff2" crossorigin>
     <link rel="stylesheet" href="./assets/vendor/leaflet-1.9.4/leaflet.css" />
@@ -64,6 +67,12 @@
                         <i aria-hidden="true" data-lucide="more-horizontal" class="w-5 h-5"></i>
                     </button>
                     <div id="app-menu" class="app-menu" role="menu" aria-labelledby="app-menu-btn" hidden>
+                        <div class="menu-group" role="group" aria-label="Aplicación">
+                            <button type="button" role="menuitem" tabindex="-1" id="install-app-btn" data-action="install-app" class="menu-item menu-item-install">
+                                <i aria-hidden="true" data-lucide="download" class="w-4 h-4"></i>
+                                <span id="install-app-label">Instalar app</span>
+                            </button>
+                        </div>
                         <div class="menu-group" role="group" aria-label="Apariencia del mapa">
                             <span class="menu-group-label" aria-hidden="true">Apariencia del mapa</span>
                             <button type="button" role="menuitemradio" aria-checked="true" tabindex="-1" data-map-theme="auto" class="menu-item menu-item-radio">
@@ -89,13 +98,6 @@
                                 <i aria-hidden="true" data-lucide="share-2" class="w-4 h-4"></i>
                                 <span>Compartir</span>
                             </button>
-                        </div>
-                        <div class="menu-group" role="group" aria-label="Preferencias">
-                            <span class="menu-group-label" aria-hidden="true">Preferencias</span>
-                            <button type="button" role="menuitem" tabindex="-1" id="install-app-btn" data-action="install-app" class="menu-item">
-                                <i aria-hidden="true" data-lucide="download" class="w-4 h-4"></i>
-                                <span id="install-app-label">Instalar app</span>
-                            </button>
                             <button type="button" role="menuitem" tabindex="-1" id="consent-settings-btn" data-action="open-consent" class="menu-item">
                                 <i aria-hidden="true" data-lucide="shield-check" class="w-4 h-4"></i>
                                 <span>Privacidad y estadísticas</span>
@@ -109,6 +111,17 @@
         </div>
 
         <div id="sheet-body" class="sheet-body">
+            <div id="install-banner" class="install-banner" role="region" aria-label="Instalar Radar AMBA" hidden>
+                <img src="./assets/icons/icon-maskable-192.png" alt="" width="28" height="28" class="install-banner-icon">
+                <div class="install-banner-copy">
+                    <span id="install-banner-title" class="install-banner-title">Instalá Radar AMBA</span>
+                    <span id="install-banner-sub" class="install-banner-sub">Acceso rápido desde tu pantalla</span>
+                </div>
+                <button type="button" id="install-banner-cta" data-action="install-app" class="install-banner-cta">Instalar</button>
+                <button type="button" id="install-banner-dismiss" data-action="dismiss-install-banner" class="install-banner-close" aria-label="Ocultar aviso de instalación" title="Ocultar">
+                    <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
+                </button>
+            </div>
             <section id="view-main" class="sheet-view is-open" aria-label="Menú principal">
                 <div class="main-menu-primary" data-peek-end>
                     <button type="button" id="action-directions" data-action="toggle-directions" class="menu-card menu-card-primary">
@@ -402,7 +415,12 @@
                 </button>
             </div>
             <div id="install-guide-callout" class="ig-callout" hidden></div>
+            <div id="install-guide-visual" class="ig-visual" hidden></div>
             <ol id="install-guide-steps" class="ig-steps"></ol>
+            <details id="install-guide-troubleshoot" class="ig-troubleshoot" hidden>
+                <summary id="install-guide-troubleshoot-summary" class="ig-troubleshoot-summary">¿No te aparece la opción?</summary>
+                <ul id="install-guide-troubleshoot-list" class="ig-troubleshoot-list"></ul>
+            </details>
             <p id="install-guide-note" class="ig-note" hidden></p>
             <div class="ig-actions">
                 <button type="button" id="install-guide-copy" data-action="install-guide-copy" class="lp-btn lp-btn-secondary" hidden>

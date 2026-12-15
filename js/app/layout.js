@@ -470,17 +470,17 @@ function isAppMenuOpen() {
 }
 
 function constrainAppMenuToViewport(menu, button) {
-    const sheet = document.getElementById('app-sheet');
     const mobile = globalThis.matchMedia?.('(max-width: 767px)').matches;
-    const opensUp = mobile && sheet?.dataset.sheetState !== 'full';
     const buttonRect = button.getBoundingClientRect();
     const viewportHeight = globalThis.visualViewport?.height || globalThis.innerHeight;
-    const availableHeight = opensUp
-        ? buttonRect.top - 8
-        : viewportHeight - buttonRect.bottom - 8;
+    const spaceAbove = buttonRect.top - 12;
+    const spaceBelow = viewportHeight - buttonRect.bottom - 12;
+    const opensUp = mobile && spaceAbove > spaceBelow;
+    menu.dataset.openDirection = opensUp ? 'up' : 'down';
+    const availableHeight = opensUp ? spaceAbove : spaceBelow;
 
     if (availableHeight < menu.scrollHeight) {
-        menu.style.maxHeight = `${Math.max(0, availableHeight)}px`;
+        menu.style.maxHeight = `${Math.max(0, Math.floor(availableHeight))}px`;
         menu.style.overflowY = 'auto';
     } else {
         menu.style.removeProperty('max-height');

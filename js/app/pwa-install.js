@@ -5,6 +5,55 @@ let installGuideTriggerEl = null;
 let installGuideKeyHandler = null;
 let installGuideBackdropBound = false;
 
+const INSTALL_BANNER_DISMISS_KEY = 'radaramba.install-banner-dismissed-at';
+const INSTALL_BANNER_COOLDOWN_MS = 14 * 24 * 60 * 60 * 1000; // 14 días
+
+function isInstallBannerDismissed() {
+    try {
+        const raw = globalThis.localStorage?.getItem(INSTALL_BANNER_DISMISS_KEY);
+        const ts = Number(raw);
+        if (!Number.isFinite(ts) || ts <= 0) return false;
+        return (Date.now() - ts) < INSTALL_BANNER_COOLDOWN_MS;
+    } catch {
+        return false;
+    }
+}
+
+function dismissInstallBanner() {
+    try {
+        globalThis.localStorage?.setItem(INSTALL_BANNER_DISMISS_KEY, String(Date.now()));
+    } catch {}
+    const banner = document.getElementById('install-banner');
+    if (banner) banner.hidden = true;
+}
+
+function updateInstallBanner(env = detectInstallEnvironment()) {
+    const banner = document.getElementById('install-banner');
+    if (!banner) return;
+
+    const isSupportedOrigin = globalThis.location?.protocol === 'http:' || globalThis.location?.protocol === 'https:';
+    const shouldShow = isSupportedOrigin
+        && !env.isStandalone
+        && !isInstallBannerDismissed()
+        && (env.platform === 'ios' || env.platform === 'android' || !!deferredInstallPrompt);
+
+    banner.hidden = !shouldShow;
+    if (!shouldShow) return;
+
+    const titleEl = document.getElementById('install-banner-title');
+    const subEl = document.getElementById('install-banner-sub');
+    const ctaEl = document.getElementById('install-banner-cta');
+    if (env.platform === 'ios') {
+        if (titleEl) titleEl.textContent = 'Instalá la app en iPhone';
+        if (subEl) subEl.textContent = env.inApp ? 'Abrilo en Safari para instalar' : 'Sin App Store · en 2 toques';
+        if (ctaEl) ctaEl.textContent = 'Ver cómo';
+    } else {
+        if (titleEl) titleEl.textContent = 'Instalá Radar AMBA';
+        if (subEl) subEl.textContent = 'Acceso rápido como app';
+        if (ctaEl) ctaEl.textContent = 'Instalar';
+    }
+}
+
 function setInstallButtonState({ label, disabled = false, ready = false, title = '' } = {}) {
     const installBtn = document.getElementById('install-app-btn');
     const installLabel = document.getElementById('install-app-label');
@@ -89,10 +138,31 @@ function detectInstallEnvironment(nav = globalThis.navigator, win = globalThis, 
 }
 
 const IOS_SHARE_ICON_SVG = '<span class="ig-inline-icon" aria-label="Compartir"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg></span>';
+const IOS_COMPASS_ICON_SVG = '<span class="ig-inline-icon" aria-label="Safari"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg></span>';
 const DOTS_V_ICON = '<span class="ig-inline-icon" aria-label="Menú tres puntos">⋮</span>';
 const DOTS_H_ICON = '<span class="ig-inline-icon" aria-label="Más opciones">•••</span>';
 const MENU_LINES_ICON = '<span class="ig-inline-icon" aria-label="Menú">≡</span>';
 const DOWNLOAD_ICON = '<span class="ig-inline-icon" aria-label="Descargar">↓</span>';
+
+const IOS_SAFARI_BAR_VISUAL = `
+<div class="ig-safari-mock" aria-hidden="true">
+    <div class="ig-safari-bar">
+        <span class="ig-safari-glyph">‹</span>
+        <span class="ig-safari-glyph">›</span>
+        <span class="ig-safari-share-target">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
+        </span>
+        <span class="ig-safari-glyph">Aa</span>
+        <span class="ig-safari-glyph">•••</span>
+    </div>
+    <div class="ig-safari-caption">Tocá <strong>Compartir</strong> en la barra inferior de Safari (o <strong>•••</strong> en iOS 26) y elegí <strong>＋ Agregar a pantalla de inicio</strong></div>
+</div>`;
+
+const IOS_TROUBLESHOOT_ITEMS = [
+    `<strong>¿Abriste el link desde WhatsApp, Instagram o Mail?</strong> Aunque se parezca a Safari, Apple oculta la instalación ahí. Tocá la brújula de Safari ${IOS_COMPASS_ICON_SVG} abajo a la derecha, o tocá <strong>“Copiar enlace”</strong> acá abajo y pegalo en Safari.`,
+    `<strong>¿Tenés iOS 26 y no ves el ícono de Compartir?</strong> En la barra compacta nueva está adentro de ${DOTS_H_ICON} abajo a la derecha → <strong>Compartir</strong> → <strong>“Ver más”</strong> → <strong>“Agregar a pantalla de inicio”</strong>.`,
+    '<strong>¿Seguís sin verlo?</strong> Deslizá bien hacia abajo en la hoja de Compartir (o tocá “Editar acciones”) y verificá no estar en <strong>Navegación privada</strong>.'
+];
 
 function buildInstallGuide(env = detectInstallEnvironment()) {
     if (env.platform === 'ios') {
@@ -141,7 +211,8 @@ function buildInstallGuide(env = detectInstallEnvironment()) {
                         hint: ''
                     }
                 ],
-                note: 'Si en tu versión de Chrome no aparece la opción, copiá el enlace y abrilo en Safari.',
+                troubleshoot: IOS_TROUBLESHOOT_ITEMS,
+                note: 'Si en tu versión de Chrome no aparece la opción, tocá “Copiar enlace” abajo y abrilo en Safari.',
                 showCopyLink: true
             };
         }
@@ -150,24 +221,26 @@ function buildInstallGuide(env = detectInstallEnvironment()) {
             return {
                 title: 'Instalar Radar AMBA',
                 subtitle: 'iPhone / iPad · Safari',
-                callout: 'Usá el botón Compartir de la barra de Safari, no el “Compartir” del menú de Radar AMBA.',
+                callout: 'En iPhone no se baja desde el App Store: se agrega directo desde Safari y queda como una app más.',
                 calloutTone: 'info',
+                visualHtml: IOS_SAFARI_BAR_VISUAL,
                 steps: [
                     {
                         html: `Tocá el botón <strong>Compartir</strong> ${IOS_SHARE_ICON_SVG} en la <strong>barra inferior de Safari</strong>.`,
-                        hint: `Si tu barra es compacta y no lo ves, tocá ${DOTS_H_ICON} en la barra inferior para encontrar Compartir.`
+                        hint: `Si tu barra es compacta (iOS 26), tocá ${DOTS_H_ICON} abajo a la derecha → Compartir. No uses el “Compartir” de adentro de Radar AMBA.`
                     },
                     {
                         html: '<strong>Deslizá hacia abajo</strong> en la lista que se abre y tocá <strong>“Agregar a pantalla de inicio”</strong>.',
-                        hint: 'No aparece arriba de todo: hay que bajar (o tocar “Más”). Puede decir “Añadir a la pantalla de inicio” o “Add to Home Screen”.'
+                        hint: 'No aparece arriba de todo: hay que bajar (o tocar “Ver más”). También puede decir “Añadir a la pantalla de inicio” o “Add to Home Screen”.'
                     },
                     {
                         html: 'Tocá <strong>“Agregar”</strong> arriba a la derecha. ¡Listo! Te queda como app en tu inicio.',
                         hint: ''
                     }
                 ],
+                troubleshoot: IOS_TROUBLESHOOT_ITEMS,
                 note: '',
-                showCopyLink: false
+                showCopyLink: true
             };
         }
 
@@ -358,7 +431,10 @@ function openInstallGuide(guide = buildInstallGuide()) {
     const titleEl = document.getElementById('install-guide-title');
     const subtitleEl = document.getElementById('install-guide-subtitle');
     const calloutEl = document.getElementById('install-guide-callout');
+    const visualEl = document.getElementById('install-guide-visual');
     const stepsEl = document.getElementById('install-guide-steps');
+    const troubleshootEl = document.getElementById('install-guide-troubleshoot');
+    const troubleshootListEl = document.getElementById('install-guide-troubleshoot-list');
     const noteEl = document.getElementById('install-guide-note');
     const copyBtn = document.getElementById('install-guide-copy');
     const copyLabel = document.getElementById('install-guide-copy-label');
@@ -375,6 +451,15 @@ function openInstallGuide(guide = buildInstallGuide()) {
             calloutEl.hidden = true;
         }
     }
+    if (visualEl) {
+        if (guide.visualHtml) {
+            visualEl.innerHTML = guide.visualHtml;
+            visualEl.hidden = false;
+        } else {
+            visualEl.innerHTML = '';
+            visualEl.hidden = true;
+        }
+    }
     if (stepsEl) {
         stepsEl.innerHTML = guide.steps.map((step, index) => `
             <li class="ig-step">
@@ -385,6 +470,17 @@ function openInstallGuide(guide = buildInstallGuide()) {
                 </div>
             </li>
         `).join('');
+    }
+    if (troubleshootEl && troubleshootListEl) {
+        const items = Array.isArray(guide.troubleshoot) ? guide.troubleshoot : [];
+        if (items.length > 0) {
+            troubleshootListEl.innerHTML = items.map(html => `<li>${html}</li>`).join('');
+            troubleshootEl.open = false;
+            troubleshootEl.hidden = false;
+        } else {
+            troubleshootListEl.innerHTML = '';
+            troubleshootEl.hidden = true;
+        }
     }
     if (noteEl) {
         if (guide.note) {
@@ -504,6 +600,7 @@ function bindEarlyInstallEvents() {
             ready: true,
             title: 'Instalar aplicación'
         });
+        updateInstallBanner();
     });
 
     globalThis.addEventListener('appinstalled', () => {
@@ -515,6 +612,7 @@ function bindEarlyInstallEvents() {
             ready: false,
             title: 'La app ya está instalada'
         });
+        updateInstallBanner();
     });
 }
 bindEarlyInstallEvents();
@@ -536,6 +634,7 @@ function setupInstallPrompt() {
     }
 
     const env = detectInstallEnvironment();
+    updateInstallBanner(env);
 
     if (env.isStandalone) {
         setInstallButtonState({
@@ -645,5 +744,5 @@ async function installApp() {
     openInstallGuide(buildInstallGuide(env));
 }
 
-Object.assign(globalThis, { setInstallButtonState, isIosDevice, isStandaloneApp, detectInstallEnvironment, buildInstallGuide, openInstallGuide, closeInstallGuide, copyInstallGuideUrl, bindEarlyInstallEvents, setupInstallPrompt, installApp, IN_APP_BROWSER_RULES, IOS_SHARE_ICON_SVG, DOTS_V_ICON, DOTS_H_ICON, MENU_LINES_ICON, DOWNLOAD_ICON });
-export { setInstallButtonState, isIosDevice, isStandaloneApp, detectInstallEnvironment, buildInstallGuide, openInstallGuide, closeInstallGuide, copyInstallGuideUrl, bindEarlyInstallEvents, setupInstallPrompt, installApp, IN_APP_BROWSER_RULES, IOS_SHARE_ICON_SVG, DOTS_V_ICON, DOTS_H_ICON, MENU_LINES_ICON, DOWNLOAD_ICON };
+Object.assign(globalThis, { setInstallButtonState, updateInstallBanner, dismissInstallBanner, isInstallBannerDismissed, isIosDevice, isStandaloneApp, detectInstallEnvironment, buildInstallGuide, openInstallGuide, closeInstallGuide, copyInstallGuideUrl, bindEarlyInstallEvents, setupInstallPrompt, installApp, IN_APP_BROWSER_RULES, IOS_SHARE_ICON_SVG, IOS_COMPASS_ICON_SVG, DOTS_V_ICON, DOTS_H_ICON, MENU_LINES_ICON, DOWNLOAD_ICON });
+export { setInstallButtonState, updateInstallBanner, dismissInstallBanner, isInstallBannerDismissed, isIosDevice, isStandaloneApp, detectInstallEnvironment, buildInstallGuide, openInstallGuide, closeInstallGuide, copyInstallGuideUrl, bindEarlyInstallEvents, setupInstallPrompt, installApp, IN_APP_BROWSER_RULES, IOS_SHARE_ICON_SVG, IOS_COMPASS_ICON_SVG, DOTS_V_ICON, DOTS_H_ICON, MENU_LINES_ICON, DOWNLOAD_ICON };
