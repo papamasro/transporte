@@ -23,7 +23,7 @@ enabled = true
 # Orígenes que pueden llamar a la API desde el navegador. "*" o vacío = cualquiera.
 ALLOWED_ORIGINS = "https://papamasro.github.io,http://localhost:*,http://127.0.0.1:*"
 # Subirlo después de recargar el GTFS en D1 (invalida la caché interna de recorridos).
-GTFS_VERSION = "1"
+GTFS_VERSION = "2"
 
 [[d1_databases]]
 binding = "MY_FEED"

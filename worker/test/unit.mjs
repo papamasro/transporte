@@ -478,5 +478,87 @@ function SOFSE_BREAKER_MAX_CALLS() {
         JSON.stringify(body.recorridos?.map(r => r.route_short_name)));
 }
 
+// ─── /planificar-colectivo (diversificación: 18 paradas locales no tapan a 130A) ─
+{
+    const localStops = Array.from({ length: 18 }, (_, i) => ({
+        stop_id: `L${i}`,
+        stop_name: `PARADA LOCAL ${i}`,
+        lat: -34.5091 + (i + 1) * 0.00012,
+        lon: -58.5667,
+    }));
+    const stopsTable = [
+        ...localStops,
+        { stop_id: 'S130', stop_name: 'AV. BERNARDO ADER 108', lat: -34.5130, lon: -58.5667 }, // ~435 m (más allá del puesto 12)
+        { stop_id: 'X130', stop_name: 'AV. CABILDO 2000', lat: -34.5600, lon: -58.4560 },
+        { stop_id: 'X59', stop_name: 'AV. CABILDO 2050', lat: -34.5604, lon: -58.4555 },
+        { stop_id: 'D59', stop_name: 'OBELISCO', lat: -34.6037, lon: -58.3816 },
+    ];
+    const tripStops = {
+        T130: [
+            { trip_id: 'T130', stop_id: 'S130', stop_sequence: 1, stop_name: 'AV. BERNARDO ADER 108', lat: -34.5130, lon: -58.5667 },
+            { trip_id: 'T130', stop_id: 'X130', stop_sequence: 20, stop_name: 'AV. CABILDO 2000', lat: -34.5600, lon: -58.4560 },
+        ],
+        T59: [
+            { trip_id: 'T59', stop_id: 'X59', stop_sequence: 5, stop_name: 'AV. CABILDO 2050', lat: -34.5604, lon: -58.4555 },
+            { trip_id: 'T59', stop_id: 'D59', stop_sequence: 25, stop_name: 'OBELISCO', lat: -34.6037, lon: -58.3816 },
+        ],
+    };
+    const boardByStop = {
+        S130: [{ trip_id: 'T130', stop_id: 'S130', stop_sequence: 1, shape_id: 'SH130', trip_headsign: 'a La Boca x Munro', direction_id: 1, route_short_name: '130A' }],
+        D59: [{ trip_id: 'T59', stop_id: 'D59', stop_sequence: 25, shape_id: 'SH59', trip_headsign: 'a Est. Buenos Aires', direction_id: 1, route_short_name: '59A' }],
+    };
+    localStops.forEach((s, i) => {
+        const tid = `TLOC${i}`;
+        boardByStop[s.stop_id] = [{ trip_id: tid, stop_id: s.stop_id, stop_sequence: 1, shape_id: `SHLOC${i}`, trip_headsign: 'Local', direction_id: 0, route_short_name: i % 2 === 0 ? '314A' : '707AZU' }];
+        tripStops[tid] = [{ trip_id: tid, stop_id: s.stop_id, stop_sequence: 1, stop_name: s.stop_name, lat: s.lat, lon: s.lon }];
+    });
+    const shapeRows = [
+        { shape_id: 'SH130', lat: -34.5130, lon: -58.5667 },
+        { shape_id: 'SH130', lat: -34.5600, lon: -58.4560 },
+        { shape_id: 'SH59', lat: -34.5604, lon: -58.4555 },
+        { shape_id: 'SH59', lat: -34.6037, lon: -58.3816 },
+    ];
+    const fakeDb = {
+        prepare(sql) {
+            return {
+                bind(...params) {
+                    return {
+                        async all() {
+                            if (/UNION ALL/i.test(sql)) return { results: [], meta: { rows_read: 0 } };
+                            if (/FROM stops\s+WHERE/i.test(sql)) return { results: stopsTable, meta: { rows_read: stopsTable.length } };
+                            if (/MIN\(st\.trip_id\)/i.test(sql)) {
+                                const out = params.flatMap(id => boardByStop[String(id)] || []);
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            if (/FROM trip_stop_ranges|FROM stop_times st/i.test(sql)) {
+                                const out = params.flatMap(id => tripStops[String(id)] || []);
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            if (/FROM shape_ranges|FROM shapes/i.test(sql)) {
+                                const allowed = new Set(params.map(String));
+                                const out = shapeRows.filter(r => allowed.has(String(r.shape_id)));
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            return { results: [], meta: { rows_read: 0 } };
+                        },
+                    };
+                },
+            };
+        },
+    };
+    const worker = await freshWorker();
+    const res = await call(
+        worker,
+        '/planificar-colectivo?origin_lat=-34.5091&origin_lon=-58.5667&destination_lat=-34.6037&destination_lon=-58.3816&max_walk=1000',
+        {},
+        { ...baseEnv, MY_FEED: fakeDb }
+    );
+    const body = await res.json();
+    const titles = (body.routes || []).map(r => r.title);
+    check('planificar-colectivo incluye línea troncal (130A) aunque haya >12 paradas locales más cercanas',
+        res.status === 200 && titles.includes('Línea 130A + Línea 59A'),
+        JSON.stringify(titles));
+}
+
 console.log(failures === 0 ? '\nTodo OK' : `\n${failures} fallas`);
 process.exit(failures === 0 ? 0 : 1);

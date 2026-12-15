@@ -35,8 +35,8 @@ const MEMORY_LIMIT_BYTES = 48 * 1024 * 1024;
 const FOLLOWER_WAIT_MS = 40_000;
 const MAX_URL_LENGTH = 2048;
 const D1_MAX_PARAMS = 90;
-const BUS_ROUTE_ORIGIN_STOP_LIMIT = 12;
-const BUS_ROUTE_DESTINATION_STOP_LIMIT = 24;
+const BUS_ROUTE_ORIGIN_STOP_LIMIT = 90;
+const BUS_ROUTE_DESTINATION_STOP_LIMIT = 90;
 const BUS_FINAL_WALK_MAX_METERS = 500;
 const BUS_DIRECT_MAX_LINES = 4;
 
@@ -1217,7 +1217,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     const version = gtfsVersion(env);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v8:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v10:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(db, origin, destination, maxWalkMeters),
     });
@@ -1375,9 +1375,20 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
 
         if (matchedTrips.length > 0) {
             matchedTrips.sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk);
-            const metaByTrip = await loadTripMetadata(db, stats, matchedTrips.slice(0, 120).map(item => item.tripId));
-            const nextByBaseLine = new Map();
+            // Distintos service_id del mismo shape comparten exactamente las mismas paradas y secuencias:
+            // deduplicar antes de pedir metadata evita que 1 línea con 8 servicios sature el límite de 120.
+            const uniqueMatchedTrips = [];
+            const seenStopPairs = new Set();
             for (const item of matchedTrips) {
+                const pairSig = `${item.boardStop.stop_id}|${item.alightStop.stop_id}|${item.boardStop.stop_sequence}|${item.alightStop.stop_sequence}`;
+                if (seenStopPairs.has(pairSig)) continue;
+                seenStopPairs.add(pairSig);
+                uniqueMatchedTrips.push(item);
+                if (uniqueMatchedTrips.length >= 120) break;
+            }
+            const metaByTrip = await loadTripMetadata(db, stats, uniqueMatchedTrips.map(item => item.tripId));
+            const nextByBaseLine = new Map();
+            for (const item of uniqueMatchedTrips) {
                 const meta = metaByTrip.get(item.tripId);
                 if (!meta || !meta.route_short_name) continue;
                 const baseKey = baseBusLineKey(meta.route_short_name);
@@ -1402,9 +1413,10 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
             }
             if (nextByBaseLine.size > 0) {
                 bestByBaseLine = nextByBaseLine;
-                // Si en 500 m ya aparecieron >= 2 líneas directas distintas, o en >= 1 km al menos 1,
-                // evitamos escanear radios de 2-3 km que disparan rows_read en zonas densas.
-                if ((ringRadius <= 500 && bestByBaseLine.size >= 2) || ringRadius >= 1000) {
+                // Si en 500 m o 1 km ya aparecieron >= 2 líneas directas distintas, evitamos escanear
+                // radios mayores; si el usuario eligió 20+ cuadras y solo apareció 1, ampliamos al siguiente anillo.
+                if ((ringRadius <= 500 && bestByBaseLine.size >= 2)
+                    || (ringRadius >= 1000 && (bestByBaseLine.size >= 2 || ringRadius >= maxWalkMeters))) {
                     break;
                 }
             }
@@ -1437,19 +1449,63 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
     return dedupeBusRoutes(routes);
 }
 
+// Elige hasta `limit` pares (trip, parada más cercana) diversificando por línea base y sentido
+// para que líneas locales con muchas paradas cercanas no dejen afuera a líneas troncales (ej. 130 en Boulogne).
+function selectDiverseTripStopEntries(rows, stopById, limit = 60, maxPerLineDir = 2) {
+    const bestByShape = new Map();
+    for (const row of rows || []) {
+        const stop = stopById.get(String(row.stop_id));
+        if (!stop) continue;
+        const shapeKey = row.shape_id !== null && row.shape_id !== undefined && String(row.shape_id) !== ''
+            ? String(row.shape_id)
+            : String(row.trip_id);
+        const existing = bestByShape.get(shapeKey);
+        if (!existing || stop.distance < existing.stop.distance
+            || (stop.distance === existing.stop.distance && Number(row.stop_sequence) < Number(existing.row.stop_sequence))) {
+            bestByShape.set(shapeKey, { row, stop });
+        }
+    }
+
+    const sorted = [...bestByShape.values()].sort((a, b) =>
+        a.stop.distance - b.stop.distance
+        || Number(a.row.stop_sequence) - Number(b.row.stop_sequence));
+
+    const selected = [];
+    const overflow = [];
+    const countByLineDir = new Map();
+    for (const entry of sorted) {
+        const base = baseBusLineKey(entry.row.route_short_name);
+        const dir = entry.row.direction_id ?? '';
+        const groupKey = `${base}|${dir}`;
+        const count = countByLineDir.get(groupKey) || 0;
+        if (count < maxPerLineDir) {
+            selected.push(entry);
+            countByLineDir.set(groupKey, count + 1);
+            if (selected.length >= limit) break;
+        } else {
+            overflow.push(entry);
+        }
+    }
+    for (const entry of overflow) {
+        if (selected.length >= limit) break;
+        selected.push(entry);
+    }
+    return selected;
+}
+
 async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000) {
     const stats = { rowsRead: 0 };
     const directRoutes = await findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters);
-    if (directRoutes.length > 0) {
+    if (directRoutes.length >= 2 || (directRoutes.length === 1 && directRoutes[0].durationMin < 65)) {
         return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
     }
 
     const [originStops, destinationStops] = await findNearbyBusStopsForRoute(db, stats, origin, destination, maxWalkMeters);
     if (!originStops.length || !destinationStops.length) {
-        return jsonEntry({ routes: [], estimated: true }, 200, stats);
+        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
     }
 
-    const stopIds = originStops.map(stop => String(stop.stop_id));
+    const stopIds = originStops.map(stop => String(stop.stop_id)).slice(0, D1_MAX_PARAMS);
     const placeholders = stopIds.map((_, index) => `?${index + 1}`).join(', ');
     const boardRows = await runD1(stats, db.prepare(`
         SELECT MIN(st.trip_id) AS trip_id, st.stop_id, st.stop_sequence,
@@ -1459,12 +1515,16 @@ async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000
         JOIN routes r ON r.route_id = t.route_id
         WHERE st.stop_id IN (${placeholders})
         GROUP BY t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name, st.stop_id, st.stop_sequence
-        LIMIT 250
+        LIMIT 2000
     `).bind(...stopIds));
 
-    const boardings = boardRows.results || [];
-    const tripIds = [...new Set(boardings.map(row => String(row.trip_id)).filter(Boolean))];
-    if (!tripIds.length) return jsonEntry({ routes: [], estimated: true }, 200, stats);
+    const originStopById = new Map(originStops.map(stop => [String(stop.stop_id), stop]));
+    const primaryBoardings = selectDiverseTripStopEntries(boardRows.results || [], originStopById, 60, 2)
+        .map(({ row, stop }) => ({ boarding: row, boardStop: stop }));
+    const tripIds = [...new Set(primaryBoardings.map(item => String(item.boarding.trip_id)).filter(Boolean))];
+    if (!tripIds.length) {
+        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+    }
 
     const tripStops = await loadStopsForTrips(db, stats, tripIds);
     const tripStopsById = new Map();
@@ -1475,9 +1535,25 @@ async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000
     }
 
     const transferRoutes = await loadBusTransferOptions(
-        db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById, maxWalkMeters
+        db, stats, origin, destination, originStops, destinationStops, primaryBoardings, tripStopsById, maxWalkMeters
     );
-    return jsonEntry({ routes: dedupeBusRoutes(transferRoutes).slice(0, 6), estimated: true }, 200, stats);
+    const directBaseLines = new Set(
+        directRoutes.flatMap(r => r.legs.filter(l => l.mode === 'bus').map(l => baseBusLineKey(l.lineName)))
+    );
+    const fastestDirectMin = directRoutes.length
+        ? Math.min(...directRoutes.map(r => r.durationMin))
+        : Infinity;
+    const usefulTransfers = directRoutes.length === 0
+        ? transferRoutes
+        : transferRoutes.filter(r => {
+            if (r.durationMin >= fastestDirectMin) return false;
+            const bases = r.legs.filter(l => l.mode === 'bus').map(l => baseBusLineKey(l.lineName));
+            return !bases.some(b => directBaseLines.has(b));
+        });
+    return jsonEntry({
+        routes: dedupeBusRoutes([...directRoutes, ...usefulTransfers]).slice(0, 6),
+        estimated: true,
+    }, 200, stats);
 }
 
 function dedupeBusRoutes(routes) {
@@ -1514,23 +1590,8 @@ const BUS_TRANSFER_MAX_WALK_METERS = 250;
 const BUS_TRANSFER_GRID_LAT = 0.0023; // ~255 m
 const BUS_TRANSFER_GRID_LON = 0.0028; // ~255 m en lat -34.6
 
-async function loadBusTransferOptions(db, stats, origin, destination, originStops, destinationStops, boardings, tripStopsById, maxWalkMeters = 1000) {
-    const originStopById = new Map(originStops.map(stop => [String(stop.stop_id), stop]));
+async function loadBusTransferOptions(db, stats, origin, destination, originStops, destinationStops, primaryBoardings, tripStopsById, maxWalkMeters = 1000) {
     const destStopById = new Map(destinationStops.map(stop => [String(stop.stop_id), stop]));
-
-    // 1. Seleccionar los mejores viajes que pasan por origen (hasta 60, priorizando cercanía al origen)
-    const primaryBoardings = [];
-    const seenBoardings = new Set();
-    for (const boarding of [...boardings].sort((a, b) =>
-        (originStopById.get(String(a.stop_id))?.distance ?? Infinity)
-        - (originStopById.get(String(b.stop_id))?.distance ?? Infinity))) {
-        const boardStop = originStopById.get(String(boarding.stop_id));
-        const key = `${boarding.trip_id}|${boarding.stop_id}|${boarding.stop_sequence}`;
-        if (!boardStop || seenBoardings.has(key)) continue;
-        seenBoardings.add(key);
-        primaryBoardings.push({ boarding, boardStop });
-        if (primaryBoardings.length >= 60) break;
-    }
     if (!primaryBoardings.length) return [];
 
     // 2. Meet-in-the-middle: consultar viajes que llegan a destinationStops (1 sola query)
@@ -1545,23 +1606,11 @@ async function loadBusTransferOptions(db, stats, origin, destination, originStop
         JOIN routes r ON r.route_id = t.route_id
         WHERE st.stop_id IN (${destPlaceholders})
         GROUP BY t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name, st.stop_id, st.stop_sequence
-        LIMIT 250
+        LIMIT 2000
     `).bind(...destStopIds));
 
-    const rawDestArrivals = destRowsResult.results || [];
-    const bestArrivalByTrip = new Map();
-    for (const row of rawDestArrivals) {
-        const alightStop = destStopById.get(String(row.stop_id));
-        if (!alightStop) continue;
-        const tripId = String(row.trip_id);
-        const existing = bestArrivalByTrip.get(tripId);
-        if (!existing || alightStop.distance < existing.alightStop.distance) {
-            bestArrivalByTrip.set(tripId, { arrival: row, alightStop });
-        }
-    }
-    const destEntries = [...bestArrivalByTrip.values()]
-        .sort((a, b) => a.alightStop.distance - b.alightStop.distance)
-        .slice(0, 60);
+    const destEntries = selectDiverseTripStopEntries(destRowsResult.results || [], destStopById, 60, 2)
+        .map(({ row, stop }) => ({ arrival: row, alightStop: stop }));
     if (!destEntries.length) return [];
 
     const secondTripIds = destEntries.map(entry => String(entry.arrival.trip_id));

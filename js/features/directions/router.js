@@ -266,14 +266,15 @@ async function computeRoutes(origin, destination) {
         const busOptionsFn = typeof findBusRouteOptions === 'function' ? findBusRouteOptions : globalThis.findBusRouteOptions;
         const busRoutes = (typeof busOptionsFn === 'function' ? await busOptionsFn(origin, destination) : [])
             .map(colorBusLegs)
-            .filter(route => getRouteTotalWalkMeters(route) <= maxTotalWalkPath);
+            .filter(route => getRouteTotalWalkMeters(route) <= maxTotalWalkPath + 5);
+        const normalizedBusRoutes = busRoutes.map(route => getNearbySingleBusRoute(route, destination) || route);
         const nearbySingleBusRoutes = busRoutes
             .map(route => getNearbySingleBusRoute(route, destination))
             .filter(Boolean)
             .sort(compareDirectionsRoutes);
-        const busRoutesToShow = nearbySingleBusRoutes.length > 0
+        const busRoutesToShow = nearbySingleBusRoutes.length >= 2
             ? nearbySingleBusRoutes.slice(0, 4)
-            : busRoutes;
+            : normalizedBusRoutes;
         // Deduplicar ramales que usan las mismas líneas base (ej: 114A+19 vs 114B+19 → solo el mejor)
         const seenBusBases = new Map();
         for (const r of busRoutesToShow) {
