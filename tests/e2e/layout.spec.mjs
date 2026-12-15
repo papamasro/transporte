@@ -248,7 +248,7 @@ test.describe('menú "Más opciones"', () => {
         await button.click();
         await expect(button).toHaveAttribute('aria-expanded', 'true');
         await expect(menu).toBeVisible();
-        await expect(page.locator('[data-map-theme="auto"]')).toBeFocused();
+        await expect(page.locator('#install-app-btn')).toBeFocused();
         await expect(menu.getByRole('menuitem', { name: /Actualizar/ })).toBeVisible();
         await expect(menu.getByRole('menuitem', { name: /Privacidad/ })).toBeVisible();
         // El menú entra completo en pantalla.
@@ -260,7 +260,7 @@ test.describe('menú "Más opciones"', () => {
         await page.keyboard.press('End');
         await expect(page.locator('#consent-settings-btn')).toBeFocused();
         await page.keyboard.press('ArrowDown');
-        await expect(page.locator('[data-map-theme="auto"]')).toBeFocused();
+        await expect(page.locator('#install-app-btn')).toBeFocused();
         await page.keyboard.press('Escape');
         await expect(menu).toBeHidden();
         await expect(button).toHaveAttribute('aria-expanded', 'false');

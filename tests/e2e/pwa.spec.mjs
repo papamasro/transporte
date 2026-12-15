@@ -227,8 +227,10 @@ test('guía de instalación: muestra pasos específicos en iPhone (Safari y WebV
     await expect(overlay).not.toHaveClass(/hidden/);
     await expect(page.locator('#install-guide-subtitle')).toContainText('Safari');
     await expect(page.locator('#install-guide-callout')).toContainText('Safari');
+    await expect(page.locator('#install-guide-visual')).toBeVisible();
     await expect(page.locator('#install-guide-steps')).toContainText('Agregar a pantalla de inicio');
-    await expect(page.locator('#install-guide-copy')).toBeHidden();
+    await expect(page.locator('#install-guide-troubleshoot')).toBeVisible();
+    await expect(page.locator('#install-guide-copy')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(overlay).toHaveClass(/hidden/);
 

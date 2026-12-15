@@ -375,6 +375,7 @@ html[data-map-theme="dark"] .menu-item-install.install-ready svg {
     border: 1px solid var(--accent-border);
 }
 .install-banner[hidden] { display: none !important; }
+.app-sheet[data-sheet-state="peek"] .install-banner,
 .sheet-body:has(#directions-panel[data-step="options"]) .install-banner,
 .sheet-body:has(#directions-panel[data-step="route"]) .install-banner,
 .sheet-body:has(#live-panel.is-open) .install-banner,
@@ -387,7 +388,10 @@ html[data-map-theme="dark"] .menu-item-install.install-ready svg {
     width: 30px;
     height: 30px;
     border-radius: 9px;
-    display: block;
+    display: grid;
+    place-items: center;
+    background: linear-gradient(135deg, #6366f1 0%, #4f46e5 100%);
+    color: #fff;
 }
 .install-banner-copy {
     flex: 1;
