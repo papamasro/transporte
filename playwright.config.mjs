@@ -11,7 +11,7 @@ export default defineConfig({
     retries: process.env.CI ? 1 : 0,
     workers: 2,
     reporter: process.env.CI
-        ? [['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]]
+        ? [['github'], ['list'], ['html', { open: 'never', outputFolder: 'playwright-report' }]]
         : [['list']],
     use: {
         baseURL: `http://127.0.0.1:${PORT}/transporte/`,

@@ -4767,6 +4767,18 @@ html[data-map-theme="dark"] .menu-item-install.install-ready svg {
 }
 
 /* Barra compacta y descartable para instalar la PWA en mobile */
+.app-sheet:not([data-panel-minimized="true"]) .sheet-body:has(#view-main.is-open) {
+    display: flex;
+    flex-direction: column;
+}
+.sheet-body:has(#view-main.is-open) #view-main {
+    order: 1;
+}
+.sheet-body:has(#view-main.is-open) .install-banner {
+    order: 2;
+    margin-top: 10px;
+    margin-bottom: 0;
+}
 .install-banner {
     display: flex;
     align-items: center;

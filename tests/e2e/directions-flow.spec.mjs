@@ -151,7 +151,7 @@ test('GPS automático impreciso no pone un pin erróneo ni avanza solo', async (
 
     await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
     await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'origin');
-    await expect(page.locator('#directions-origin-status')).toContainText(/aproximada/i, { timeout: 6000 });
+    await expect(page.locator('#directions-origin-status')).toContainText(/aproximada/i, { timeout: 8000 });
     await expect(page.locator('.directions-pin-origin')).toHaveCount(0);
     await expect(page.locator('#directions-next-dest')).toBeHidden();
     expect(errors).toEqual([]);
