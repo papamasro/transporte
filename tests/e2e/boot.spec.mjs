@@ -115,17 +115,21 @@ test.describe('modal de ubicación (modo explorar)', () => {
 test.describe('ubicación automática en Cómo llegar con GPS preciso', () => {
     test.use({ geolocation: { latitude: -34.6037, longitude: -58.3816 }, permissions: ['geolocation'] });
 
-    test('el GPS preciso marca el pin A y pasa solo a preguntar a dónde vas', async ({ page }) => {
+    test('el GPS preciso marca el pin A, precarga servicios y pasa solo a preguntar qué querés hacer', async ({ page }) => {
         await page.route('https://photon.komoot.io/**', route => route.fulfill({
             status: 200,
             contentType: 'application/json',
             body: JSON.stringify({ features: [] })
         }));
-        await bootApp(page, { keepDirectionsOpen: true, waitForBuses: false, zoom: null });
+        const mock = await bootApp(page, { keepDirectionsOpen: true, waitForBuses: false, zoom: null });
         await expect(page.locator('#location-prompt-overlay')).toHaveClass(/hidden/);
         await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
         await expect(page.locator('.directions-pin-origin')).toHaveCount(1, { timeout: 8000 });
-        await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'destination', { timeout: 4000 });
+        await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'intent', { timeout: 4000 });
+        await expect(page.locator('#directions-intent-nearby')).toBeVisible();
+        await expect(page.locator('#directions-intent-live')).toBeVisible();
+        await expect(page.locator('#directions-intent-directions')).toBeVisible();
+        await expect.poll(() => mock.count('/paradas-cercanas')).toBeGreaterThanOrEqual(1);
         await expect(page.locator('#nearby-panel')).not.toHaveClass(/is-open/);
     });
 });

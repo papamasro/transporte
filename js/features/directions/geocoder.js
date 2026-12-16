@@ -547,7 +547,7 @@ function selectSuggestion(field, item) {
         renderDirectionsInputs();
         drawDirectionsPreviewMarkers();
         centerMapOnDirectionsPoint(item.lat, item.lon, 15);
-        goToDirectionsStep('destination');
+        confirmDirectionsOriginStep();
     } else {
         directionsState.destination = payload;
         setFieldStatus('destination', '', 'info');

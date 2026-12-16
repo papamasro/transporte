@@ -241,6 +241,8 @@ async function mapWithConcurrency(items, limit, mapper) {
 
 let nearbyBusStopsEndpointUnsupported = false;
 let nearbyBusStopsQuotaCooldownUntil = 0;
+const NEARBY_STOPS_PREFETCH_TTL_MS = 180_000;
+const prefetchedNearbyStops = new Map();
 
 async function fetchNearbyBusStopsFromWorker(center, radiusMeters) {
     if (nearbyBusStopsEndpointUnsupported || typeof fetchAPI !== 'function') return null;
@@ -250,19 +252,8 @@ async function fetchNearbyBusStopsFromWorker(center, radiusMeters) {
     const qLat = (Math.round(Number(center.lat) * 1000) / 1000).toFixed(3);
     const qLon = (Math.round(Number(center.lon) * 1000) / 1000).toFixed(3);
     const qRadius = Math.min(1500, Math.max(200, Math.round(Number(radiusMeters) / 100) * 100));
-    const query = `lat=${encodeURIComponent(qLat)}&lon=${encodeURIComponent(qLon)}&radius=${encodeURIComponent(qRadius)}`;
-    const res = await fetchAPI(`${path}?${query}`);
-    if (res?.status === 404) {
-        nearbyBusStopsEndpointUnsupported = true;
-        return null;
-    }
-    if (res?.status === 503) {
-        // D1 temporalmente sin cuota: evitar disparar múltiples /info-trayecto en paralelo que también golpean D1.
-        nearbyBusStopsQuotaCooldownUntil = Date.now() + 60_000;
-        return [];
-    }
-    if (!res?.success || !Array.isArray(res.data?.stops)) return null;
-    return res.data.stops.map(stop => {
+    const cacheKey = `${qLat},${qLon}:${qRadius}`;
+    const mapStops = rawStops => rawStops.map(stop => {
         const lat = Number(stop.lat);
         const lon = Number(stop.lon);
         return {
@@ -275,6 +266,30 @@ async function fetchNearbyBusStopsFromWorker(center, radiusMeters) {
             destinations: stop?.destinations && typeof stop.destinations === 'object' ? stop.destinations : {}
         };
     });
+
+    const cached = prefetchedNearbyStops.get(cacheKey);
+    if (cached && (Date.now() - cached.at) < NEARBY_STOPS_PREFETCH_TTL_MS) {
+        return mapStops(cached.stops);
+    }
+
+    const query = `lat=${encodeURIComponent(qLat)}&lon=${encodeURIComponent(qLon)}&radius=${encodeURIComponent(qRadius)}`;
+    const res = await fetchAPI(`${path}?${query}`);
+    if (res?.status === 404) {
+        nearbyBusStopsEndpointUnsupported = true;
+        return null;
+    }
+    if (res?.status === 503) {
+        // D1 temporalmente sin cuota: evitar disparar múltiples /info-trayecto en paralelo que también golpean D1.
+        nearbyBusStopsQuotaCooldownUntil = Date.now() + 60_000;
+        return [];
+    }
+    if (!res?.success || !Array.isArray(res.data?.stops)) return null;
+    if (prefetchedNearbyStops.size >= 16) {
+        const oldest = prefetchedNearbyStops.keys().next().value;
+        if (oldest !== undefined) prefetchedNearbyStops.delete(oldest);
+    }
+    prefetchedNearbyStops.set(cacheKey, { at: Date.now(), stops: res.data.stops });
+    return mapStops(res.data.stops);
 }
 
 async function collectNearbyBusStops(center, radiusMeters, nearbyVehicles) {

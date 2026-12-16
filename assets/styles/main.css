@@ -2978,6 +2978,24 @@ html[data-map-theme="dark"] .bus-cluster { box-shadow: 0 0 0 4px rgba(165, 180, 
     color: var(--text);
 }
 
+.dir-question-sub {
+    margin: -4px 0 2px;
+    font-size: 13.5px;
+    line-height: 1.4;
+    color: var(--text-muted);
+}
+
+.dir-intent-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.dir-intent-card {
+    width: 100%;
+    text-align: left;
+}
+
 .dir-input-icon {
     flex: none;
     color: var(--text-muted);

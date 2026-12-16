@@ -1,11 +1,12 @@
-// Estado compartido de Cómo llegar, preferencia de cuadras y helpers de viewport/encuadre.
-// Asistente de 3 preguntas (dónde estás, a dónde vas, cuánto caminás) y después opciones y recorrido.
-const DIRECTIONS_STEPS = ['origin', 'destination', 'walk', 'options', 'route'];
-const DIRECTIONS_WIZARD_STEPS = ['origin', 'destination', 'walk'];
+// Estado compartido del asistente inicial y Cómo llegar, preferencia de cuadras y helpers de viewport/encuadre.
+// Asistente guiado: dónde estás -> qué querés hacer (cerca / en vivo / ir a un destino) -> a dónde vas -> cuánto caminás -> opciones -> recorrido.
+const DIRECTIONS_STEPS = ['origin', 'intent', 'destination', 'walk', 'options', 'route'];
+const DIRECTIONS_WIZARD_STEPS = ['origin', 'intent', 'destination', 'walk'];
 
 const directionsState = {
     isOpen: false,
-    step: 'origin', // 'origin' | 'destination' | 'walk' | 'options' | 'route'
+    step: 'origin', // 'origin' | 'intent' | 'destination' | 'walk' | 'options' | 'route'
+    chosenIntent: null, // null | 'directions'
     origin: null, // { lat: number, lon: number, label: string, isUserLocation?: boolean, accuracy?: number }
     destination: null, // { lat: number, lon: number, label: string }
     routes: [],

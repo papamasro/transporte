@@ -248,8 +248,9 @@
                     </button>
                 </div>
 
-                <div id="directions-progress" class="dir-progress" role="img" aria-label="Paso 1 de 3">
+                <div id="directions-progress" class="dir-progress" role="img" aria-label="Paso 1 de 4">
                     <span class="dir-progress-dot" data-dir-dot="origin"></span>
+                    <span class="dir-progress-dot" data-dir-dot="intent"></span>
                     <span class="dir-progress-dot" data-dir-dot="destination"></span>
                     <span class="dir-progress-dot" data-dir-dot="walk"></span>
                 </div>
@@ -259,6 +260,7 @@
                 <!-- Pregunta 1: ¿Dónde estás? -->
                 <div id="directions-stage-origin" class="dir-stage" data-stage="origin">
                     <h3 class="dir-question-title">¿Dónde estás?</h3>
+                    <p class="dir-question-sub">Colectivos, subte, tren y Ecobici del AMBA en tiempo real. Ubicá tu punto para empezar.</p>
 
                     <div id="directions-origin-status" class="dir-location-status" data-tone="info" aria-live="polite" hidden>
                         <span class="dir-status-dot" aria-hidden="true"></span>
@@ -293,6 +295,37 @@
                             </div>
                         </div>
                         <div id="directions-suggestions" class="directions-suggestions" hidden></div>
+                    </div>
+                </div>
+
+                <!-- Pregunta 2: ¿Qué querés hacer? -->
+                <div id="directions-stage-intent" class="dir-stage" data-stage="intent" hidden>
+                    <h3 class="dir-question-title">¿Qué querés hacer?</h3>
+                    <div class="dir-intent-list" role="group" aria-label="Elegí qué querés ver">
+                        <button type="button" id="directions-intent-nearby" data-action="directions-choose-intent" data-action-arg="nearby" class="menu-card menu-card-nearby dir-intent-card">
+                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radar" class="w-5 h-5"></i></span>
+                            <span class="menu-card-copy">
+                                <span class="menu-card-title">Ver transportes cerca</span>
+                                <span class="menu-card-description">Paradas, estaciones, bicis y próximos arribos</span>
+                            </span>
+                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
+                        </button>
+                        <button type="button" id="directions-intent-live" data-action="directions-choose-intent" data-action-arg="live" class="menu-card menu-card-live dir-intent-card">
+                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radio" class="w-5 h-5"></i></span>
+                            <span class="menu-card-copy">
+                                <span class="menu-card-title">Ver transporte en vivo</span>
+                                <span class="menu-card-description">Colectivos, subte, trenes y buscador en el mapa</span>
+                            </span>
+                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
+                        </button>
+                        <button type="button" id="directions-intent-directions" data-action="directions-choose-intent" data-action-arg="directions" class="menu-card menu-card-primary dir-intent-card">
+                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="route" class="w-5 h-5"></i></span>
+                            <span class="menu-card-copy">
+                                <span class="menu-card-title">Ir a un destino</span>
+                                <span class="menu-card-description">Compará colectivo, subte, tren y Ecobici paso a paso</span>
+                            </span>
+                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
+                        </button>
                     </div>
                 </div>
 

@@ -1144,35 +1144,55 @@ test('computeDirectionsRoutes limita los resultados a las 3 mejores opciones y a
     assert.equal(timing.leaveInMin, 2);
 });
 
-test('flujo guiado en 3 preguntas: dónde estás -> a dónde vas -> cuánto caminás -> opciones -> recorrido', async () => {
+test('flujo guiado: dónde estás -> qué querés hacer -> a dónde vas -> cuánto caminás -> opciones -> recorrido', async () => {
+    const preloaded = [];
     const { app, mockElements } = createDirectionsApp({
         trainStatic: { lines: {}, stations: {} },
         bike: []
+    }, {
+        setTimeout,
+        clearTimeout,
+        loadSubteStaticFromKV: async () => { preloaded.push('subteStatic'); return true; },
+        refreshSubteNow: async () => { preloaded.push('subteLive'); return true; },
+        refreshBikeNow: async () => { preloaded.push('bike'); return true; },
+        refreshBikeRoutesNow: async () => { preloaded.push('bikeRoutes'); return true; },
+        fetchBusSnapshot: async () => { preloaded.push('bus'); return null; },
+        updateBusCache: () => {},
+        fetchNearbyBusStopsFromWorker: async () => { preloaded.push('nearbyStops'); return []; }
     });
 
     app.directionsState.isOpen = true;
     assert.equal(app.directionsState.step, 'origin');
 
-    // No avanza a destino si falta el origen
+    // No avanza si falta el origen
     app.confirmDirectionsOriginStep();
     assert.equal(app.directionsState.step, 'origin');
 
-    // Pregunta 1 -> Pregunta 2 (a dónde vas)
+    // Pregunta 1 -> Pregunta 2 (¿qué querés hacer?) y precarga servicios apenas conoce la ubicación
     app.directionsState.origin = { lat: -34.6020, lon: -58.3850, label: 'Teatro Colón' };
     app.confirmDirectionsOriginStep();
-    assert.equal(app.directionsState.step, 'destination');
+    assert.equal(app.directionsState.step, 'intent');
     assert.equal(mockElements.get('directions-stage-origin').hidden, true);
+    assert.equal(mockElements.get('directions-stage-intent').hidden, false);
+    assert.equal(mockElements.get('directions-stage-destination').hidden, true);
+    assert.ok(preloaded.includes('bus') && preloaded.includes('nearbyStops') && preloaded.includes('subteLive'),
+        `debe precargar servicios apenas conoce la ubicación: ${JSON.stringify(preloaded)}`);
+
+    // Pregunta 2: elegir "Ir a un destino" pasa a Pregunta 3 (a dónde vas)
+    await app.chooseDirectionsIntent('directions');
+    assert.equal(app.directionsState.step, 'destination');
+    assert.equal(mockElements.get('directions-stage-intent').hidden, true);
     assert.equal(mockElements.get('directions-stage-destination').hidden, false);
     assert.equal(mockElements.get('directions-stage-walk').hidden, true);
 
-    // Pregunta 2 -> Pregunta 3 (cuánto caminás)
+    // Pregunta 3 -> Pregunta 4 (cuánto caminás)
     app.directionsState.destination = { lat: -34.5980, lon: -58.3990, label: 'Facultad de Medicina' };
     app.confirmDirectionsDestinationStep();
     assert.equal(app.directionsState.step, 'walk');
     assert.equal(mockElements.get('directions-stage-destination').hidden, true);
     assert.equal(mockElements.get('directions-stage-walk').hidden, false);
 
-    // Pregunta 3: elegir cuánto caminar busca opciones enseguida
+    // Pregunta 4: elegir cuánto caminar busca opciones enseguida
     app.chooseDirectionsWalkBlocks(20);
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(app.directionsState.walkBlocks, 20);
@@ -1195,8 +1215,9 @@ test('flujo guiado en 3 preguntas: dónde estás -> a dónde vas -> cuánto cami
     assert.equal(app.directionsState.selectedRouteIndex, null);
 });
 
-test('GPS preciso avanza solo a destino, pero GPS aproximado espera confirmación', async () => {
+test('GPS preciso precarga servicios y avanza solo a elegir qué hacer, pero GPS aproximado espera confirmación', async () => {
     const timers = [];
+    const preloaded = [];
     const fakeSetTimeout = (fn, ms) => {
         const entry = { fn, ms, cleared: false };
         timers.push(entry);
@@ -1209,6 +1230,9 @@ test('GPS preciso avanza solo a destino, pero GPS aproximado espera confirmació
     const { app } = createDirectionsApp({}, {
         setTimeout: fakeSetTimeout,
         clearTimeout: fakeClearTimeout,
+        fetchBusSnapshot: async () => { preloaded.push('bus'); return null; },
+        updateBusCache: () => {},
+        fetchNearbyBusStopsFromWorker: async () => { preloaded.push('nearbyStops'); return []; },
         acquireUserLocationOnce: () => ({
             cancel() {},
             promise: Promise.resolve({ ok: true, lat: -34.6037, lon: -58.3816, accuracy: 25, precision: 'exact' })
@@ -1219,10 +1243,11 @@ test('GPS preciso avanza solo a destino, pero GPS aproximado espera confirmació
     await Promise.resolve();
     await Promise.resolve();
     assert.equal(app.directionsState.step, 'origin');
+    assert.ok(preloaded.includes('bus') && preloaded.includes('nearbyStops'), 'precarga servicios apenas el GPS resuelve');
     const advanceTimer = timers.find(t => t.ms === 900 && !t.cleared);
     assert.ok(advanceTimer, 'programa avance automático tras GPS preciso');
     advanceTimer.fn();
-    assert.equal(app.directionsState.step, 'destination');
+    assert.equal(app.directionsState.step, 'intent');
 
     const approxTimers = [];
     const { app: appApprox } = createDirectionsApp({}, {

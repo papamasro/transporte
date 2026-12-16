@@ -55,25 +55,27 @@ async function stubExternalGeocodingAndWalk(page) {
 }
 
 async function openFreshApp(page, extraInit = null) {
-    await installBackendMocks(page);
+    const mock = await installBackendMocks(page);
     await stubExternalGeocodingAndWalk(page);
     await page.addInitScript(({ consentKey, initFn }) => {
         localStorage.setItem(consentKey, JSON.stringify({ value: 'denied', timestamp: Date.now() }));
         if (initFn) eval(initFn);
     }, { consentKey: CONSENT_KEY, initFn: extraInit });
     await page.goto('./');
+    return mock;
 }
 
-test('flujo interactivo en 3 preguntas: dónde estás -> a dónde vas -> cuánto caminás -> opciones -> recorrido', async ({ page }, testInfo) => {
+test('flujo interactivo guiado: dónde estás -> qué querés hacer -> a dónde vas -> cuánto caminás -> opciones -> recorrido', async ({ page }, testInfo) => {
     const errors = trackPageErrors(page);
     const isMobile = testInfo.project.name === 'mobile';
 
     await openFreshApp(page);
 
-    // 1. Arranque limpio: abre directo en Pregunta 1 sin tener que levantar la hoja en el celu
+    // 1. Arranque limpio: abre directo en Pregunta 1 con bajada clara de para qué sirve la app
     const panel = page.locator('#directions-panel');
     await expect(panel).toHaveClass(/is-open/);
     await expect(panel).toHaveAttribute('data-step', 'origin');
+    await expect(page.locator('.dir-question-sub')).toBeVisible();
     await expect(page.locator('#location-prompt-overlay')).toHaveClass(/hidden/);
     await expect(page.locator(MAIN_BUS_CHIPS)).toHaveCount(0);
     await expect(page.locator('#directions-map-banner')).toBeHidden();
@@ -101,7 +103,14 @@ test('flujo interactivo en 3 preguntas: dónde estás -> a dónde vas -> cuánto
     await expect(page.locator('#directions-map-banner-action')).toHaveText('Estoy acá');
     await page.locator('#directions-map-banner-action').click();
 
-    // 2. Pregunta 2: ¿A dónde vas? -> tocar una sugerencia pasa sola a la pregunta 3
+    // 2. Pregunta 2: ¿Qué querés hacer? -> 3 opciones visibles (cerca / en vivo / ir a un destino)
+    await expect(panel).toHaveAttribute('data-step', 'intent');
+    await expect(page.locator('#directions-intent-nearby')).toBeInViewport();
+    await expect(page.locator('#directions-intent-live')).toBeInViewport();
+    await expect(page.locator('#directions-intent-directions')).toBeInViewport();
+    await page.locator('#directions-intent-directions').click();
+
+    // 3. Pregunta 3: ¿A dónde vas? -> tocar una sugerencia pasa sola a la pregunta 4
     await expect(panel).toHaveAttribute('data-step', 'destination');
     await expect(page.locator('#directions-dest')).toBeInViewport();
     await page.locator('#directions-dest').fill('Santa Fe 2400');
@@ -109,7 +118,7 @@ test('flujo interactivo en 3 preguntas: dónde estás -> a dónde vas -> cuánto
     await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
     await firstSuggestion.click();
 
-    // 3. Pregunta 3: ¿Cuánto querés caminar? -> 3 botones grandes; tocar uno busca viajes enseguida
+    // 4. Pregunta 4: ¿Cuánto querés caminar? -> 3 botones grandes; tocar uno busca viajes enseguida
     await expect(panel).toHaveAttribute('data-step', 'walk');
     await expect(page.locator('#directions-walk-group .dir-walk-option')).toHaveCount(3);
     await page.locator('#directions-walk-group [data-blocks="20"]').click();
@@ -157,15 +166,21 @@ test('GPS automático impreciso no pone un pin erróneo ni avanza solo', async (
     expect(errors).toEqual([]);
 });
 
-test.describe('arranque rápido con GPS preciso sin arrastrar la hoja', () => {
+test.describe('arranque rápido con GPS preciso y precarga inmediata de servicios', () => {
     test.use({ geolocation: { latitude: -34.6037, longitude: -58.3816 }, permissions: ['geolocation'] });
 
-    test('GPS ok avanza solo a destino, elegir sugerencia avanza a caminata y elegir caminata muestra opciones', async ({ page }) => {
+    test('GPS ok precarga servicios, pregunta qué hacer y al elegir destino completa el viaje', async ({ page }) => {
         const errors = trackPageErrors(page);
-        await openFreshApp(page);
+        const mock = await openFreshApp(page);
 
         const panel = page.locator('#directions-panel');
-        await expect(panel).toHaveAttribute('data-step', 'destination', { timeout: 8000 });
+        await expect(panel).toHaveAttribute('data-step', 'intent', { timeout: 8000 });
+        await expect.poll(() => mock.count('/paradas-cercanas')).toBeGreaterThanOrEqual(1);
+        await expect.poll(() => mock.count('/subtes/forecastGTFS')).toBeGreaterThanOrEqual(1);
+        await expect.poll(() => mock.count('/colectivos/vehiclePositionsKV') + mock.count('/colectivos/vehiclePositionsSimple')).toBeGreaterThanOrEqual(1);
+
+        await page.locator('#directions-intent-directions').click();
+        await expect(panel).toHaveAttribute('data-step', 'destination');
         await page.locator('#directions-dest').fill('Santa Fe 2400');
         const firstSuggestion = page.locator('#directions-suggestions .directions-suggestion-item').first();
         await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
@@ -176,6 +191,27 @@ test.describe('arranque rápido con GPS preciso sin arrastrar la hoja', () => {
 
         await expect(panel).toHaveAttribute('data-step', 'options');
         await expect(page.locator('#directions-results .directions-card').first()).toBeVisible({ timeout: 10000 });
+        expect(errors).toEqual([]);
+    });
+
+    test('desde ¿Qué querés hacer? se puede abrir Ver transportes cerca o Ver transporte en vivo', async ({ page }) => {
+        const errors = trackPageErrors(page);
+        await openFreshApp(page);
+
+        const panel = page.locator('#directions-panel');
+        await expect(panel).toHaveAttribute('data-step', 'intent', { timeout: 8000 });
+
+        await page.locator('#directions-intent-nearby').click();
+        await expect(page.locator('#nearby-panel')).toHaveClass(/is-open/);
+        await expect(page.locator('#nearby-container .nearby-section').first()).toBeVisible({ timeout: 8000 });
+
+        // Volver y probar "Ver transporte en vivo" desde el asistente
+        await page.locator('#nearby-back').click();
+        await page.evaluate(() => openDirectionsPanel({ autoLocate: false }));
+        await expect(panel).toHaveAttribute('data-step', 'intent');
+        await page.locator('#directions-intent-live').click();
+        await expect(page.locator('#live-panel')).toHaveClass(/is-open/);
+        await expect(page.locator('#t-bus')).toHaveAttribute('aria-pressed', 'true');
         expect(errors).toEqual([]);
     });
 });

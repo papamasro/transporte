@@ -87,6 +87,57 @@ function updateDirectionsMapBanner() {
     banner.hidden = false;
 }
 
+// Precarga en segundo plano todos los servicios (subte, trenes, Ecobici, colectivos en vivo y
+// paradas cercanas) apenas conocemos la ubicación del usuario, para que cualquier opción sea instantánea.
+const servicePreloadState = { key: '', at: 0 };
+const SERVICE_PRELOAD_COOLDOWN_MS = 45_000;
+
+function preloadServicesForLocation(point) {
+    const lat = Number(point?.lat);
+    const lon = Number(point?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+
+    const key = `${(Math.round(lat * 1000) / 1000).toFixed(3)},${(Math.round(lon * 1000) / 1000).toFixed(3)}`;
+    const now = Date.now();
+    if (servicePreloadState.key === key && (now - servicePreloadState.at) < SERVICE_PRELOAD_COOLDOWN_MS) {
+        return;
+    }
+    servicePreloadState.key = key;
+    servicePreloadState.at = now;
+
+    const tasks = [];
+    if (!globalThis.cache?.subteStatic?.lines && typeof loadSubteStaticFromKV === 'function') {
+        tasks.push(loadSubteStaticFromKV().catch(() => {}));
+    }
+    if (!globalThis.cache?.trainStatic?.lines && typeof loadTrainStaticFromKV === 'function') {
+        tasks.push(loadTrainStaticFromKV().catch(() => {}));
+    }
+    const subteAge = now - Number(globalThis.cache?.subteFetchedAt || 0);
+    if (subteAge > 30_000 && typeof refreshSubteNow === 'function') {
+        tasks.push(refreshSubteNow({ force: true }).catch(() => {}));
+    }
+    if ((!globalThis.cache?.bike || globalThis.cache.bike.length === 0) && typeof refreshBikeNow === 'function') {
+        tasks.push(refreshBikeNow({ force: true }).catch(() => {}));
+    }
+    if (!globalThis.cache?.bikeRoutes && typeof refreshBikeRoutesNow === 'function') {
+        tasks.push(Promise.resolve(refreshBikeRoutesNow()).catch(() => {}));
+    }
+    const busAge = now - Number(globalThis.cache?.busFetchedAt || 0);
+    if ((!Array.isArray(globalThis.cache?.bus) || globalThis.cache.bus.length === 0 || busAge > 30_000)
+        && typeof fetchBusSnapshot === 'function' && typeof updateBusCache === 'function') {
+        tasks.push(fetchBusSnapshot().then(snapshot => {
+            if (snapshot) updateBusCache(snapshot);
+        }).catch(() => {}));
+    }
+    if (typeof fetchNearbyBusStopsFromWorker === 'function') {
+        const radius = Number(globalThis.APP_CONFIG?.FEATURES?.nearbyStopsRadiusMeters ?? 500);
+        tasks.push(fetchNearbyBusStopsFromWorker({ lat, lon }, radius).catch(() => {}));
+    }
+    if (tasks.length > 0) {
+        Promise.allSettled(tasks).catch(() => {});
+    }
+}
+
 function syncDirectionsHeaderStatus() {
     if (typeof setMapStatusDirectionsContext !== 'function') return;
     if (!directionsState.isOpen) {
@@ -96,6 +147,7 @@ function syncDirectionsHeaderStatus() {
     const routeCount = directionsState.routes.length;
     const labels = {
         origin: '¿Dónde estás?',
+        intent: '¿Qué querés hacer?',
         destination: '¿A dónde vas?',
         walk: '¿Cuánto caminás?',
         options: directionsState.isRouting
@@ -120,7 +172,7 @@ function renderDirectionsTripSummary() {
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
     const originLabel = safeHtml(directionsState.origin?.label || 'Mi ubicación');
     const destLabel = safeHtml(directionsState.destination?.label || '');
-    const showDestRow = step !== 'destination' && !!directionsState.destination;
+    const showDestRow = step !== 'intent' && step !== 'destination' && !!directionsState.destination;
     const showWalkChips = step === 'options';
     const showWalkBadge = step === 'route';
 
@@ -186,13 +238,20 @@ function syncDirectionsStepperUI() {
     }
 
     const stageOrigin = document.getElementById('directions-stage-origin');
+    const stageIntent = document.getElementById('directions-stage-intent');
     const stageDest = document.getElementById('directions-stage-destination');
     const stageWalk = document.getElementById('directions-stage-walk');
     const resultsEl = document.getElementById('directions-results');
     if (stageOrigin) stageOrigin.hidden = step !== 'origin';
+    if (stageIntent) stageIntent.hidden = step !== 'intent';
     if (stageDest) stageDest.hidden = step !== 'destination';
     if (stageWalk) stageWalk.hidden = step !== 'walk';
     if (resultsEl) resultsEl.hidden = !(step === 'options' || step === 'route');
+
+    const titleEl = document.getElementById('directions-title');
+    if (titleEl) {
+        titleEl.textContent = (step === 'origin' || step === 'intent') ? 'Inicio' : 'Cómo llegar';
+    }
 
     // "Seguir" aparece recién cuando hay respuesta; con GPS preciso o una sugerencia se avanza solo.
     const nextBtn = document.getElementById('directions-next-dest');
@@ -264,7 +323,7 @@ function showDirectionsWizardSheet() {
 function goToDirectionsStep(step, options = {}) {
     if (!DIRECTIONS_STEPS.includes(step)) return;
 
-    if (step === 'destination' && !directionsState.origin) {
+    if ((step === 'intent' || step === 'destination') && !directionsState.origin) {
         setFieldStatus('origin', 'Primero elegí dónde estás.', 'warning');
         return;
     }
@@ -292,6 +351,12 @@ function goToDirectionsStep(step, options = {}) {
         directionsState.selectedRouteIndex = null;
         drawDirectionsPreviewMarkers();
         attachInteractiveMapPick('origin');
+    } else if (step === 'intent') {
+        cancelOriginGpsLocate();
+        stopDirectionsMapPick();
+        stopDirectionsTimingLoop();
+        directionsState.selectedRouteIndex = null;
+        drawDirectionsPreviewMarkers();
     } else if (step === 'destination') {
         cancelOriginGpsLocate();
         stopDirectionsTimingLoop();
@@ -351,8 +416,58 @@ function confirmDirectionsOriginStep() {
             if (typeof persistUserLocation === 'function') persistUserLocation(confirmed);
             if (typeof drawUserMarker === 'function') drawUserMarker(lat, lon);
         } catch {}
+        preloadServicesForLocation({ lat, lon });
     }
-    goToDirectionsStep('destination');
+    goToDirectionsStep(directionsState.chosenIntent === 'directions' ? 'destination' : 'intent');
+}
+
+async function chooseDirectionsIntent(intent) {
+    if (!directionsState.origin) {
+        goToDirectionsStep('origin');
+        return;
+    }
+    const { lat, lon, label } = directionsState.origin;
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        const confirmed = { lat, lon, timestamp: Date.now(), ...(label && label !== 'Mi ubicación' ? { label } : {}) };
+        try {
+            if (globalThis.cache) globalThis.cache.userLocation = confirmed;
+            if (typeof drawUserMarker === 'function') drawUserMarker(lat, lon);
+        } catch {}
+        preloadServicesForLocation({ lat, lon });
+    }
+
+    if (intent === 'directions') {
+        directionsState.chosenIntent = 'directions';
+        goToDirectionsStep('destination');
+        return;
+    }
+
+    if (intent === 'nearby') {
+        directionsState.chosenIntent = null;
+        closeDirectionsPanel();
+        if (typeof openNearbyPanel === 'function') {
+            await openNearbyPanel();
+        }
+        return;
+    }
+
+    if (intent === 'live') {
+        directionsState.chosenIntent = null;
+        closeDirectionsPanel();
+        if (Number.isFinite(lat) && Number.isFinite(lon) && typeof map !== 'undefined' && map && typeof map.setView === 'function') {
+            const target = typeof getVisibleMapCenter === 'function' ? getVisibleMapCenter([lat, lon], 15) : [lat, lon];
+            map.setView(target, 15, { animate: true });
+        }
+        const livePanel = document.getElementById('live-panel');
+        if (!livePanel?.classList?.contains('is-open') && typeof toggleLivePanel === 'function') {
+            await toggleLivePanel();
+        }
+        const hasAnyActiveLayer = typeof activeTypes === 'object' && activeTypes
+            && (activeTypes.bus || activeTypes.subte || activeTypes.train || activeTypes.bike);
+        if (!hasAnyActiveLayer && typeof toggleType === 'function') {
+            toggleType('bus');
+        }
+    }
 }
 
 function confirmDirectionsDestinationStep() {
@@ -400,6 +515,11 @@ function handleDirectionsBack() {
         return;
     }
     if (directionsState.step === 'destination') {
+        directionsState.chosenIntent = null;
+        goToDirectionsStep('intent');
+        return;
+    }
+    if (directionsState.step === 'intent') {
         goToDirectionsStep('origin');
         return;
     }
@@ -542,6 +662,7 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
                 renderDirectionsInputs();
                 drawDirectionsPreviewMarkers();
                 centerMapOnDirectionsPoint(fallbackKnown.lat, fallbackKnown.lon, 15);
+                preloadServicesForLocation(fallbackKnown);
                 syncDirectionsStepperUI();
                 if (!fallbackKnown.label) {
                     reverseGeocodePoint(fallbackKnown.lat, fallbackKnown.lon, 'origin');
@@ -584,6 +705,7 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
                 if (globalThis.cache) globalThis.cache.userLocation = locationPayload;
                 if (typeof persistUserLocation === 'function') persistUserLocation(locationPayload);
             } catch {}
+            preloadServicesForLocation(locationPayload);
         }
 
         directionsState.origin = {
@@ -620,7 +742,7 @@ function requestDirectionsOriginGPS({ auto = false } = {}) {
 
 // ─── Control de apertura y cierre del panel ───────────────────────────────────
 
-function toggleDirectionsPanel() {
+function toggleDirectionsPanel(options = {}) {
     if (typeof isFeatureEnabled === 'function' && !isFeatureEnabled('directionsPanel')) return;
 
     const panel = document.getElementById('directions-panel');
@@ -628,14 +750,17 @@ function toggleDirectionsPanel() {
     if (isOpen) {
         closeDirectionsPanel();
     } else {
-        openDirectionsPanel();
+        openDirectionsPanel(options);
     }
 }
 
 async function openDirectionsPanel(options = {}) {
     if (typeof isFeatureEnabled === 'function' && !isFeatureEnabled('directionsPanel')) return;
 
-    const { autoLocate = true } = options;
+    const { autoLocate = true, intent = null } = options;
+    if (intent === 'directions') {
+        directionsState.chosenIntent = 'directions';
+    }
 
     // Si otros paneles estaban abiertos, cerrarlos
     if (typeof closeNearbyPanel === 'function') closeNearbyPanel({ restoreFilters: false });
@@ -692,7 +817,13 @@ async function openDirectionsPanel(options = {}) {
     }
 
     renderDirectionsInputs();
-    goToDirectionsStep('origin', { skipFocus: true });
+    if (directionsState.origin) {
+        preloadServicesForLocation(directionsState.origin);
+        const targetStep = directionsState.chosenIntent === 'directions' ? 'destination' : 'intent';
+        goToDirectionsStep(targetStep, { skipFocus: true });
+    } else {
+        goToDirectionsStep('origin', { skipFocus: true });
+    }
 
     if (usedCached && directionsState.origin) {
         centerMapOnDirectionsPoint(directionsState.origin.lat, directionsState.origin.lon, 15);
@@ -842,6 +973,7 @@ function resetDirectionsForm() {
     cancelOriginGpsLocate();
     directionsState.origin = null;
     directionsState.destination = null;
+    directionsState.chosenIntent = null;
     directionsState.routes = [];
     directionsState.selectedRouteIndex = null;
     directionsState.originManualEdited = true;
@@ -1225,6 +1357,8 @@ globalThis.closeDirectionsPanel = closeDirectionsPanel;
 globalThis.handleDirectionsBack = handleDirectionsBack;
 globalThis.goToDirectionsStep = goToDirectionsStep;
 globalThis.confirmDirectionsOriginStep = confirmDirectionsOriginStep;
+globalThis.chooseDirectionsIntent = chooseDirectionsIntent;
+globalThis.preloadServicesForLocation = preloadServicesForLocation;
 globalThis.confirmDirectionsDestinationStep = confirmDirectionsDestinationStep;
 globalThis.confirmDirectionsWalkStep = confirmDirectionsWalkStep;
 globalThis.chooseDirectionsWalkBlocks = chooseDirectionsWalkBlocks;
@@ -1248,5 +1382,5 @@ globalThis.focusDirectionsFullRoute = focusDirectionsFullRoute;
 globalThis.directionsState = directionsState;
 globalThis.setDirectionsWalkBlocks = setWalkBlocks;
 
-Object.assign(globalThis, { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents });
-export { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents };
+Object.assign(globalThis, { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents });
+export { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents };
