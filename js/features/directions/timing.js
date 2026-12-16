@@ -12,7 +12,30 @@ const BUS_APPROACH_MAX_DISTANCE_M = 6000;
 const BUS_NEAR_FOCUS_DISTANCE_M = 2500;
 const BUS_NEAR_FOCUS_MAX_ETA_MIN = 10;
 const BUS_PASSED_TOLERANCE_M = 60;
+const BUS_MAX_BEARING_DIFF_DEG = 90;
+const BUS_TRACKED_VEHICLES_LIMIT = 2;
 const DIRECTIONS_TIMING_TICK_MS = 15000;
+
+function getBusVehicleBearing(vehicle) {
+    const raw = Number(vehicle?.bearing ?? vehicle?.vehicle?.position?.bearing ?? vehicle?._derivedBearing);
+    return Number.isFinite(raw) ? ((raw % 360) + 360) % 360 : null;
+}
+
+function classifyExplicitBusDirectionTag(headsign) {
+    const norm = typeof normalizeText === 'function' ? normalizeText(headsign) : String(headsign || '').toLowerCase();
+    if (!norm) return null;
+    const hasIda = /\bida\b/.test(norm);
+    const hasVuelta = /\b(?:vuelta|regreso)\b/.test(norm);
+    if (hasIda && !hasVuelta) return 'ida';
+    if (hasVuelta && !hasIda) return 'vuelta';
+    return null;
+}
+
+function isBusHeadsignOpposite(vehicleHeadsign, legHeadsign) {
+    const vTag = classifyExplicitBusDirectionTag(vehicleHeadsign);
+    const lTag = classifyExplicitBusDirectionTag(legHeadsign);
+    return !!(vTag && lTag && vTag !== lTag);
+}
 
 function normalizeDirectionStationKey(name) {
     if (typeof globalThis.canonicalStationKey === 'function') return globalThis.canonicalStationKey(name);
@@ -246,11 +269,21 @@ function getBusLegArrivals(leg, nowTs) {
         fallbackForwardBearing = computeBearingDeg(boardLat, boardLon, Number(targetPt[0]), Number(targetPt[1]));
     }
 
-    // Determinar timestamp máximo del feed para ignorar reportes viejos solo si el feed es actual
+    // Determinar timestamp máximo del feed para ignorar reportes viejos solo si el feed es actual,
+    // y si esta línea reporta dirección en el feed en vivo (para no mezclar unidades sin sentido).
     let maxFeedTs = 0;
+    let hasAnyVehicleDirectionForBase = false;
     for (const v of vehicles) {
         const ts = Number(v?.timestamp);
         if (Number.isFinite(ts) && ts > maxFeedTs) maxFeedTs = ts;
+        if (!hasAnyVehicleDirectionForBase && v?.direction !== null && v?.direction !== undefined && v?.direction !== '' && Number.isFinite(Number(v.direction))) {
+            const vDisp = typeof getBusDisplayLine === 'function'
+                ? getBusDisplayLine(v)
+                : String(v?.route_short_name || '');
+            if (parseBusLineParts(vDisp).base === legParts.base) {
+                hasAnyVehicleDirectionForBase = true;
+            }
+        }
     }
     const feedIsCurrent = maxFeedTs > 0 && Math.abs(nowTs - maxFeedTs) <= 600;
 
@@ -269,18 +302,26 @@ function getBusLegArrivals(leg, nowTs) {
         if (!vParts.base || vParts.base !== legParts.base) continue;
         const exactBranch = !legParts.branch || !vParts.branch || legParts.branch === vParts.branch;
 
+        const vBearing = getBusVehicleBearing(vehicle);
         const vDir = vehicle?.direction;
-        if (hasLegDirection && vDir !== null && vDir !== undefined && vDir !== '' && Number.isFinite(Number(vDir))) {
-            if (Number(vDir) !== legDirection) continue;
+        const hasVehicleDir = vDir !== null && vDir !== undefined && vDir !== '' && Number.isFinite(Number(vDir));
+        if (hasLegDirection) {
+            if (hasVehicleDir) {
+                if (Number(vDir) !== legDirection) continue;
+            } else if (hasAnyVehicleDirectionForBase && vBearing === null) {
+                // La línea sí informa sentido pero esta unidad no trae direction ni rumbo: evitar sentido contrario.
+                continue;
+            }
+        }
+
+        if (isBusHeadsignOpposite(vehicle?.trip_headsign, leg?.headsign)) {
+            continue;
         }
 
         const vTs = Number(vehicle?.timestamp);
         if (feedIsCurrent && Number.isFinite(vTs) && vTs > 0 && (nowTs - vTs) > 600) {
             continue;
         }
-
-        const rawBearing = Number(vehicle?.bearing ?? vehicle?.vehicle?.position?.bearing ?? vehicle?._derivedBearing);
-        const vBearing = Number.isFinite(rawBearing) ? ((rawBearing % 360) + 360) % 360 : null;
 
         let remainingMeters = null;
 
@@ -291,7 +332,7 @@ function getBusLegArrivals(leg, nowTs) {
             if (!proj || proj.offsetMeters > BUS_APPROACH_MAX_OFFSET_M) continue;
             const delta = boardDistFromStart - proj.distAlongMeters;
             if (delta < -BUS_PASSED_TOLERANCE_M || delta > BUS_APPROACH_MAX_DISTANCE_M) continue;
-            if (vBearing !== null && proj.segmentBearing !== null && angleDiffDeg(vBearing, proj.segmentBearing) > 105) {
+            if (vBearing !== null && proj.segmentBearing !== null && angleDiffDeg(vBearing, proj.segmentBearing) > BUS_MAX_BEARING_DIFF_DEG) {
                 continue;
             }
             remainingMeters = Math.max(0, delta);
@@ -305,7 +346,7 @@ function getBusLegArrivals(leg, nowTs) {
                         continue;
                     }
                 }
-                if (vBearing !== null && angleDiffDeg(vBearing, fallbackForwardBearing) > 95) {
+                if (vBearing !== null && angleDiffDeg(vBearing, fallbackForwardBearing) > BUS_MAX_BEARING_DIFF_DEG) {
                     continue;
                 }
             }
@@ -419,6 +460,15 @@ function formatArrivalEtaShort(minutes, source) {
     return `${prefix}${minutes} min`;
 }
 
+function formatArrivalWithDistance(arrival, source) {
+    if (!arrival) return '-';
+    const etaText = formatArrivalEtaShort(arrival.etaMin, source);
+    if (source === 'gps' && Number.isFinite(arrival.remainingMeters)) {
+        return `${etaText} (${formatDistanceText(arrival.remainingMeters)})`;
+    }
+    return etaText;
+}
+
 // Calcula en cuánto viene el próximo transporte, cuánto tardás en llegar a la parada
 // y cuándo tenés que salir de donde estás para llegar justo.
 function computeRouteDepartureTiming(route, nowMs = Date.now()) {
@@ -472,6 +522,8 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
             boardStopName,
             source: 'none',
             arrivals: [],
+            trackedVehicle: null,
+            trackedVehicles: [],
             nextArrivalMin: null,
             catchableArrivalMin: null,
             followingArrivalMin: null,
@@ -493,20 +545,27 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
     const first = arrivals[0];
     const nextArrivalMin = first.etaMin;
     const nextText = formatArrivalEtaShort(nextArrivalMin, source);
+    const firstDetailText = formatArrivalWithDistance(first, source);
+    const secondDetailText = arrivals[1] ? formatArrivalWithDistance(arrivals[1], source) : '';
     const catchableIndex = arrivals.findIndex(a => a.etaMin >= walkToStopMin);
-    const firstWithCoords = arrivals.find(a => Number.isFinite(a?.lat) && Number.isFinite(a?.lon));
     const boardStopObj = firstTransit.stops?.find(s => s.role === 'board');
     const boardLat = Number(boardStopObj?.lat ?? firstTransit.coords?.[0]?.[0]);
     const boardLon = Number(boardStopObj?.lon ?? firstTransit.coords?.[0]?.[1]);
-    const trackedVehicle = firstWithCoords ? {
-        lat: firstWithCoords.lat,
-        lon: firstWithCoords.lon,
-        remainingMeters: firstWithCoords.remainingMeters,
-        etaMin: firstWithCoords.etaMin,
-        vehicleKey: firstWithCoords.vehicleKey || null,
-        boardLat: Number.isFinite(boardLat) ? boardLat : null,
-        boardLon: Number.isFinite(boardLon) ? boardLon : null
-    } : null;
+    const trackedVehicles = arrivals
+        .filter(a => Number.isFinite(a?.lat) && Number.isFinite(a?.lon))
+        .slice(0, BUS_TRACKED_VEHICLES_LIMIT)
+        .map((v, idx) => ({
+            rank: idx + 1,
+            lat: v.lat,
+            lon: v.lon,
+            remainingMeters: v.remainingMeters,
+            etaMin: v.etaMin,
+            etaSec: v.etaSec,
+            vehicleKey: v.vehicleKey || null,
+            boardLat: Number.isFinite(boardLat) ? boardLat : null,
+            boardLon: Number.isFinite(boardLon) ? boardLon : null
+        }));
+    const trackedVehicle = trackedVehicles[0] || null;
 
     // Caso 0: ya estás en la parada (< 30 m)
     if (walkToStopMin === 0) {
@@ -521,6 +580,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
             source,
             arrivals,
             trackedVehicle,
+            trackedVehicles,
             nextArrivalMin,
             catchableArrivalMin: nextArrivalMin,
             followingArrivalMin,
@@ -532,9 +592,9 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
                 ? 'Está llegando ahora'
                 : `Llega en ${nextText}`,
             subline: 'Ya estás en la parada',
-            nextLabel: followingArrivalMin !== null
-                ? `${nextText} · sig. ${formatArrivalEtaShort(followingArrivalMin, source)}`
-                : nextText,
+            nextLabel: secondDetailText
+                ? `${firstDetailText} · sig. ${secondDetailText}`
+                : firstDetailText,
             walkLabel
         };
     }
@@ -555,9 +615,9 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
         const subline = leaveInMin === 0
             ? 'Llegás justo a la parada'
             : `a las ${leaveAtText} para llegar justo`;
-        const nextLabel = followingArrivalMin !== null
-            ? `${nextText} · sig. ${formatArrivalEtaShort(followingArrivalMin, source)}`
-            : nextText;
+        const nextLabel = secondDetailText
+            ? `${firstDetailText} · sig. ${secondDetailText}`
+            : firstDetailText;
 
         return {
             kind: 'transit',
@@ -569,6 +629,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
             source,
             arrivals,
             trackedVehicle,
+            trackedVehicles,
             nextArrivalMin,
             catchableArrivalMin: nextArrivalMin,
             followingArrivalMin,
@@ -588,6 +649,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
         const target = arrivals[catchableIndex];
         const catchableArrivalMin = target.etaMin;
         const catchableText = formatArrivalEtaShort(catchableArrivalMin, source);
+        const catchableDetailText = formatArrivalWithDistance(target, source);
         const leaveInMin = Math.max(0, catchableArrivalMin - walkToStopMin);
         const leaveAtTs = nowTs + leaveInMin * 60;
         const leaveAtText = formatClockTimeAR(leaveAtTs);
@@ -599,7 +661,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
         const subline = leaveInMin === 0
             ? `Hay uno muy cerca (${nextText})`
             : `a las ${leaveAtText} · hay uno muy cerca (${nextText})`;
-        const nextLabel = `${nextText} · sig. ${catchableText}`;
+        const nextLabel = `${firstDetailText} · sig. ${catchableDetailText}`;
 
         return {
             kind: 'transit',
@@ -611,6 +673,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
             source,
             arrivals,
             trackedVehicle,
+            trackedVehicles,
             nextArrivalMin,
             catchableArrivalMin,
             followingArrivalMin: catchableArrivalMin,
@@ -638,16 +701,19 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
             source,
             arrivals,
             trackedVehicle,
+            trackedVehicles,
             nextArrivalMin,
             catchableArrivalMin: nextArrivalMin,
-            followingArrivalMin: null,
+            followingArrivalMin: arrivals[1] ? arrivals[1].etaMin : null,
             leaveInMin: 0,
             leaveAtTs: nowTs,
             leaveAtText: formatClockTimeAR(nowTs),
             missedNext: false,
             headline: 'Salí ya · apurando llegás',
             subline: `Llega en ${nextText} y caminás ${walkToStopMin} min`,
-            nextLabel: nextText,
+            nextLabel: secondDetailText
+                ? `${firstDetailText} · sig. ${secondDetailText}`
+                : firstDetailText,
             walkLabel
         };
     }
@@ -666,9 +732,10 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
         source,
         arrivals,
         trackedVehicle,
+        trackedVehicles,
         nextArrivalMin,
         catchableArrivalMin: null,
-        followingArrivalMin: null,
+        followingArrivalMin: arrivals[1] ? arrivals[1].etaMin : null,
         leaveInMin: 0,
         leaveAtTs: nowTs,
         leaveAtText: formatClockTimeAR(nowTs),
@@ -677,7 +744,9 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
         subline: isBusWithDist
             ? `Viene a ${formatDistanceText(first.remainingMeters)} · caminás ${walkToStopMin} min`
             : `Caminás ${walkToStopMin} min hasta la estación`,
-        nextLabel: nextText,
+        nextLabel: secondDetailText
+            ? `${firstDetailText} · sig. ${secondDetailText}`
+            : firstDetailText,
         walkLabel
     };
 }
@@ -705,13 +774,14 @@ function buildRouteTimingHtml(timing, options = {}) {
     if (!timing) return '';
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
     const routeIndex = Number.isInteger(options.routeIndex) ? options.routeIndex : null;
+    const compact = !!options.compact;
 
     if (timing.kind === 'bike') {
         const bikesText = Number.isFinite(timing.bikesAvailable)
             ? `${timing.bikesAvailable} ${timing.bikesAvailable === 1 ? 'bici disponible' : 'bicis disponibles'}`
             : '';
         return `
-            <div class="card-timing-box is-bike">
+            <div class="card-timing-box is-bike${compact ? ' is-compact' : ''}">
                 <div class="card-timing-details">
                     <span class="card-timing-item">🚶 <strong>${safeHtml(timing.walkLabel)}</strong></span>
                     ${bikesText ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">🚲 <strong>${safeHtml(bikesText)}</strong></span>` : ''}
@@ -724,18 +794,56 @@ function buildRouteTimingHtml(timing, options = {}) {
     const liveDot = timing.source === 'live'
         ? '<span class="timing-live-dot" title="Horario en vivo" aria-hidden="true"></span>'
         : (timing.source === 'gps' ? '<span class="timing-live-dot is-gps" title="Estimado por GPS en vivo" aria-hidden="true"></span>' : '');
-    const nextPrefix = timing.source === 'gps' ? 'Próximo (GPS): ' : 'Próximo: ';
+    const trackedCount = Array.isArray(timing.trackedVehicles) ? timing.trackedVehicles.length : (timing.trackedVehicle ? 1 : 0);
+    const nextPrefix = timing.source === 'gps'
+        ? (trackedCount >= 2 && !compact ? 'Próximos (GPS): ' : 'Próximo: ')
+        : 'Próximo: ';
     const actionIcon = timing.status === 'no-data' ? '🚶'
         : (timing.status === 'missed' ? (timing.mode === 'bus' ? '🚌' : '⏱️')
             : (timing.status === 'hurry' ? '🏃' : '🚪'));
+
+    if (compact) {
+        if (timing.status === 'no-data') {
+            const noDataText = timing.walkToStopMin === 0
+                ? 'Ya estás en la parada'
+                : `${timing.walkToStopMin} min a pie hasta la parada${timing.walkToStopMeters > 0 ? ` (${formatDistanceText(timing.walkToStopMeters)})` : ''}`;
+            return `
+                <div class="card-timing-box is-compact ${toneClass}">
+                    <div class="card-timing-compact-row">
+                        <span class="card-timing-action"><span aria-hidden="true">${actionIcon}</span> ${safeHtml(noDataText)}</span>
+                    </div>
+                </div>
+            `;
+        }
+        const shortNext = formatArrivalEtaShort(timing.nextArrivalMin, timing.source);
+        const compactNext = timing.source === 'none'
+            ? ''
+            : `<span class="card-timing-item">${liveDot}${safeHtml(nextPrefix)}<strong>${safeHtml(shortNext)}</strong></span>`;
+        const compactWalk = timing.walkToStopMin > 0
+            ? `<span class="card-timing-item">A la parada: <strong>${timing.walkToStopMin} min</strong></span>`
+            : '';
+        return `
+            <div class="card-timing-box is-compact ${toneClass}">
+                <div class="card-timing-compact-row">
+                    <span class="card-timing-action"><span aria-hidden="true">${actionIcon}</span> ${safeHtml(timing.headline)}</span>
+                    ${compactNext ? `<span class="card-timing-sep" aria-hidden="true">·</span>${compactNext}` : ''}
+                    ${compactWalk ? `<span class="card-timing-sep" aria-hidden="true">·</span>${compactWalk}` : ''}
+                </div>
+            </div>
+        `;
+    }
+
     const hasTrackedBus = timing.mode === 'bus'
         && timing.trackedVehicle
         && Number.isFinite(timing.trackedVehicle.lat)
         && Number.isFinite(timing.trackedVehicle.lon);
+    const focusBtnLabel = trackedCount >= 2
+        ? 'Ver los 2 colectivos y tu parada'
+        : 'Ver el colectivo y tu parada';
     const focusBtnHtml = hasTrackedBus
         ? `<button type="button" class="card-timing-focus-btn" data-action="directions-focus-bus" data-action-arg="${routeIndex !== null ? routeIndex : ''}" data-action-stop="true">
                <span aria-hidden="true">📍</span>
-               <span>Ver dónde viene el colectivo y tu ubicación</span>
+               <span>${focusBtnLabel}</span>
            </button>`
         : '';
 
@@ -766,6 +874,7 @@ function refreshDirectionsTimings() {
     if (!container || typeof container.querySelectorAll !== 'function') return;
 
     const nowMs = Date.now();
+    const isOptionsStep = directionsState.step === 'options';
     const slots = container.querySelectorAll('[data-timing-slot]');
     slots.forEach(slot => {
         const idx = Number(slot.dataset?.timingSlot ?? slot.getAttribute?.('data-timing-slot'));
@@ -773,7 +882,7 @@ function refreshDirectionsTimings() {
         if (!route) return;
         const timing = computeRouteDepartureTiming(route, nowMs);
         route._timing = timing;
-        slot.innerHTML = buildRouteTimingHtml(timing, { routeIndex: idx });
+        slot.innerHTML = buildRouteTimingHtml(timing, { routeIndex: idx, compact: isOptionsStep });
     });
 
     if (directionsState.step === 'route' && Number.isInteger(directionsState.selectedRouteIndex)) {
@@ -908,5 +1017,5 @@ function enrichAccessWalkingLegsForRoutes(extraRoutes, routingId) {
     }).catch(() => {});
 }
 
-Object.assign(globalThis, { normalizeDirectionStationKey, stationDestinationMatchesList, filterArrivalsByDirection, getSubteLegArrivals, getTrainLegArrivals, getBusLegArrivals, getLegUpcomingArrivals, formatClockTimeAR, getAccessWalkMetrics, formatArrivalEtaShort, computeRouteDepartureTiming, getTimingToneClass, isTrackedBusNearForFocus, buildRouteTimingHtml, refreshDirectionsTimings, stopDirectionsTimingLoop, startDirectionsTimingLoop, syncRouteAfterWalkEnrichment, enrichAccessWalkingLegsForRoutes, BUS_COMMERCIAL_SPEED_MS, BUS_APPROACH_MAX_OFFSET_M, BUS_APPROACH_MAX_DISTANCE_M, BUS_NEAR_FOCUS_DISTANCE_M, BUS_NEAR_FOCUS_MAX_ETA_MIN, BUS_PASSED_TOLERANCE_M, DIRECTIONS_TIMING_TICK_MS });
-export { normalizeDirectionStationKey, stationDestinationMatchesList, filterArrivalsByDirection, getSubteLegArrivals, getTrainLegArrivals, getBusLegArrivals, getLegUpcomingArrivals, formatClockTimeAR, getAccessWalkMetrics, formatArrivalEtaShort, computeRouteDepartureTiming, getTimingToneClass, isTrackedBusNearForFocus, buildRouteTimingHtml, refreshDirectionsTimings, stopDirectionsTimingLoop, startDirectionsTimingLoop, syncRouteAfterWalkEnrichment, enrichAccessWalkingLegsForRoutes, BUS_COMMERCIAL_SPEED_MS, BUS_APPROACH_MAX_OFFSET_M, BUS_APPROACH_MAX_DISTANCE_M, BUS_NEAR_FOCUS_DISTANCE_M, BUS_NEAR_FOCUS_MAX_ETA_MIN, BUS_PASSED_TOLERANCE_M, DIRECTIONS_TIMING_TICK_MS };
+Object.assign(globalThis, { normalizeDirectionStationKey, stationDestinationMatchesList, filterArrivalsByDirection, getBusVehicleBearing, classifyExplicitBusDirectionTag, isBusHeadsignOpposite, getSubteLegArrivals, getTrainLegArrivals, getBusLegArrivals, getLegUpcomingArrivals, formatClockTimeAR, getAccessWalkMetrics, formatArrivalEtaShort, formatArrivalWithDistance, computeRouteDepartureTiming, getTimingToneClass, isTrackedBusNearForFocus, buildRouteTimingHtml, refreshDirectionsTimings, stopDirectionsTimingLoop, startDirectionsTimingLoop, syncRouteAfterWalkEnrichment, enrichAccessWalkingLegsForRoutes, BUS_COMMERCIAL_SPEED_MS, BUS_APPROACH_MAX_OFFSET_M, BUS_APPROACH_MAX_DISTANCE_M, BUS_NEAR_FOCUS_DISTANCE_M, BUS_NEAR_FOCUS_MAX_ETA_MIN, BUS_PASSED_TOLERANCE_M, BUS_MAX_BEARING_DIFF_DEG, BUS_TRACKED_VEHICLES_LIMIT, DIRECTIONS_TIMING_TICK_MS });
+export { normalizeDirectionStationKey, stationDestinationMatchesList, filterArrivalsByDirection, getBusVehicleBearing, classifyExplicitBusDirectionTag, isBusHeadsignOpposite, getSubteLegArrivals, getTrainLegArrivals, getBusLegArrivals, getLegUpcomingArrivals, formatClockTimeAR, getAccessWalkMetrics, formatArrivalEtaShort, formatArrivalWithDistance, computeRouteDepartureTiming, getTimingToneClass, isTrackedBusNearForFocus, buildRouteTimingHtml, refreshDirectionsTimings, stopDirectionsTimingLoop, startDirectionsTimingLoop, syncRouteAfterWalkEnrichment, enrichAccessWalkingLegsForRoutes, BUS_COMMERCIAL_SPEED_MS, BUS_APPROACH_MAX_OFFSET_M, BUS_APPROACH_MAX_DISTANCE_M, BUS_NEAR_FOCUS_DISTANCE_M, BUS_NEAR_FOCUS_MAX_ETA_MIN, BUS_PASSED_TOLERANCE_M, BUS_MAX_BEARING_DIFF_DEG, BUS_TRACKED_VEHICLES_LIMIT, DIRECTIONS_TIMING_TICK_MS };

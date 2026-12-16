@@ -169,6 +169,11 @@ async function calculateDirectionsRoutes() {
 
         syncDirectionsStepperUI();
         renderDirectionsResults();
+        const sheetBody = document.getElementById('sheet-body');
+        if (sheetBody) sheetBody.scrollTop = 0;
+        if (isMobileSheetViewport() && typeof remeasureSheet === 'function') {
+            remeasureSheet();
+        }
         if (directionsState.isOpen && routes.length > 0) {
             startDirectionsTimingLoop();
             if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();

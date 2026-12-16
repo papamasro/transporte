@@ -215,3 +215,68 @@ test.describe('arranque rápido con GPS preciso y precarga inmediata de servicio
         expect(errors).toEqual([]);
     });
 });
+
+test('en mobile el modal de preguntas queda centrado, marca claro dónde escribir y sube al enfocar', async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile', 'solo en mobile');
+    const errors = trackPageErrors(page);
+    await openFreshApp(page);
+
+    const sheet = page.locator('#app-sheet');
+    const originInput = page.locator('#directions-origin');
+    const originLabel = page.locator('label[for="directions-origin"]');
+
+    await expect(sheet).toHaveAttribute('data-wizard', 'true');
+    await expect(originLabel).toBeVisible();
+    await expect(originInput).toBeInViewport();
+
+    // Esperar que asiente la posición centrada del modal
+    const measureRect = () => sheet.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height };
+    });
+    await page.waitForTimeout(350);
+    const resting = await measureRect();
+    const viewport = page.viewportSize();
+
+    // Centrado horizontal y verticalmente en el celu (con aire arriba y abajo)
+    expect(resting.left).toBeGreaterThanOrEqual(10);
+    expect(viewport.width - resting.right).toBeGreaterThanOrEqual(10);
+    expect(resting.top).toBeGreaterThan(40);
+    expect(viewport.height - resting.bottom).toBeGreaterThan(40);
+    expect(Math.abs((resting.top + resting.bottom) / 2 - viewport.height / 2)).toBeLessThan(40);
+
+    // Al tocar el recuadro para escribir, el modal se eleva para dejar espacio al teclado y sugerencias
+    await originInput.focus();
+    await expect(sheet).toHaveAttribute('data-input-focused', 'true');
+    await page.waitForTimeout(350);
+    const focused = await measureRect();
+    expect(focused.top).toBeLessThan(resting.top);
+    await expect(originInput).toBeInViewport();
+
+    // Escribir muestra sugerencias visibles dentro del viewport
+    await originInput.fill('Freire 535');
+    const firstSuggestion = page.locator('#directions-suggestions .directions-suggestion-item').first();
+    await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
+    await expect(firstSuggestion).toBeInViewport();
+
+    // Elegir la sugerencia -> ir a "Ir a un destino" -> verificar que "¿A dónde vas?" también queda centrado y claro
+    await firstSuggestion.click();
+    await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'intent');
+    await page.locator('#directions-intent-directions').click();
+    await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'destination');
+    await expect(page.locator('label[for="directions-dest"]')).toBeVisible();
+    const destInput = page.locator('#directions-dest');
+    await expect(destInput).toBeInViewport();
+    await page.waitForTimeout(350);
+    const destResting = await measureRect();
+    expect(Math.abs((destResting.top + destResting.bottom) / 2 - viewport.height / 2)).toBeLessThan(40);
+
+    await destInput.focus();
+    await expect(sheet).toHaveAttribute('data-input-focused', 'true');
+    await page.waitForTimeout(350);
+    const destFocused = await measureRect();
+    expect(destFocused.top).toBeLessThan(destResting.top);
+    await expect(destInput).toBeInViewport();
+
+    expect(errors).toEqual([]);
+});

@@ -172,18 +172,43 @@ function renderDirectionsTripSummary() {
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
     const originLabel = safeHtml(directionsState.origin?.label || 'Mi ubicación');
     const destLabel = safeHtml(directionsState.destination?.label || '');
+    const isOptionsStep = step === 'options';
+    const isRouteStep = step === 'route';
     const showDestRow = step !== 'intent' && step !== 'destination' && !!directionsState.destination;
-    const showWalkChips = step === 'options';
-    const showWalkBadge = step === 'route';
 
-    const walkChipsHtml = showWalkChips
-        ? `<div class="dir-inline-walk-bar" role="radiogroup" aria-label="Cuánto caminar">
-            <span class="dir-summary-walk-badge">🚶 Caminar</span>
-            <div class="dir-inline-walk-chips">
-                ${WALK_BLOCK_OPTIONS.map(val => `<button type="button" role="radio" aria-checked="${val === directionsState.walkBlocks}" class="dir-inline-walk-chip" data-inline-blocks="${val}" aria-label="Hasta ${val} cuadras">${val} cuadras</button>`).join('')}
+    if (isOptionsStep) {
+        container.innerHTML = `
+            <div class="dir-inline-walk-bar is-solo" role="radiogroup" aria-label="Cuánto caminar">
+                <span class="dir-summary-walk-badge">🚶 Caminar</span>
+                <div class="dir-inline-walk-chips">
+                    ${WALK_BLOCK_OPTIONS.map(val => `<button type="button" role="radio" aria-checked="${val === directionsState.walkBlocks}" class="dir-inline-walk-chip" data-inline-blocks="${val}" aria-label="Hasta ${val} cuadras">${val} cuadras</button>`).join('')}
+                </div>
             </div>
-           </div>`
-        : '';
+        `;
+        if (typeof container.querySelectorAll === 'function') {
+            container.querySelectorAll('[data-inline-blocks]').forEach(btn => {
+                btn.addEventListener('click', () => {
+                    const val = Number(btn.dataset?.inlineBlocks ?? btn.getAttribute?.('data-inline-blocks'));
+                    if (Number.isFinite(val)) setWalkBlocks(val);
+                });
+            });
+        }
+        container.hidden = false;
+        return;
+    }
+
+    if (isRouteStep) {
+        container.innerHTML = `
+            <div class="dir-summary-compact-route">
+                <span class="dir-summary-endpoint"><span class="directions-dot origin-dot" aria-hidden="true"></span><strong>${originLabel}</strong></span>
+                <span class="dir-summary-arrow" aria-hidden="true">→</span>
+                <span class="dir-summary-endpoint"><span class="directions-dot dest-dot" aria-hidden="true"></span><strong>${destLabel}</strong></span>
+                <button type="button" class="dir-summary-edit" data-action="directions-step" data-action-arg="destination">Cambiar</button>
+            </div>
+        `;
+        container.hidden = false;
+        return;
+    }
 
     container.innerHTML = `
         <div class="dir-summary-row">
@@ -197,20 +222,7 @@ function renderDirectionsTripSummary() {
             <span class="dir-summary-text"><strong>${destLabel}</strong></span>
             <button type="button" class="dir-summary-edit" data-action="directions-step" data-action-arg="destination">Cambiar</button>
         </div>` : ''}
-        ${showWalkBadge ? `
-        <div class="dir-summary-meta">
-            <span class="dir-summary-walk-badge">🚶 Hasta <strong>${directionsState.walkBlocks} cuadras</strong></span>
-        </div>` : walkChipsHtml}
     `;
-
-    if (showWalkChips && typeof container.querySelectorAll === 'function') {
-        container.querySelectorAll('[data-inline-blocks]').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const val = Number(btn.dataset?.inlineBlocks ?? btn.getAttribute?.('data-inline-blocks'));
-                if (Number.isFinite(val)) setWalkBlocks(val);
-            });
-        });
-    }
 
     container.hidden = false;
 }
@@ -220,8 +232,8 @@ function syncDirectionsStepperUI() {
     const panel = document.getElementById('directions-panel');
     if (panel?.dataset) {
         panel.dataset.step = step;
-        // layout.js ajusta la hoja del celu al alto del contenido mientras dura el asistente.
-        panel.dataset.sheetFit = String(isDirectionsWizardStep(step));
+        // En mobile, las preguntas y la lista de opciones se muestran centradas y ajustadas al contenido.
+        panel.dataset.sheetFit = String(isDirectionsWizardStep(step) || step === 'options');
     }
 
     const progress = document.getElementById('directions-progress');
@@ -250,7 +262,10 @@ function syncDirectionsStepperUI() {
 
     const titleEl = document.getElementById('directions-title');
     if (titleEl) {
-        titleEl.textContent = (step === 'origin' || step === 'intent') ? 'Inicio' : 'Cómo llegar';
+        if (step === 'origin' || step === 'intent') titleEl.textContent = 'Inicio';
+        else if (step === 'options') titleEl.textContent = 'Opciones de viaje';
+        else if (step === 'route') titleEl.textContent = 'Tu recorrido';
+        else titleEl.textContent = 'Cómo llegar';
     }
 
     // "Seguir" aparece recién cuando hay respuesta; con GPS preciso o una sugerencia se avanza solo.
@@ -342,7 +357,12 @@ function goToDirectionsStep(step, options = {}) {
     hideSuggestions();
     const previousStep = directionsState.step;
     directionsState.step = step;
-    if (previousStep !== step) directionsState.mapPickExplicit = false;
+    if (previousStep !== step) {
+        directionsState.mapPickExplicit = false;
+        if (typeof setWizardInputFocused === 'function') {
+            setWizardInputFocused(false, null, { immediate: true });
+        }
+    }
     const sheetBody = document.getElementById('sheet-body');
     if (sheetBody) sheetBody.scrollTop = 0;
 
@@ -397,7 +417,7 @@ function goToDirectionsStep(step, options = {}) {
     }
 
     syncDirectionsStepperUI();
-    if (isDirectionsWizardStep(step)) showDirectionsWizardSheet();
+    if (isDirectionsWizardStep(step) || step === 'options') showDirectionsWizardSheet();
     if (typeof createLucideIconsIn === 'function') {
         createLucideIconsIn(document.getElementById('directions-panel'));
     }
@@ -848,6 +868,9 @@ function closeDirectionsPanel() {
     directionsState.routingRequestId = (directionsState.routingRequestId || 0) + 1;
     directionsState.isRouting = false;
     directionsState.mapPickExplicit = false;
+    if (typeof setWizardInputFocused === 'function') {
+        setWizardInputFocused(false, null, { immediate: true });
+    }
     clearDirectionsAutoAdvance();
     cancelOriginGpsLocate();
     stopDirectionsTimingLoop();
@@ -1072,8 +1095,8 @@ function renderDirectionsResults() {
     const nowMs = Date.now();
     const headerHtml = `
         <div class="dir-options-header">
-            <h3 class="dir-options-title">Elegí una opción</h3>
-            <span class="dir-options-subtitle">${routes.length} ${routes.length === 1 ? 'opción' : 'opciones'} · tocá para ver el recorrido</span>
+            <h3 class="dir-options-title">Elegí cómo viajar</h3>
+            <span class="dir-options-subtitle">Tocá una opción para ver el mapa</span>
         </div>
     `;
 
@@ -1082,29 +1105,28 @@ function renderDirectionsResults() {
         const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
         const timing = computeRouteDepartureTiming(route, nowMs);
         route._timing = timing;
-        const timingHtml = buildRouteTimingHtml(timing, { routeIndex: index });
+        const timingHtml = buildRouteTimingHtml(timing, { routeIndex: index, compact: true });
         const walkSummary = formatWalkSummaryBlocks(route);
 
         const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => `
             ${pIdx > 0 ? '<span class="leg-arrow" aria-hidden="true">➔</span>' : ''}
-            <span class="leg-pill" style="background-color: ${safeHtml(pill.color)}15; color: ${safeHtml(pill.color)}; border: 1px solid ${safeHtml(pill.color)}40;">
+            <span class="leg-pill${pill.icon === '🚶' ? ' is-walk-pill' : ''}" style="background-color: ${safeHtml(pill.color)}15; color: ${safeHtml(pill.color)}; border: 1px solid ${safeHtml(pill.color)}40;">
                 <span aria-hidden="true">${safeHtml(pill.icon)}</span>
                 <span>${safeHtml(pill.text)}</span>
             </span>
         `).join('');
 
         return `
-            <div class="directions-card ${isActive ? 'is-active' : ''}" data-route-index="${index}" role="button" tabindex="0" aria-pressed="${isActive}">
-                <div class="dir-option-badge-row">
-                    <span class="dir-option-index">Opción ${index + 1}</span>
-                    ${tagBadge}
-                </div>
+            <div class="directions-card is-compact ${isActive ? 'is-active' : ''}" data-route-index="${index}" role="button" tabindex="0" aria-pressed="${isActive}" aria-label="Opción ${index + 1}, ${safeHtml(fmtDur(route.durationMin))}. Ver recorrido en el mapa">
                 <div class="card-header-row">
                     <div class="card-duration-wrap">
-                        <span class="card-duration">⏱️ ${safeHtml(fmtDur(route.durationMin))}</span>
-                        <span class="card-distance">(${formatDistanceText(route.distanceMeters)})</span>
+                        <span class="card-duration">${safeHtml(fmtDur(route.durationMin))}</span>
+                        <span class="card-distance">${formatDistanceText(route.distanceMeters)} · ${safeHtml(walkSummary.replace(' a pie', ''))}</span>
                     </div>
-                    <span class="dir-walk-pill">🚶 ${safeHtml(walkSummary)}</span>
+                    <div class="card-header-right">
+                        ${tagBadge}
+                        <span class="dir-card-chevron" aria-hidden="true">→</span>
+                    </div>
                 </div>
                 <div class="card-legs-flow">
                     ${pillsHtml}
@@ -1112,15 +1134,17 @@ function renderDirectionsResults() {
                 <div class="card-timing-slot" data-timing-slot="${index}">
                     ${timingHtml}
                 </div>
-                <div class="dir-card-cta">
-                    <span>Ver recorrido en el mapa</span>
-                    <span aria-hidden="true">→</span>
-                </div>
             </div>
         `;
     }).join('');
 
     container.innerHTML = headerHtml + cardsHtml;
+
+    const sheetBody = document.getElementById('sheet-body');
+    if (sheetBody) sheetBody.scrollTop = 0;
+    if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) {
+        remeasureSheet();
+    }
 
     container.querySelectorAll('.directions-card').forEach(card => {
         card.addEventListener('click', (e) => {
@@ -1302,22 +1326,42 @@ function initDirectionsEvents() {
         });
     };
 
+    const bindBoxFocus = (inputEl) => {
+        const box = inputEl?.closest?.('.dir-single-input-box');
+        if (!box || box.dataset?.boxFocusReady === 'true') return;
+        if (box.dataset) box.dataset.boxFocusReady = 'true';
+        box.addEventListener?.('click', (e) => {
+            if (e.target?.closest?.('button') || document.activeElement === inputEl) return;
+            inputEl.focus?.();
+        });
+    };
+
     if (originInput) {
+        bindBoxFocus(originInput);
         originInput.addEventListener('input', (e) => {
             clearDirectionsAutoAdvance();
             handleDirectionsInput('origin', e.target.value);
         });
         originInput.addEventListener('focus', () => {
             clearDirectionsAutoAdvance();
+            if (typeof setWizardInputFocused === 'function') setWizardInputFocused(true, originInput);
             if (originInput.value.trim().length >= 2) handleDirectionsInput('origin', originInput.value);
+        });
+        originInput.addEventListener('blur', () => {
+            if (typeof setWizardInputFocused === 'function') setWizardInputFocused(false);
         });
         bindEnterSelect(originInput, 'origin');
     }
 
     if (destInput) {
+        bindBoxFocus(destInput);
         destInput.addEventListener('input', (e) => handleDirectionsInput('destination', e.target.value));
         destInput.addEventListener('focus', () => {
+            if (typeof setWizardInputFocused === 'function') setWizardInputFocused(true, destInput);
             if (destInput.value.trim().length >= 2) handleDirectionsInput('destination', destInput.value);
+        });
+        destInput.addEventListener('blur', () => {
+            if (typeof setWizardInputFocused === 'function') setWizardInputFocused(false);
         });
         bindEnterSelect(destInput, 'destination');
     }

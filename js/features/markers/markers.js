@@ -84,8 +84,55 @@ function isBusZoomTooLow(filter) {
 }
 
 
+function getDirectionsBusBearing(vehicle) {
+    if (typeof globalThis.getBusVehicleBearing === 'function') {
+        return globalThis.getBusVehicleBearing(vehicle);
+    }
+    const raw = Number(vehicle?.bearing ?? vehicle?.vehicle?.position?.bearing ?? vehicle?._derivedBearing);
+    return Number.isFinite(raw) ? ((raw % 360) + 360) % 360 : null;
+}
+
+function matchesDirectionsBusCorridor(vehicle, contexts, vBearing, requireBearingConfirm = false) {
+    if (!Array.isArray(contexts) || contexts.length === 0) return !requireBearingConfirm;
+
+    if (typeof globalThis.isBusHeadsignOpposite === 'function' && vehicle?.trip_headsign) {
+        const anyCompatibleHeadsign = contexts.some(ctx => !globalThis.isBusHeadsignOpposite(vehicle.trip_headsign, ctx.headsign));
+        if (!anyCompatibleHeadsign) return false;
+    }
+
+    const withCorridor = contexts.filter(ctx => Array.isArray(ctx?.corridorCoords) && ctx.corridorCoords.length >= 2);
+    if (withCorridor.length === 0) return !requireBearingConfirm;
+
+    const coords = typeof getVehicleCoordinates === 'function' ? getVehicleCoordinates(vehicle) : null;
+    if (!coords) return !requireBearingConfirm;
+    if (typeof projectPointOntoPolyline !== 'function' || typeof angleDiffDeg !== 'function') {
+        return !requireBearingConfirm;
+    }
+
+    if (requireBearingConfirm) {
+        if (vBearing === null) return false;
+        return withCorridor.some(ctx => {
+            const proj = projectPointOntoPolyline(ctx.corridorCoords, coords.lat, coords.lon);
+            return !!proj && proj.offsetMeters <= 300 && proj.segmentBearing !== null && angleDiffDeg(vBearing, proj.segmentBearing) <= 90;
+        });
+    }
+
+    return withCorridor.some(ctx => {
+        const proj = projectPointOntoPolyline(ctx.corridorCoords, coords.lat, coords.lon);
+        if (!proj) return ctx.directionId !== null;
+        if (vBearing !== null && proj.offsetMeters <= 350 && proj.segmentBearing !== null && angleDiffDeg(vBearing, proj.segmentBearing) > 90) {
+            return false;
+        }
+        if (ctx.directionId === null) {
+            return proj.offsetMeters <= 400;
+        }
+        return true;
+    });
+}
+
 function matchesDirectionsActiveBus(vehicle, activeTransit, { requireExactBranch = false } = {}) {
     if (!activeTransit?.busLines?.size) return false;
+
     const line = getBusDisplayLine(vehicle);
     const lineParts = typeof parseBusLineParts === 'function'
         ? parseBusLineParts(line)
@@ -108,6 +155,24 @@ function matchesDirectionsActiveBus(vehicle, activeTransit, { requireExactBranch
         }
     }
 
+    // Las 2 unidades próximas ya fueron validadas en dirección, ramal y aproximación por timing.js.
+    if (activeTransit.trackedBusKeys instanceof Set && activeTransit.trackedBusKeys.size > 0) {
+        const vKey = typeof getVehicleUniqueKey === 'function'
+            ? getVehicleUniqueKey(vehicle)
+            : String(vehicle?.id || vehicle?.vehicle?.id || '');
+        if (vKey && activeTransit.trackedBusKeys.has(vKey)) return true;
+    }
+
+    const rawDir = vehicle?.direction;
+    const hasVehicleDir = rawDir !== null && rawDir !== undefined && rawDir !== '' && Number.isFinite(Number(rawDir));
+    const vehicleDirNum = hasVehicleDir ? Number(rawDir) : null;
+    const vBearing = getDirectionsBusBearing(vehicle);
+    const allContexts = Array.isArray(activeTransit.busLegContexts) ? activeTransit.busLegContexts : [];
+    const matchingContexts = allContexts.filter(ctx =>
+        (ctx.base === lineBase || ctx.base === routeBase)
+        && (!hasVehicleDir || ctx.directionId === null || ctx.directionId === vehicleDirNum)
+    );
+
     const dirMap = activeTransit.busLineDirections;
     const withoutDir = activeTransit.busLinesWithoutDirection;
     if (dirMap instanceof Map && dirMap.size > 0) {
@@ -119,13 +184,20 @@ function matchesDirectionsActiveBus(vehicle, activeTransit, { requireExactBranch
                 if (dirs) dirs.forEach(d => allowedDirs.add(d));
             }
             if (allowedDirs.size > 0) {
-                const rawDir = vehicle?.direction;
-                if (rawDir !== null && rawDir !== undefined && rawDir !== '' && Number.isFinite(Number(rawDir))) {
-                    if (!allowedDirs.has(Number(rawDir))) return false;
+                if (hasVehicleDir) {
+                    if (!allowedDirs.has(vehicleDirNum)) return false;
+                } else {
+                    // Sin direction en el feed: solo permitir si el rumbo confirma el sentido del corredor.
+                    return matchesDirectionsBusCorridor(vehicle, matchingContexts, vBearing, true);
                 }
             }
         }
     }
+
+    if (matchingContexts.length > 0 && !matchesDirectionsBusCorridor(vehicle, matchingContexts, vBearing, false)) {
+        return false;
+    }
+
     return true;
 }
 
@@ -551,5 +623,5 @@ function renderMarkers(options = {}) {
     scheduleFavoritesRender();
 }
 
-Object.assign(globalThis, { isLayerOverlayOpen, upsertKeyedMarker, pruneKeyedLayers, upsertKeyedPolyline, matchesBusLineFilter, getBusMinZoom, isBusZoomTooLow, matchesDirectionsActiveBus, renderBusLayer, renderBikeRoutesLayer, renderBikeLayer, isBikeStationRelevantToDirections, distanceToBikeRouteSegmentMeters, renderSubteLayer, renderTrainLayer, scheduleRenderMarkers, handleMarkerPopupClose, setupMarkerZoomTransitionGuard, renderMarkers, markerStores, bikeRoutesRenderState, markerRenderState });
-export { isLayerOverlayOpen, upsertKeyedMarker, pruneKeyedLayers, upsertKeyedPolyline, matchesBusLineFilter, getBusMinZoom, isBusZoomTooLow, matchesDirectionsActiveBus, renderBusLayer, renderBikeRoutesLayer, renderBikeLayer, isBikeStationRelevantToDirections, distanceToBikeRouteSegmentMeters, renderSubteLayer, renderTrainLayer, scheduleRenderMarkers, handleMarkerPopupClose, setupMarkerZoomTransitionGuard, renderMarkers, markerStores, bikeRoutesRenderState, markerRenderState };
+Object.assign(globalThis, { isLayerOverlayOpen, upsertKeyedMarker, pruneKeyedLayers, upsertKeyedPolyline, matchesBusLineFilter, getBusMinZoom, isBusZoomTooLow, getDirectionsBusBearing, matchesDirectionsBusCorridor, matchesDirectionsActiveBus, renderBusLayer, renderBikeRoutesLayer, renderBikeLayer, isBikeStationRelevantToDirections, distanceToBikeRouteSegmentMeters, renderSubteLayer, renderTrainLayer, scheduleRenderMarkers, handleMarkerPopupClose, setupMarkerZoomTransitionGuard, renderMarkers, markerStores, bikeRoutesRenderState, markerRenderState });
+export { isLayerOverlayOpen, upsertKeyedMarker, pruneKeyedLayers, upsertKeyedPolyline, matchesBusLineFilter, getBusMinZoom, isBusZoomTooLow, getDirectionsBusBearing, matchesDirectionsBusCorridor, matchesDirectionsActiveBus, renderBusLayer, renderBikeRoutesLayer, renderBikeLayer, isBikeStationRelevantToDirections, distanceToBikeRouteSegmentMeters, renderSubteLayer, renderTrainLayer, scheduleRenderMarkers, handleMarkerPopupClose, setupMarkerZoomTransitionGuard, renderMarkers, markerStores, bikeRoutesRenderState, markerRenderState };

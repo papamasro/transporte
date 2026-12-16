@@ -529,6 +529,8 @@ function selectDirectionsRoute(index) {
 
     renderSelectedRouteDetail(route, index);
     syncDirectionsStepperUI();
+    const sheetBody = document.getElementById('sheet-body');
+    if (sheetBody) sheetBody.scrollTop = 0;
 
     if (isMobileSheetViewport() && typeof setSheetState === 'function') {
         setSheetState('half', { silent: true });

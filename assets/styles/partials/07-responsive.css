@@ -11,27 +11,28 @@
 
     .brand-logo { width: 36px; height: 36px; border-radius: 11px; }
     .brand-title { font-size: 17.5px; }
+    .dir-stage { gap: 9px; }
     .dir-question-title { font-size: 20px; }
+    .dir-question-sub, .dir-stage-sub { font-size: 13px; }
+    .dir-big-btn { min-height: 46px; font-size: 14.5px; }
     .dir-step-pill { font-size: 11.5px; gap: 4px; padding: 4px 5px; min-height: 35px; }
     .dir-step-num { width: 18px; height: 18px; font-size: 10.5px; }
 
-    /* Compacta el resumen en mobile cuando se muestran opciones o detalle para ver contenido sin scrollear. */
+    /* Compacta opciones y detalle en mobile para ver todas las opciones de una vez sin scrollear. */
     #directions-panel[data-step="options"] .directions-view-header,
     #directions-panel[data-step="route"] .directions-view-header { padding-bottom: 4px; }
     #directions-panel[data-step="options"] .dir-trip-summary,
-    #directions-panel[data-step="route"] .dir-trip-summary { gap: 6px; padding: 9px 12px; border-radius: 14px; }
-    #directions-panel[data-step="options"] .dir-summary-text,
-    #directions-panel[data-step="route"] .dir-summary-text { font-size: 13px; }
+    #directions-panel[data-step="route"] .dir-trip-summary { gap: 6px; padding: 7px 10px; border-radius: 13px; }
     #directions-panel[data-step="options"] .dir-summary-edit,
     #directions-panel[data-step="route"] .dir-summary-edit { padding: 3px 9px; font-size: 11.5px; }
-    #directions-panel[data-step="route"] .dir-summary-meta { padding-top: 6px; }
-    #directions-panel[data-step="options"] .dir-inline-walk-bar { flex-direction: row; align-items: center; gap: 6px; padding-top: 6px; }
     #directions-panel[data-step="options"] .dir-inline-walk-bar .dir-summary-walk-badge { font-size: 11.5px; white-space: nowrap; }
     #directions-panel[data-step="options"] .dir-inline-walk-chips { flex: 1; gap: 4px; }
     #directions-panel[data-step="options"] .dir-inline-walk-chip { min-height: 30px; padding: 0 4px; font-size: 11.5px; }
-    #directions-panel[data-step="options"] .dir-options-header { margin-top: 2px; gap: 6px; }
+    #directions-panel[data-step="options"] .dir-options-header { margin-top: 0; gap: 6px; }
     #directions-panel[data-step="options"] .dir-options-title { font-size: 15px; }
     #directions-panel[data-step="options"] .dir-options-subtitle { font-size: 11.5px; }
+    #directions-panel[data-step="options"] .directions-card { padding: 11px 13px; gap: 6px; border-radius: 16px; }
+    #directions-panel[data-step="options"] .card-duration { font-size: 18px; }
 }
 
 @media (max-width: 380px) {
@@ -126,7 +127,7 @@
     .sheet-drag-zone { padding: calc(var(--safe-top) + 18px) 24px 0; }
     .sheet-body { padding: 4px 24px calc(var(--safe-bottom) + 26px); }
     .dir-question-title { font-size: 24px; }
-    .dir-question-sub { font-size: 14.5px; }
+    .dir-question-sub, .dir-stage-sub { font-size: 14.5px; }
 }
 
 @media (min-width: 1280px) {

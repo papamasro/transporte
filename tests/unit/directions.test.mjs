@@ -1355,7 +1355,7 @@ test('autocomplete muestra sugerencias de calle USIG cuando todavía no se escri
     assert.match(suggestions.innerHTML, /Agregá altura/);
 });
 
-test('getActiveRouteTransitIds + matchesDirectionsActiveBus ocultan colectivos en sentido contrario', () => {
+test('getActiveRouteTransitIds + matchesDirectionsActiveBus muestran solo colectivos en la dirección necesaria', () => {
     const ctx = loadScripts(['js/shared/utils.js', 'js/features/markers-bus-overlay.js', 'js/features/markers-ui.js', 'js/features/markers.js', 'js/features/directions.js'], {
         map: null,
         setTimeout,
@@ -1370,15 +1370,28 @@ test('getActiveRouteTransitIds + matchesDirectionsActiveBus ocultan colectivos e
 
     const route = {
         type: 'bus',
-        legs: [{ mode: 'bus', lineName: 'Línea 19A', directionId: 1 }]
+        legs: [{
+            mode: 'bus',
+            lineName: 'Línea 19A',
+            directionId: 1,
+            headsign: 'Ramal A - IDA',
+            approachCoords: [[-34.6150, -58.4000], [-34.6000, -58.4000]],
+            coords: [[-34.6000, -58.4000], [-34.5800, -58.4000]]
+        }]
     };
     const active = ctx.getActiveRouteTransitIds(route, [route]);
     assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', direction: 1 }, active), true);
     assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', direction: 0 }, active), false);
-    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19' }, active), true);
+    // Sin direction ni rumbo confirmado no debe mostrarse para evitar sentido contrario.
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19' }, active), false);
+    // Sin direction pero con rumbo confirmado hacia el Norte (0°) sobre el corredor sí coincide.
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', latitude: -34.6050, longitude: -58.4000, bearing: 5 }, active), true);
+    // Incluso con direction: 1, si circula físicamente al Sur (180°) o dice VUELTA se descarta.
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', direction: 1, latitude: -34.6050, longitude: -58.4000, bearing: 180 }, active), false);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '19', direction: 1, trip_headsign: 'Ramal A - VUELTA' }, active), false);
     assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60', direction: 1 }, active), false);
 
-    // Si la ruta no trae directionId, permite ambos sentidos.
+    // Si la ruta no trae directionId ni corredor, permite ambos sentidos.
     const routeNoDir = {
         type: 'bus',
         legs: [{ mode: 'bus', lineName: 'Línea 19A' }]
@@ -1462,7 +1475,7 @@ test('colectivo muy cercano muestra distancia sin decir "no llegás" y enfoca el
     app.selectDirectionsRoute(0);
 
     const html = mockElements.get('directions-results').innerHTML;
-    assert.match(html, /Ver dónde viene el colectivo y tu ubicación/);
+    assert.match(html, /Ver el colectivo y tu parada/);
     assert.doesNotMatch(html, /no llegás/i);
     assert.ok(Array.isArray(fittedPoints));
     assert.deepEqual(JSON.parse(JSON.stringify(fittedPoints)), [
@@ -1472,7 +1485,7 @@ test('colectivo muy cercano muestra distancia sin decir "no llegás" y enfoca el
     ]);
 });
 
-test('al elegir bondi filtra el ramal exacto y dibuja línea bondi-vos con distancia y paradas', () => {
+test('al elegir bondi apunta persona y los 2 próximos colectivos a la parada con distancia y tiempo, filtrando dirección', () => {
     const nowMs = Date.UTC(2026, 11, 6, 15, 0, 0);
     const nowTs = Math.floor(nowMs / 1000);
     const polylines = [];
@@ -1497,8 +1510,16 @@ test('al elegir bondi filtra el ramal exacto y dibuja línea bondi-vos con dista
         activeTypes: { bus: false, subte: false, train: false, bike: false },
         cache: {
             bus: [
-                { id: 'v60a', route_short_name: '60A', direction: 0, latitude: -34.6080, longitude: -58.4000, timestamp: nowTs - 5 },
-                { id: 'v60b', route_short_name: '60B', direction: 0, latitude: -34.6070, longitude: -58.4000, timestamp: nowTs - 5 }
+                // 1º próximo en dirección correcta (0)
+                { id: 'v60a-1', route_short_name: '60A', direction: 0, latitude: -34.6050, longitude: -58.4000, timestamp: nowTs - 5 },
+                // 2º próximo en dirección correcta (0)
+                { id: 'v60a-2', route_short_name: '60A', direction: 0, latitude: -34.6110, longitude: -58.4000, timestamp: nowTs - 5 },
+                // 3º en dirección correcta (no debe aparecer como pill porque se muestran los 2 próximos)
+                { id: 'v60a-3', route_short_name: '60A', direction: 0, latitude: -34.6180, longitude: -58.4000, timestamp: nowTs - 5 },
+                // Colectivo en sentido contrario (direction: 1) muy cerca: debe ignorarse
+                { id: 'v60a-opp', route_short_name: '60A', direction: 1, latitude: -34.6020, longitude: -58.4000, timestamp: nowTs - 5 },
+                // Otro ramal
+                { id: 'v60b', route_short_name: '60B', direction: 0, latitude: -34.6040, longitude: -58.4000, timestamp: nowTs - 5 }
             ]
         },
         L: {
@@ -1536,13 +1557,13 @@ test('al elegir bondi filtra el ramal exacto y dibuja línea bondi-vos con dista
         summaryPills: [],
         steps: [],
         legs: [
-            { mode: 'walk', distanceMeters: 200, durationMin: 3, coords: [[-34.6010, -58.4015], [-34.6000, -58.4000]] },
+            { mode: 'walk', distanceMeters: 240, durationMin: 3, coords: [[-34.6010, -58.4015], [-34.6000, -58.4000]] },
             {
                 mode: 'bus',
                 lineName: 'Línea 60A',
                 color: '#f59e0b',
                 directionId: 0,
-                approachCoords: [[-34.6120, -58.4000], [-34.6000, -58.4000]],
+                approachCoords: [[-34.6200, -58.4000], [-34.6110, -58.4000], [-34.6050, -58.4000], [-34.6000, -58.4000]],
                 coords: [[-34.6000, -58.4000], [-34.5700, -58.4300]],
                 stops: [
                     { name: 'Parada Subida', lat: -34.6000, lon: -58.4000, role: 'board' },
@@ -1555,6 +1576,7 @@ test('al elegir bondi filtra el ramal exacto y dibuja línea bondi-vos con dista
 
     const active = ctx.getActiveRouteTransitIds(route, [route]);
     assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60A', direction: 0 }, active, { requireExactBranch: true }), true);
+    assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60A', direction: 1 }, active, { requireExactBranch: true }), false);
     assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60B', direction: 0 }, active, { requireExactBranch: true }), false);
     assert.equal(ctx.matchesDirectionsActiveBus({ route_short_name: '60', direction: 0 }, active, { requireExactBranch: true }), true);
 
@@ -1564,13 +1586,43 @@ test('al elegir bondi filtra el ramal exacto y dibuja línea bondi-vos con dista
     ctx.directionsState.isOpen = true;
     ctx.drawDirectionsRoute(route, { fitBounds: false });
 
-    const busUserLine = polylines.find(p => p.opts?.className === 'dir-bus-user-line');
-    assert.ok(busUserLine, 'traza la línea directa entre vos y el bondi');
-    assert.deepEqual(JSON.parse(JSON.stringify(busUserLine.coords)), [[-34.601, -58.4015], [-34.608, -58.4]]);
+    // No traza línea directa bondi-persona: tanto persona como colectivos apuntan a la parada
+    assert.equal(polylines.find(p => p.opts?.className === 'dir-bus-user-line'), undefined);
 
-    const distPill = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-bus'));
-    assert.ok(distPill, 'muestra la etiqueta de distancia y tiempo entre vos y el bondi');
-    assert.match(distPill.opts.icon.html, /A \d+/);
+    const personStopLine = polylines.find(p => p.opts?.className === 'dir-person-stop-line');
+    assert.ok(personStopLine, 'traza el camino de la persona hacia la parada de subida');
+    assert.deepEqual(JSON.parse(JSON.stringify(personStopLine.coords.at(-1))), [-34.6, -58.4]);
+
+    const walkPill = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-walk'));
+    assert.ok(walkPill, 'muestra distancia y tiempo aproximado de la persona a la parada');
+    assert.match(walkPill.opts.icon.html, /240 m · ~3 min/);
+
+    // Traza líneas punteadas con halo de contraste para los 2 próximos colectivos (solo el trayecto restante hasta la parada)
+    const busStopLines = polylines.filter(p => String(p.opts?.className || '').includes('dir-bus-stop-line'));
+    const busStopHalos = polylines.filter(p => String(p.opts?.className || '').includes('dir-bus-stop-halo'));
+    assert.equal(busStopLines.length, 2, 'muestra tramos punteados para los 2 próximos colectivos');
+    assert.equal(busStopHalos.length, 2, 'dibuja halo de contraste debajo de cada tramo punteado');
+    assert.equal(polylines.find(p => p.opts?.className === 'dir-bus-approach-preview'), undefined, 'no dibuja recorrido previo detrás de los colectivos ya ubicados');
+    for (const line of busStopLines) {
+        assert.ok(line.opts?.dashArray, 'el trayecto restante del colectivo es en línea punteada');
+        assert.deepEqual(JSON.parse(JSON.stringify(line.coords.at(-1))), [-34.6, -58.4]);
+    }
+    // El tramo del 1º colectivo empieza en su posición y no incluye vértices anteriores ya pasados (-34.6200)
+    const primaryLine = busStopLines.find(p => String(p.opts?.className || '').includes('is-primary'));
+    assert.deepEqual(JSON.parse(JSON.stringify(primaryLine.coords[0])), [-34.605, -58.4]);
+    assert.ok(!primaryLine.coords.some(pt => pt[0] < -34.606), 'solo muestra lo que le falta recorrer hasta la parada');
+
+    // Muestra exactamente 2 etiquetas de colectivos (1º y 2º) con distancia y tiempo aproximado
+    const busPills = markers.filter(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-bus'));
+    assert.equal(busPills.length, 2, 'muestra los 2 próximos colectivos con distancia y tiempo');
+    const busHtmls = busPills.map(m => m.opts.icon.html);
+    assert.ok(busHtmls.some(h => /1º · \d+ m · ~\d+ min/.test(h)), 'etiqueta del 1º colectivo con distancia y ETA');
+    assert.ok(busHtmls.some(h => /2º · [\d.,]+ k?m · ~\d+ min/.test(h)), 'etiqueta del 2º colectivo con distancia y ETA');
+
+    // timing expone los 2 colectivos en dirección correcta (nunca el de sentido contrario)
+    assert.equal(route._timing.trackedVehicles.length, 2);
+    assert.deepEqual(Array.from(route._timing.trackedVehicles, v => v.vehicleKey), ['v60a-1', 'v60a-2']);
+    assert.match(route._timing.nextLabel, /sig\./);
 
     assert.ok(circleTooltips.some(t => t.includes('Subís acá:')));
     assert.ok(circleTooltips.some(t => t.includes('Parada:')));

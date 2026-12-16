@@ -478,6 +478,10 @@ function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
         container.innerHTML = `<p class="directions-suggestions-empty" role="status">${message}</p>`;
         container.hidden = false;
         if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
+        if (typeof ensureWizardInputVisible === 'function' && isMobileSheetViewport() && typeof requestAnimationFrame === 'function') {
+            const activeInput = document.getElementById(field === 'origin' ? 'directions-origin' : 'directions-dest');
+            requestAnimationFrame(() => ensureWizardInputVisible(activeInput));
+        }
         return;
     }
 
@@ -499,6 +503,10 @@ function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
 
     container.hidden = false;
     if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
+    if (typeof ensureWizardInputVisible === 'function' && isMobileSheetViewport() && typeof requestAnimationFrame === 'function') {
+        const activeInput = document.getElementById(field === 'origin' ? 'directions-origin' : 'directions-dest');
+        requestAnimationFrame(() => ensureWizardInputVisible(activeInput));
+    }
 
     container.querySelectorAll('.directions-suggestion-item').forEach(btn => {
         btn.addEventListener('click', () => {

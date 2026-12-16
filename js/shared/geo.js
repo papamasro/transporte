@@ -113,7 +113,10 @@ function projectPointOntoPolyline(polyline, lat, lon) {
             best = {
                 offsetMeters,
                 distAlongMeters: cumulative + segLen * t,
-                segmentBearing
+                segmentBearing,
+                segmentIndex: i,
+                projLat: Number(a[0]) + (Number(b[0]) - Number(a[0])) * t,
+                projLon: Number(a[1]) + (Number(b[1]) - Number(a[1])) * t
             };
         }
         cumulative += segLen;

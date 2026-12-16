@@ -284,18 +284,25 @@
                         <span>Elegir en el mapa</span>
                     </button>
 
+                    <div class="dir-or-divider" aria-hidden="true"><span>o escribí tu dirección</span></div>
+
                     <div class="dir-autocomplete-anchor" id="directions-origin-anchor">
+                        <label for="directions-origin" class="dir-input-label">
+                            <i aria-hidden="true" data-lucide="pencil-line" class="w-3.5 h-3.5"></i>
+                            <span>Escribí acá dónde estás</span>
+                        </label>
                         <div class="directions-inputs-box dir-single-input-box">
                             <div class="directions-field">
-                                <i aria-hidden="true" data-lucide="search" class="dir-input-icon w-4 h-4"></i>
+                                <span class="dir-input-icon-badge" aria-hidden="true"><i data-lucide="search" class="dir-input-icon w-4 h-4"></i></span>
                                 <div class="directions-input-wrap">
-                                    <input type="text" id="directions-origin" class="directions-input" placeholder="Escribir una dirección" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Escribir la dirección donde estás">
+                                    <input type="text" id="directions-origin" class="directions-input" placeholder="Ej.: Corrientes 1234 o Palermo" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Escribir la dirección donde estás" aria-describedby="directions-origin-hint">
                                     <button type="button" id="directions-origin-clear" data-action="directions-clear" data-action-arg="origin" class="directions-clear-btn" aria-label="Borrar" title="Borrar" hidden>
                                         <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
                                     </button>
                                 </div>
                             </div>
                         </div>
+                        <p id="directions-origin-hint" class="dir-input-hint">Tocá el recuadro, escribí calle y altura y elegí una opción.</p>
                         <div id="directions-suggestions" class="directions-suggestions" hidden></div>
                     </div>
                 </div>
@@ -303,6 +310,7 @@
                 <!-- Pregunta 2: ¿Qué querés hacer? -->
                 <div id="directions-stage-intent" class="dir-stage" data-stage="intent" hidden>
                     <h3 class="dir-question-title">¿Qué querés hacer?</h3>
+                    <p class="dir-stage-sub">Elegí una opción para continuar.</p>
                     <div class="dir-intent-list" role="group" aria-label="Elegí qué querés ver">
                         <button type="button" id="directions-intent-nearby" data-action="directions-choose-intent" data-action-arg="nearby" class="menu-card menu-card-nearby dir-intent-card">
                             <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radar" class="w-5 h-5"></i></span>
@@ -331,22 +339,28 @@
                     </div>
                 </div>
 
-                <!-- Pregunta 2: ¿A dónde vas? -->
+                <!-- Pregunta 3: ¿A dónde vas? -->
                 <div id="directions-stage-destination" class="dir-stage" data-stage="destination" hidden>
                     <h3 class="dir-question-title">¿A dónde vas?</h3>
+                    <p class="dir-stage-sub">Escribí una dirección, barrio o estación y elegí una opción de la lista.</p>
 
                     <div class="dir-autocomplete-anchor" id="directions-dest-anchor">
+                        <label for="directions-dest" class="dir-input-label">
+                            <i aria-hidden="true" data-lucide="pencil-line" class="w-3.5 h-3.5"></i>
+                            <span>Escribí acá tu destino</span>
+                        </label>
                         <div class="directions-inputs-box dir-single-input-box">
                             <div class="directions-field">
-                                <i aria-hidden="true" data-lucide="search" class="dir-input-icon w-4 h-4"></i>
+                                <span class="dir-input-icon-badge" aria-hidden="true"><i data-lucide="search" class="dir-input-icon w-4 h-4"></i></span>
                                 <div class="directions-input-wrap">
-                                    <input type="text" id="directions-dest" class="directions-input" placeholder="Dirección, lugar o estación" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A dónde vas">
+                                    <input type="text" id="directions-dest" class="directions-input" placeholder="Ej.: Santa Fe 2400 o Retiro" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A dónde vas" aria-describedby="directions-dest-hint">
                                     <button type="button" id="directions-dest-clear" data-action="directions-clear" data-action-arg="destination" class="directions-clear-btn" aria-label="Borrar" title="Borrar" hidden>
                                         <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
                                     </button>
                                 </div>
                             </div>
                         </div>
+                        <p id="directions-dest-hint" class="dir-input-hint">Tocá el recuadro para escribir calle y altura, lugar o estación.</p>
                     </div>
 
                     <div id="directions-recent" class="dir-recent" role="group" aria-label="Destinos recientes" hidden></div>
@@ -361,15 +375,18 @@
                         <i aria-hidden="true" data-lucide="arrow-right" class="w-4 h-4"></i>
                     </button>
 
+                    <div class="dir-or-divider" aria-hidden="true"><span>o también podés</span></div>
+
                     <button type="button" id="directions-dest-map-btn" data-action="directions-pick" data-action-arg="destination" class="dir-quick-btn dir-big-btn">
                         <i aria-hidden="true" data-lucide="map-pin" class="w-5 h-5"></i>
                         <span>Elegir en el mapa</span>
                     </button>
                 </div>
 
-                <!-- Pregunta 3: ¿Cuánto querés caminar? -->
+                <!-- Pregunta 4: ¿Cuánto querés caminar? -->
                 <div id="directions-stage-walk" class="dir-stage" data-stage="walk" hidden>
                     <h3 id="directions-walk-label" class="dir-question-title">¿Cuánto querés caminar?</h3>
+                    <p class="dir-stage-sub">Tocá una opción para buscar tus mejores viajes.</p>
                     <div id="directions-walk-group" class="dir-walk-options" role="radiogroup" aria-labelledby="directions-walk-label"></div>
                 </div>
 

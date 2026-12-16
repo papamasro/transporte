@@ -2442,9 +2442,9 @@ function parseDirectionId(value) {
     return Number.isFinite(parsed) ? parsed : null;
 }
 
-// Tramo previo del shape que lleva hasta la parada de ascenso (máx. 6 km y ~40 puntos)
-// para estimar en el cliente en cuántos minutos llega el próximo colectivo en vivo.
-function buildBusApproachCoords(shape, startIndex, boardStop, maxMeters = 6000, maxPoints = 40) {
+// Tramo previo del shape que lleva hasta la parada de ascenso (máx. 6 km y hasta ~120 puntos
+// para conservar cada giro de calle en el trayecto punteado hacia la parada).
+function buildBusApproachCoords(shape, startIndex, boardStop, maxMeters = 6000, maxPoints = 120) {
     if (!Array.isArray(shape) || startIndex <= 0 || !boardStop) return [];
     const collected = [];
     let accumulated = 0;

@@ -191,12 +191,18 @@ function stopDirectionsMapPick() {
 // ─── Dibujo en el mapa con Leaflet ──────────────────────────────────────────
 
 // Extrae los identificadores de líneas de la ruta activa para filtrar el mapa en tiempo real.
-// Devuelve { busLines, busLineDirections, busLinesWithoutDirection, subteLines, trainLines, hasBike, ... }
-function getActiveRouteTransitIds(route, allRoutes) {
+// Incluye dirección, ramal, contexto geométrico de cada tramo y las unidades próximas verificadas.
+function getActiveRouteTransitIds(route, allRoutes, routeTiming = null) {
     const busLines = new Set();
     const busLineDirections = new Map();
     const busLinesWithoutDirection = new Set();
     const busLineBranches = new Map();
+    const busLegContexts = [];
+    const trackedBusKeys = new Set(
+        (Array.isArray(routeTiming?.trackedVehicles) ? routeTiming.trackedVehicles : [])
+            .map(v => v?.vehicleKey)
+            .filter(Boolean)
+    );
     const subteLines = new Set();
     const trainLines = new Set();
     const bikeStationIds = new Set();
@@ -229,8 +235,8 @@ function getActiveRouteTransitIds(route, allRoutes) {
                 }
                 const rawDir = leg.directionId;
                 const hasDir = rawDir !== null && rawDir !== undefined && rawDir !== '' && Number.isFinite(Number(rawDir));
+                const dirNum = hasDir ? Number(rawDir) : null;
                 if (hasDir) {
-                    const dirNum = Number(rawDir);
                     for (const key of [base, short]) {
                         if (!busLineDirections.has(key)) busLineDirections.set(key, new Set());
                         busLineDirections.get(key).add(dirNum);
@@ -239,6 +245,32 @@ function getActiveRouteTransitIds(route, allRoutes) {
                     busLinesWithoutDirection.add(base);
                     busLinesWithoutDirection.add(short);
                 }
+
+                const corridorCoords = [];
+                if (Array.isArray(leg.approachCoords) && leg.approachCoords.length >= 2) {
+                    for (const pt of leg.approachCoords) corridorCoords.push(pt);
+                }
+                if (Array.isArray(leg.coords) && leg.coords.length >= 2) {
+                    for (const pt of leg.coords) {
+                        const prev = corridorCoords[corridorCoords.length - 1];
+                        if (!prev || haversineMeters(Number(prev[0]), Number(prev[1]), Number(pt[0]), Number(pt[1])) >= 2) {
+                            corridorCoords.push(pt);
+                        }
+                    }
+                }
+                const boardStop = leg.stops?.find(s => s.role === 'board') || leg.stops?.[0];
+                const boardLat = Number(boardStop?.lat ?? leg.coords?.[0]?.[0]);
+                const boardLon = Number(boardStop?.lon ?? leg.coords?.[0]?.[1]);
+                busLegContexts.push({
+                    base,
+                    short,
+                    branch: parts.branch || '',
+                    directionId: dirNum,
+                    headsign: leg.headsign || '',
+                    boardLat: Number.isFinite(boardLat) ? boardLat : null,
+                    boardLon: Number.isFinite(boardLon) ? boardLon : null,
+                    corridorCoords: corridorCoords.length >= 2 ? corridorCoords : null
+                });
             } else if (leg.mode === 'subte' && leg.lineName) {
                 const sShort = leg.lineName.replace(/Línea\s*/i, '').trim();
                 subteLines.add(sShort);
@@ -257,6 +289,8 @@ function getActiveRouteTransitIds(route, allRoutes) {
         busLineDirections,
         busLinesWithoutDirection,
         busLineBranches,
+        busLegContexts,
+        trackedBusKeys,
         subteLines,
         trainLines,
         hasBike,
@@ -366,104 +400,309 @@ function getDirectionsLiveOverlayLayer() {
     return baseLayer;
 }
 
-// Actualiza solo los elementos en tiempo real sobre el mapa (línea bondi-vos + distancia, pulso y ETA vivo de subte/tren).
-function renderDirectionsLiveOverlay(route) {
+function buildBusApproachSegment(approachCoords, tvLat, tvLon, boardLat, boardLon) {
+    if (Array.isArray(approachCoords) && approachCoords.length >= 2) {
+        let seg = null;
+        if (typeof projectPointOntoPolyline === 'function') {
+            const proj = projectPointOntoPolyline(approachCoords, tvLat, tvLon);
+            if (proj && Number.isInteger(proj.segmentIndex)
+                && Number.isFinite(proj.projLat) && Number.isFinite(proj.projLon)) {
+                seg = [[tvLat, tvLon]];
+                if (haversineMeters(tvLat, tvLon, proj.projLat, proj.projLon) > 8) {
+                    seg.push([proj.projLat, proj.projLon]);
+                }
+                for (let i = proj.segmentIndex + 1; i < approachCoords.length; i += 1) {
+                    const pt = approachCoords[i];
+                    const prev = seg[seg.length - 1];
+                    if (haversineMeters(Number(prev[0]), Number(prev[1]), Number(pt[0]), Number(pt[1])) >= 2) {
+                        seg.push(pt);
+                    }
+                }
+            }
+        }
+        if (!seg) {
+            let bestIdx = 0;
+            let bestDist = Infinity;
+            for (let i = 0; i < approachCoords.length; i += 1) {
+                const pt = approachCoords[i];
+                const d = haversineMeters(tvLat, tvLon, Number(pt[0]), Number(pt[1]));
+                if (d < bestDist) {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            let startIdx = bestIdx;
+            if (startIdx + 1 < approachCoords.length) {
+                const curPt = approachCoords[startIdx];
+                const nextPt = approachCoords[startIdx + 1];
+                const dBusToNext = haversineMeters(tvLat, tvLon, Number(nextPt[0]), Number(nextPt[1]));
+                const dCurToNext = haversineMeters(Number(curPt[0]), Number(curPt[1]), Number(nextPt[0]), Number(nextPt[1]));
+                if (dBusToNext < dCurToNext) startIdx += 1;
+            }
+            seg = [[tvLat, tvLon], ...approachCoords.slice(startIdx)];
+        }
+        const last = seg[seg.length - 1];
+        if (Number.isFinite(boardLat) && Number.isFinite(boardLon)
+            && haversineMeters(Number(last[0]), Number(last[1]), boardLat, boardLon) > 10) {
+            seg.push([boardLat, boardLon]);
+        }
+        return seg;
+    }
+    if (Number.isFinite(boardLat) && Number.isFinite(boardLon)) {
+        return [[tvLat, tvLon], [boardLat, boardLon]];
+    }
+    return null;
+}
+
+function getSecondaryBusPillAnchor(seg2, tv2, tv1) {
+    if (!tv1 || !Number.isFinite(tv1.lat) || !Number.isFinite(tv1.lon)) {
+        return { coords: getPolylineMidpoint(seg2) || [tv2.lat, tv2.lon], anchor: [0, 0] };
+    }
+    const gapBetweenBuses = haversineMeters(tv2.lat, tv2.lon, tv1.lat, tv1.lon);
+    if (gapBetweenBuses < 140) {
+        return { coords: [tv2.lat, tv2.lon], anchor: [0, 28] };
+    }
+    if (Array.isArray(seg2) && seg2.length >= 2) {
+        let bestIdx = seg2.length - 1;
+        let bestDist = Infinity;
+        for (let i = 1; i < seg2.length; i += 1) {
+            const d = haversineMeters(Number(seg2[i][0]), Number(seg2[i][1]), tv1.lat, tv1.lon);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        const beforeFirst = [...seg2.slice(0, bestIdx), [tv1.lat, tv1.lon]];
+        const mid = getPolylineMidpoint(beforeFirst);
+        if (mid) return { coords: mid, anchor: [0, 0] };
+    }
+    return { coords: [(tv2.lat + tv1.lat) / 2, (tv2.lon + tv1.lon) / 2], anchor: [0, 0] };
+}
+
+// Actualiza los elementos en tiempo real sobre el mapa:
+// - Persona -> parada de subida (línea + distancia y tiempo caminando)
+// - Los 2 próximos colectivos -> parada de subida (tramo de aproximación + pulso + distancia y ETA)
+// - ETA en vivo sobre estación de subte/tren
+function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
     const liveLayer = getDirectionsLiveOverlayLayer();
-    if (!liveLayer) return;
+    if (!liveLayer) return null;
     if (liveLayer !== getDirectionsLayer() && typeof liveLayer.clearLayers === 'function') {
         liveLayer.clearLayers();
     }
-    if (!route || !Array.isArray(route.legs)) return;
+    if (!route || !Array.isArray(route.legs)) return null;
 
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
     const fmtDist = typeof formatDistanceText === 'function'
         ? formatDistanceText
         : m => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`);
-    const routeTiming = computeRouteDepartureTiming(route, Date.now());
+    const routeTiming = precomputedTiming || computeRouteDepartureTiming(route, Date.now());
     route._timing = routeTiming;
 
-    const firstBusLeg = route.legs.find(leg => leg && leg.mode === 'bus');
-    const tv = routeTiming?.trackedVehicle;
+    // Sincronizar las unidades próximas verificadas con el filtro del mapa cuando refresca el polling
+    const trackedList = Array.isArray(routeTiming?.trackedVehicles) && routeTiming.trackedVehicles.length > 0
+        ? routeTiming.trackedVehicles.slice(0, 2)
+        : (routeTiming?.trackedVehicle ? [routeTiming.trackedVehicle] : []);
+    if (globalThis._directionsActiveTransit) {
+        const prevKeys = globalThis._directionsActiveTransit.trackedBusKeys;
+        const nextKeys = new Set(trackedList.map(v => v?.vehicleKey).filter(Boolean));
+        const changed = !prevKeys
+            || prevKeys.size !== nextKeys.size
+            || [...nextKeys].some(k => !prevKeys.has(k));
+        globalThis._directionsActiveTransit.trackedBusKeys = nextKeys;
+        if (changed && !precomputedTiming && typeof scheduleRenderMarkers === 'function') {
+            scheduleRenderMarkers(50, { force: true });
+        }
+    }
+
+    const firstBusIdx = route.legs.findIndex(leg => leg && leg.mode === 'bus');
+    const firstBusLeg = firstBusIdx >= 0 ? route.legs[firstBusIdx] : null;
     const origin = directionsState.origin;
 
-    // Colectivo en vivo: recorrido de aproximación + línea directa entre vos y el bondi + distancia/ETA
-    if (firstBusLeg && tv && Number.isFinite(tv.lat) && Number.isFinite(tv.lon)) {
+    if (firstBusLeg) {
         const busColor = firstBusLeg.color || '#f59e0b';
-        if (typeof L?.polyline === 'function') {
-            let approachSegment = null;
-            if (Array.isArray(firstBusLeg.approachCoords) && firstBusLeg.approachCoords.length >= 2) {
-                let bestIdx = 0;
-                let bestDist = Infinity;
-                for (let i = 0; i < firstBusLeg.approachCoords.length; i += 1) {
-                    const pt = firstBusLeg.approachCoords[i];
-                    const d = haversineMeters(tv.lat, tv.lon, Number(pt[0]), Number(pt[1]));
-                    if (d < bestDist) {
-                        bestDist = d;
-                        bestIdx = i;
-                    }
-                }
-                approachSegment = [[tv.lat, tv.lon], ...firstBusLeg.approachCoords.slice(bestIdx)];
-            } else if (Number.isFinite(tv.boardLat) && Number.isFinite(tv.boardLon)) {
-                approachSegment = [[tv.lat, tv.lon], [tv.boardLat, tv.boardLon]];
-            }
-            if (approachSegment && approachSegment.length >= 2) {
-                L.polyline(approachSegment, {
-                    color: busColor,
-                    weight: 4.5,
-                    dashArray: '5, 7',
-                    lineCap: 'round',
-                    opacity: 0.85,
-                    interactive: false
-                }).addTo(liveLayer);
-            }
+        const boardStop = firstBusLeg.stops?.find(s => s.role === 'board') || firstBusLeg.stops?.[0];
+        const boardLat = Number(boardStop?.lat ?? firstBusLeg.coords?.[0]?.[0]);
+        const boardLon = Number(boardStop?.lon ?? firstBusLeg.coords?.[0]?.[1]);
+        const hasBoardStop = Number.isFinite(boardLat) && Number.isFinite(boardLon);
 
-            if (origin && Number.isFinite(origin.lat) && Number.isFinite(origin.lon)) {
-                const busUserCoords = [[origin.lat, origin.lon], [tv.lat, tv.lon]];
-                L.polyline(busUserCoords, {
-                    color: '#4f46e5',
-                    weight: 3,
-                    dashArray: '6, 6',
+        // 1. Aro de convergencia en la parada donde subís
+        if (hasBoardStop && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+            L.marker([boardLat, boardLon], {
+                interactive: false,
+                zIndexOffset: 470,
+                icon: L.divIcon({
+                    className: 'dir-board-stop-wrap',
+                    html: '<span class="dir-board-stop-ring"></span>',
+                    iconSize: [28, 28],
+                    iconAnchor: [14, 14]
+                })
+            }).addTo(liveLayer);
+        }
+
+        // 2. Persona -> parada de subida: camino destacado + distancia y tiempo aproximado a pie
+        if (hasBoardStop && origin && Number.isFinite(origin.lat) && Number.isFinite(origin.lon)) {
+            const accessWalkLeg = firstBusIdx > 0
+                ? route.legs.slice(0, firstBusIdx).find(l => l && l.mode === 'walk')
+                : null;
+            const walkCoords = (Array.isArray(accessWalkLeg?.coords) && accessWalkLeg.coords.length >= 2)
+                ? accessWalkLeg.coords
+                : [[origin.lat, origin.lon], [boardLat, boardLon]];
+
+            if (typeof L?.polyline === 'function') {
+                L.polyline(walkCoords, {
+                    color: '#ffffff',
+                    weight: 7.5,
                     lineCap: 'round',
-                    opacity: 0.85,
+                    lineJoin: 'round',
+                    opacity: 0.78,
                     interactive: false,
-                    className: 'dir-bus-user-line'
+                    className: 'dir-person-stop-halo'
                 }).addTo(liveLayer);
+                L.polyline(walkCoords, {
+                    color: '#4f46e5',
+                    weight: 4.5,
+                    dashArray: '6, 8',
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    opacity: 0.95,
+                    interactive: false,
+                    className: 'dir-person-stop-line'
+                }).addTo(liveLayer);
+            }
 
-                if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
-                    const distToUser = Math.round(haversineMeters(origin.lat, origin.lon, tv.lat, tv.lon));
-                    const distAlong = Number.isFinite(tv.remainingMeters) ? tv.remainingMeters : distToUser;
-                    const etaShort = Number.isFinite(tv.etaMin)
-                        ? (tv.etaMin <= 0 ? 'Llegando' : `~${tv.etaMin} min`)
-                        : '';
-                    const mid = [(origin.lat + tv.lat) / 2, (origin.lon + tv.lon) / 2];
-                    const labelParts = [`A ${fmtDist(distAlong)}`];
-                    if (etaShort) labelParts.push(etaShort);
-                    L.marker(mid, {
-                        interactive: false,
-                        zIndexOffset: 520,
-                        icon: L.divIcon({
-                            className: 'dir-live-pill-wrap',
-                            html: `<div class="dir-live-pill dir-live-pill-bus"><span class="dir-live-dot" aria-hidden="true"></span><span>🚌 ${safeHtml(labelParts.join(' · '))}</span></div>`,
-                            iconSize: [0, 0],
-                            iconAnchor: [0, 0]
-                        })
-                    }).addTo(liveLayer);
+            if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+                const directWalkM = Math.round(haversineMeters(origin.lat, origin.lon, boardLat, boardLon));
+                const walkMeters = Number(routeTiming?.walkToStopMeters) > 0
+                    ? Math.round(Number(routeTiming.walkToStopMeters))
+                    : (directWalkM > 0 ? Math.round(directWalkM * 1.25) : 0);
+                const walkMin = Number(routeTiming?.walkToStopMin) > 0
+                    ? Math.round(Number(routeTiming.walkToStopMin))
+                    : (walkMeters < 30 ? 0 : Math.max(1, Math.round(walkMeters / 80)));
+                const walkLabel = (walkMin === 0 && walkMeters < 30)
+                    ? 'En la parada'
+                    : `${fmtDist(walkMeters)} · ~${Math.max(1, walkMin)} min`;
+                const walkMid = getPolylineMidpoint(walkCoords) || [(origin.lat + boardLat) / 2, (origin.lon + boardLon) / 2];
+                // Separar verticalmente la píldora de caminata respecto del 1º colectivo y del pin A
+                let walkAnchorY = 22;
+                const firstTv = trackedList[0];
+                if (firstTv && Number.isFinite(firstTv.lat) && Number.isFinite(firstTv.lon)) {
+                    const firstSeg = buildBusApproachSegment(
+                        firstBusLeg.approachCoords,
+                        firstTv.lat, firstTv.lon,
+                        Number.isFinite(firstTv.boardLat) ? firstTv.boardLat : boardLat,
+                        Number.isFinite(firstTv.boardLon) ? firstTv.boardLon : boardLon
+                    );
+                    const bus1Mid = getPolylineMidpoint(firstSeg) || [firstTv.lat, firstTv.lon];
+                    walkAnchorY = walkMid[0] >= bus1Mid[0] ? 24 : -24;
                 }
+
+                L.marker(walkMid, {
+                    interactive: false,
+                    zIndexOffset: 515,
+                    icon: L.divIcon({
+                        className: 'dir-live-pill-wrap',
+                        html: `<div class="dir-live-pill dir-live-pill-walk"><span>🚶 ${safeHtml(walkLabel)}</span></div>`,
+                        iconSize: [0, 0],
+                        iconAnchor: [0, walkAnchorY]
+                    })
+                }).addTo(liveLayer);
             }
         }
 
-        // Pulso sobre el colectivo seguido para identificarlo al instante
-        if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
-            L.marker([tv.lat, tv.lon], {
+        // 3. Hasta 2 próximos colectivos -> parada de subida en líneas punteadas (2º primero para que el 1º quede por encima)
+        if (trackedList.length === 0 && Array.isArray(firstBusLeg.approachCoords) && firstBusLeg.approachCoords.length >= 2 && typeof L?.polyline === 'function') {
+            // Sin colectivos GPS en vivo: mostrar un anticipo suave del recorrido previo hacia tu parada
+            L.polyline(firstBusLeg.approachCoords, {
+                color: busColor,
+                weight: 3.5,
+                dashArray: '4, 8',
+                lineCap: 'round',
+                opacity: 0.32,
                 interactive: false,
-                zIndexOffset: 490,
-                icon: L.divIcon({
-                    className: 'dir-bus-target-wrap',
-                    html: `<span class="dir-bus-target-pulse" style="--bus-pulse-color:${safeHtml(busColor)}"></span>`,
-                    iconSize: [44, 44],
-                    iconAnchor: [22, 22]
-                })
+                className: 'dir-bus-approach-preview'
             }).addTo(liveLayer);
+        }
+
+        const showRank = trackedList.length >= 2;
+        for (let idx = trackedList.length - 1; idx >= 0; idx -= 1) {
+            const tv = trackedList[idx];
+            if (!tv || !Number.isFinite(tv.lat) || !Number.isFinite(tv.lon)) continue;
+            const isPrimary = idx === 0;
+            const targetBoardLat = Number.isFinite(tv.boardLat) ? tv.boardLat : boardLat;
+            const targetBoardLon = Number.isFinite(tv.boardLon) ? tv.boardLon : boardLon;
+            const approachSegment = buildBusApproachSegment(
+                firstBusLeg.approachCoords,
+                tv.lat, tv.lon,
+                targetBoardLat, targetBoardLon
+            );
+
+            if (approachSegment && approachSegment.length >= 2 && typeof L?.polyline === 'function') {
+                // Halo de contraste debajo de la línea punteada para distinguir bien las calles por donde viene
+                L.polyline(approachSegment, {
+                    color: '#ffffff',
+                    weight: isPrimary ? 9 : 7.5,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    opacity: isPrimary ? 0.85 : 0.68,
+                    interactive: false,
+                    className: `dir-bus-stop-halo ${isPrimary ? 'is-primary' : 'is-secondary'}`
+                }).addTo(liveLayer);
+                L.polyline(approachSegment, {
+                    color: busColor,
+                    weight: isPrimary ? 5.5 : 4.5,
+                    dashArray: isPrimary ? '8, 10' : '4, 10',
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    opacity: isPrimary ? 0.98 : 0.84,
+                    interactive: false,
+                    className: `dir-bus-stop-line ${isPrimary ? 'is-primary' : 'is-secondary'}`
+                }).addTo(liveLayer);
+            }
+
+            if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+                const distToStop = Number.isFinite(tv.remainingMeters)
+                    ? tv.remainingMeters
+                    : (Number.isFinite(targetBoardLat) && Number.isFinite(targetBoardLon)
+                        ? Math.round(haversineMeters(tv.lat, tv.lon, targetBoardLat, targetBoardLon))
+                        : null);
+                const etaShort = Number.isFinite(tv.etaMin)
+                    ? (tv.etaMin <= 0 ? 'Llegando' : `~${tv.etaMin} min`)
+                    : '';
+                const labelParts = [];
+                if (showRank) labelParts.push(`${idx + 1}º`);
+                if (Number.isFinite(distToStop)) labelParts.push(fmtDist(distToStop));
+                if (etaShort) labelParts.push(etaShort);
+
+                const pillAnchor = isPrimary
+                    ? { coords: getPolylineMidpoint(approachSegment) || [tv.lat, tv.lon], anchor: [0, 0] }
+                    : getSecondaryBusPillAnchor(approachSegment, tv, trackedList[0]);
+
+                if (labelParts.length > 0 && pillAnchor.coords) {
+                    L.marker(pillAnchor.coords, {
+                        interactive: false,
+                        zIndexOffset: isPrimary ? 530 : 510,
+                        icon: L.divIcon({
+                            className: 'dir-live-pill-wrap',
+                            html: `<div class="dir-live-pill dir-live-pill-bus ${isPrimary ? 'is-primary' : 'is-secondary'}" data-bus-rank="${idx + 1}"><span class="dir-live-dot" aria-hidden="true"></span><span>🚌 ${safeHtml(labelParts.join(' · '))}</span></div>`,
+                            iconSize: [0, 0],
+                            iconAnchor: pillAnchor.anchor
+                        })
+                    }).addTo(liveLayer);
+                }
+
+                // Pulso sobre cada colectivo seguido para identificar los 2 próximos al instante
+                const pulseSize = isPrimary ? 44 : 36;
+                L.marker([tv.lat, tv.lon], {
+                    interactive: false,
+                    zIndexOffset: isPrimary ? 495 : 485,
+                    icon: L.divIcon({
+                        className: 'dir-bus-target-wrap',
+                        html: `<span class="dir-bus-target-pulse ${isPrimary ? 'is-primary' : 'is-secondary'}" style="--bus-pulse-color:${safeHtml(busColor)}"></span>`,
+                        iconSize: [pulseSize, pulseSize],
+                        iconAnchor: [pulseSize / 2, pulseSize / 2]
+                    })
+                }).addTo(liveLayer);
+            }
         }
     }
 
@@ -506,8 +745,10 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
         return;
     }
 
+    // Calcular tiempos en vivo antes de filtrar marcadores para conocer las 2 próximas unidades verificadas
+    const precomputedTiming = computeRouteDepartureTiming(route, Date.now());
     // Guardar los identificadores de la ruta activa para que renderMarkers pueda filtrar
-    globalThis._directionsActiveTransit = getActiveRouteTransitIds(route, directionsState.routes);
+    globalThis._directionsActiveTransit = getActiveRouteTransitIds(route, directionsState.routes, precomputedTiming);
     if (typeof scheduleRenderMarkers === 'function') scheduleRenderMarkers(50, { force: true });
 
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
@@ -536,15 +777,18 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
             // Transit leg (subte, train, bus, bike)
             const color = leg.color || '#4f46e5';
 
-            // Colectivo: dibujar también el recorrido previo hacia tu parada para ver de dónde viene el bondi
-            if (leg.mode === 'bus' && Array.isArray(leg.approachCoords) && leg.approachCoords.length >= 2) {
+            // Colectivo (tramos de transbordo secundarios): anticipo suave del recorrido previo;
+            // para el primer colectivo el tramo restante en línea punteada se dibuja en renderDirectionsLiveOverlay.
+            if (leg.mode === 'bus' && leg !== route.legs.find(l => l && l.mode === 'bus')
+                && Array.isArray(leg.approachCoords) && leg.approachCoords.length >= 2) {
                 L.polyline(leg.approachCoords, {
                     color,
                     weight: 3.5,
-                    dashArray: '4, 7',
+                    dashArray: '4, 8',
                     lineCap: 'round',
-                    opacity: 0.35,
-                    interactive: false
+                    opacity: 0.3,
+                    interactive: false,
+                    className: 'dir-bus-approach-preview'
                 }).addTo(layer);
             }
 
@@ -670,7 +914,7 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
     if (origin) {
         allLatLngs.push([origin.lat, origin.lon]);
         const originMarker = L.marker([origin.lat, origin.lon], {
-            zIndexOffset: 500,
+            zIndexOffset: 540,
             icon: L.divIcon({
                 className: 'directions-pin-origin',
                 html: '<div style="background:#10b981; color:#fff; font-weight:800; font-size:12px; width:28px; height:28px; border-radius:50%; display:grid; place-items:center; box-shadow:0 2px 8px rgba(16,185,129,0.45); border:2.5px solid #fff;">A</div>',
@@ -697,8 +941,8 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
         destMarker.bindTooltip(`<b>Destino:</b> ${safeHtml(dest.label || 'Llegada')}`, { direction: 'top', offset: [0, -14] });
     }
 
-    // 3b. Capa en vivo (línea bondi-vos + distancia + aproximación / ETA en estación de subte o tren)
-    const routeTiming = renderDirectionsLiveOverlay(route);
+    // 3b. Capa en vivo (persona -> parada + 2 próximos colectivos -> parada / ETA en estación de subte o tren)
+    const routeTiming = renderDirectionsLiveOverlay(route, precomputedTiming);
 
     // 4. Ajustar vista del mapa: si viene un colectivo cerca, enfocamos colectivo + parada + origen;
     // si no, encuadramos todo el trayecto A -> B.
@@ -718,14 +962,26 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
 }
 
 function getBusApproachFocusPoints(route, timing) {
-    const tv = timing?.trackedVehicle;
-    if (!tv || !Number.isFinite(tv.lat) || !Number.isFinite(tv.lon)) return null;
-    const points = [[tv.lat, tv.lon]];
+    const trackedList = Array.isArray(timing?.trackedVehicles) && timing.trackedVehicles.length > 0
+        ? timing.trackedVehicles.slice(0, 2)
+        : (timing?.trackedVehicle ? [timing.trackedVehicle] : []);
+    const tv1 = trackedList[0];
+    if (!tv1 || !Number.isFinite(tv1.lat) || !Number.isFinite(tv1.lon)) return null;
+    const points = [[tv1.lat, tv1.lon]];
+    const tv2 = trackedList[1];
+    if (tv2 && Number.isFinite(tv2.lat) && Number.isFinite(tv2.lon)) {
+        const dist2 = Number(tv2.remainingMeters);
+        const dist1 = Number(tv1.remainingMeters) || 0;
+        const maxFrameDist = Math.max(2500, dist1 * 2.5);
+        if (!Number.isFinite(dist2) || dist2 <= maxFrameDist) {
+            points.push([tv2.lat, tv2.lon]);
+        }
+    }
     if (directionsState.origin && Number.isFinite(directionsState.origin.lat) && Number.isFinite(directionsState.origin.lon)) {
         points.push([directionsState.origin.lat, directionsState.origin.lon]);
     }
-    if (Number.isFinite(tv.boardLat) && Number.isFinite(tv.boardLon)) {
-        points.push([tv.boardLat, tv.boardLon]);
+    if (Number.isFinite(tv1.boardLat) && Number.isFinite(tv1.boardLon)) {
+        points.push([tv1.boardLat, tv1.boardLon]);
     }
     return points.length >= 2 ? points : null;
 }
@@ -778,5 +1034,5 @@ function focusDirectionsFullRoute() {
     }
 }
 
-Object.assign(globalThis, { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute });
-export { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute };
+Object.assign(globalThis, { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, buildBusApproachSegment, getSecondaryBusPillAnchor, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute });
+export { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, buildBusApproachSegment, getSecondaryBusPillAnchor, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute };

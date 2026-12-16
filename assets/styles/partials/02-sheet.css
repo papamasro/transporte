@@ -53,6 +53,37 @@
 }
 
 @media (max-width: 767px) {
+    .app-sheet[data-wizard="true"] {
+        left: 12px;
+        right: 12px;
+        top: 0;
+        bottom: auto;
+        height: auto;
+        max-width: 460px;
+        margin-inline: auto;
+        max-height: var(--wizard-max-h, calc(100dvh - var(--safe-top) - var(--safe-bottom) - 24px));
+        border-bottom: 1px solid var(--line);
+        border-radius: 26px;
+        box-shadow: 0 24px 64px -12px rgba(15, 23, 42, 0.3), 0 8px 24px -6px rgba(15, 23, 42, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.92);
+        transform: translate3d(0, var(--wizard-top, 12vh), 0);
+        transition: transform 0.28s var(--sheet-ease), background-color 0.25s ease, border-color 0.25s ease;
+    }
+
+    html[data-map-theme="dark"] .app-sheet[data-wizard="true"] {
+        box-shadow: 0 28px 72px -10px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    }
+
+    .app-sheet[data-wizard="true"] .sheet-body {
+        flex: 0 1 auto;
+        padding: 2px 18px 18px;
+        scroll-padding-top: 12px;
+    }
+
+    .app-sheet[data-wizard="true"] .view-header {
+        position: static;
+        background: transparent;
+    }
+
     .app-sheet[data-wizard="true"] .sheet-handle,
     .app-sheet[data-wizard="true"] .brand-logo,
     .app-sheet[data-wizard="true"] .map-status,
@@ -62,7 +93,7 @@
     }
 
     .app-sheet[data-wizard="true"] .sheet-drag-zone {
-        padding-top: 8px;
+        padding-top: 10px;
     }
 
     .app-sheet[data-wizard="true"] .sheet-header {
