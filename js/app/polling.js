@@ -208,8 +208,11 @@ async function refreshBusForLoop(force) {
     const directionsNeeded = isDirectionsBusPollingNeeded();
 
     if (!activeTypes.bus && !nearbyNeeded && !directionsNeeded) {
-        globalThis.cache.bus = [];
-        globalThis.cache.busFetchedAt = 0;
+        // Preservar el caché precargado mientras el usuario está en el asistente inicial / Cómo llegar.
+        if (!globalThis.directionsState?.isOpen) {
+            globalThis.cache.bus = [];
+            globalThis.cache.busFetchedAt = 0;
+        }
         clearBusRouteLayers();
         return null;
     }

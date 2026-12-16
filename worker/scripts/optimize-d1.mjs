@@ -11,14 +11,19 @@
  *     - `shape_geoms` (1 fila por shape_id -> 480x menos lecturas de shapes)
  *     - `canonical_trip_stops` (1 fila por trip canónico -> 150x menos lecturas en transbordos)
  *
- *   --stage=2  (~80 k writes, ~160 k reads; correr en otro día UTC en plan Free):
+ *   --stage=1b (~2 k writes, ~28 k reads):
+ *     - `route_catalog` (WITHOUT ROWID, 1 fila por shape_id -> 13.7x menos lecturas en arranque frío)
+ *
+ *   --stage=2a (~75 k writes, ~2 k reads; crea tabla staging con la 1ª mitad):
+ *   --stage=2b (~75 k writes, ~2 k reads; al día UTC siguiente completa la 2ª mitad y renombra atómicamente):
  *     - `canonical_stop_times` (WITHOUT ROWID PRIMARY KEY (stop_id, trip_id, stop_sequence):
  *       1 solo trip canónico por shape_id en vez de 5–8 copias por service_id -> 5x–15x menos lecturas)
  *
  * Uso (desde worker/):
  *   node scripts/optimize-d1.mjs --stage=1 --local     # prueba en D1 local
  *   node scripts/optimize-d1.mjs --stage=1 --remote    # aplica etapa 1 en D1 producción
- *   node scripts/optimize-d1.mjs --stage=2 --remote    # aplica etapa 2 al día UTC siguiente
+ *   node scripts/optimize-d1.mjs --stage=2a --remote   # 1ª mitad en staging (hoy)
+ *   node scripts/optimize-d1.mjs --stage=2b --remote   # 2ª mitad + rename atómico (mañana)
  */
 
 import { spawnSync } from 'node:child_process';
@@ -192,43 +197,102 @@ function runStage1() {
     console.log('Etapa 1 completada.');
 }
 
-function runStage2() {
-    console.log(`\n=== Etapa 2 (${MODE_FLAG}): canonical_stop_times (WITHOUT ROWID, 1 trip por shape) ===`);
+function runStage1b() {
+    console.log(`\n=== Etapa 1b (${MODE_FLAG}): route_catalog (WITHOUT ROWID, 1 fila por shape_id) ===`);
     const ddl = [
-        'CREATE TABLE IF NOT EXISTS canonical_stop_times (stop_id TEXT NOT NULL, trip_id TEXT NOT NULL, stop_sequence INTEGER NOT NULL, PRIMARY KEY (stop_id, trip_id, stop_sequence)) WITHOUT ROWID;',
+        'DROP TABLE IF EXISTS route_catalog;',
+        'CREATE TABLE route_catalog (shape_id TEXT PRIMARY KEY, route_id TEXT, route_short_name TEXT, trip_id TEXT, trip_headsign TEXT, direction_id INTEGER) WITHOUT ROWID;',
     ];
-    writeAndApplyChunks('stage2_ddl', ddl);
+    writeAndApplyChunks('stage1b_ddl', ddl);
 
-    const canonicalTrips = runD1Json('SELECT MIN(trip_id) AS trip_id FROM trips WHERE shape_id IS NOT NULL GROUP BY shape_id;');
-    const tripIds = [...new Set(canonicalTrips.map(r => String(r.trip_id)).filter(Boolean))];
-    console.log(`  Trips canónicos a indexar en canonical_stop_times: ${tripIds.length}`);
+    const rows = runD1Json(`
+        SELECT t.shape_id, CAST(r.route_id AS TEXT) AS route_id, r.route_short_name,
+               MIN(t.trip_id) AS trip_id, t.trip_headsign, t.direction_id
+        FROM routes r
+        JOIN trips t ON t.route_id = CAST(r.route_id AS TEXT)
+        WHERE t.shape_id IS NOT NULL
+        GROUP BY t.shape_id;
+    `);
+    console.log(`  Filas a escribir en route_catalog: ${rows.length}`);
+    const tuples = rows.map(r =>
+        `(${sqlQuote(r.shape_id)},${sqlQuote(r.route_id)},${sqlQuote(r.route_short_name)},${sqlQuote(r.trip_id)},${sqlQuote(r.trip_headsign)},${r.direction_id === null || r.direction_id === undefined ? 'NULL' : Number(r.direction_id)})`
+    );
+    const inserts = [];
+    for (let i = 0; i < tuples.length; i += 200) {
+        inserts.push(`INSERT OR REPLACE INTO route_catalog (shape_id, route_id, route_short_name, trip_id, trip_headsign, direction_id) VALUES\n${tuples.slice(i, i + 200).join(',\n')};`);
+    }
+    writeAndApplyChunks('stage1b_catalog', inserts, 700_000);
+    console.log('Etapa 1b completada.');
+}
+
+function loadCanonicalStopTuples(part = 'all') {
+    const tripIds = runD1Json('SELECT trip_id FROM canonical_trip_stops ORDER BY trip_id;')
+        .map(r => String(r.trip_id))
+        .filter(Boolean);
+    const half = Math.ceil(tripIds.length / 2);
+    const selected = part === '2a' ? tripIds.slice(0, half)
+        : part === '2b' ? tripIds.slice(half)
+        : tripIds;
+    console.log(`  Trips canónicos seleccionados (${part}): ${selected.length} / ${tripIds.length}`);
 
     const valueTuples = [];
-    for (let i = 0; i < tripIds.length; i += 40) {
-        const batch = tripIds.slice(i, i + 40);
+    for (let i = 0; i < selected.length; i += 40) {
+        const batch = selected.slice(i, i + 40);
         const inList = batch.map(sqlQuote).join(',');
-        const rows = runD1Json(`SELECT stop_id, trip_id, stop_sequence FROM stop_times WHERE trip_id IN (${inList});`);
+        const rows = runD1Json(`SELECT trip_id, stops_json FROM canonical_trip_stops WHERE trip_id IN (${inList});`);
         for (const r of rows) {
-            valueTuples.push(`(${sqlQuote(r.stop_id)},${sqlQuote(r.trip_id)},${Number(r.stop_sequence)})`);
+            const tid = String(r.trip_id);
+            const stops = JSON.parse(r.stops_json || '[]');
+            for (const s of stops) {
+                valueTuples.push(`(${sqlQuote(s[0])},${sqlQuote(tid)},${Number(s[1])})`);
+            }
         }
-        if (REMOTE) sleepSync(300);
+        if (REMOTE) sleepSync(250);
     }
-    console.log(`  Filas totales en canonical_stop_times: ${valueTuples.length} (sin índice secundario: 1 escritura/fila)`);
+    return valueTuples;
+}
+
+function runStage2(part = 'all') {
+    const targetTable = part === 'all' ? 'canonical_stop_times' : 'canonical_stop_times_staging';
+    console.log(`\n=== Etapa ${part === 'all' ? '2' : part} (${MODE_FLAG}): ${targetTable} (WITHOUT ROWID, 1 trip por shape) ===`);
+    if (part === 'all' || part === '2a') {
+        const ddl = [
+            `DROP TABLE IF EXISTS ${targetTable};`,
+            `CREATE TABLE ${targetTable} (stop_id TEXT NOT NULL, trip_id TEXT NOT NULL, stop_sequence INTEGER NOT NULL, PRIMARY KEY (stop_id, trip_id, stop_sequence)) WITHOUT ROWID;`,
+        ];
+        writeAndApplyChunks(`stage${part}_ddl`, ddl);
+    }
+
+    const valueTuples = loadCanonicalStopTuples(part);
+    console.log(`  Filas a escribir en ${targetTable}: ${valueTuples.length} (sin índice secundario: 1 escritura/fila)`);
 
     const inserts = [];
     for (let i = 0; i < valueTuples.length; i += 400) {
-        inserts.push(`INSERT OR IGNORE INTO canonical_stop_times (stop_id, trip_id, stop_sequence) VALUES\n${valueTuples.slice(i, i + 400).join(',\n')};`);
+        inserts.push(`INSERT OR IGNORE INTO ${targetTable} (stop_id, trip_id, stop_sequence) VALUES\n${valueTuples.slice(i, i + 400).join(',\n')};`);
     }
-    writeAndApplyChunks('stage2_stop_times', inserts, 700_000);
-    console.log('Etapa 2 completada.');
+    writeAndApplyChunks(`stage${part}_stop_times`, inserts, 700_000);
+
+    if (part === '2b') {
+        const swap = [
+            'DROP TABLE IF EXISTS canonical_stop_times;',
+            'ALTER TABLE canonical_stop_times_staging RENAME TO canonical_stop_times;',
+        ];
+        writeAndApplyChunks('stage2b_swap', swap);
+        console.log('  Swap atómico completado: canonical_stop_times ya está activa.');
+    }
+    console.log(`Etapa ${part === 'all' ? '2' : part} completada.`);
 }
 
 if (stageArg === '1') runStage1();
-else if (stageArg === '2') runStage2();
+else if (stageArg === '1b') runStage1b();
+else if (stageArg === '2') runStage2('all');
+else if (stageArg === '2a') runStage2('2a');
+else if (stageArg === '2b') runStage2('2b');
 else if (stageArg === 'all') {
     runStage1();
-    runStage2();
+    runStage1b();
+    runStage2('all');
 } else {
-    console.error('Usá --stage=1, --stage=2 o --stage=all');
+    console.error('Usá --stage=1, --stage=1b, --stage=2a, --stage=2b, --stage=2 o --stage=all');
     process.exit(1);
 }

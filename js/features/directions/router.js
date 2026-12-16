@@ -60,10 +60,19 @@ async function calculateDirectionsRoutes() {
         if (!globalThis.cache?.bikeRoutes && typeof refreshBikeRoutesNow === 'function') {
             loadPromises.push(Promise.resolve(refreshBikeRoutesNow()).catch(() => {}));
         }
-        // Cargar horarios de subte en tiempo real
-        if (typeof refreshSubteNow === 'function') {
+        // Cargar horarios de subte en tiempo real solo si no están frescos (ej. ya precargados al ubicar al usuario)
+        const subteAgeMs = Date.now() - Number(globalThis.cache?.subteFetchedAt || 0);
+        if (subteAgeMs > 25000 && typeof refreshSubteNow === 'function') {
             loadPromises.push(refreshSubteNow({ force: true }).catch(() => {}));
         }
+        // Disparar /planificar-colectivo en paralelo con la carga de fuentes para no esperar a GCBA antes de consultar D1
+        const preDistDirect = haversineMeters(origin.lat, origin.lon, destination.lat, destination.lon);
+        const busOptionsFn = typeof findBusRouteOptions === 'function' ? findBusRouteOptions : globalThis.findBusRouteOptions;
+        const prestartedBusPromise = (preDistDirect >= MIN_TRANSIT_DIRECT_METERS
+            && preDistDirect > Math.min(1200, getMaxWalkRadiusMeters())
+            && typeof busOptionsFn === 'function')
+            ? Promise.resolve(busOptionsFn(origin, destination)).catch(() => [])
+            : null;
         // Cargar posiciones en vivo de colectivos para estimar en cuánto viene el próximo
         const busCacheAgeMs = Date.now() - Number(globalThis.cache?.busFetchedAt || 0);
         const needsBusSnapshot = !Array.isArray(globalThis.cache?.bus)
@@ -89,7 +98,7 @@ async function calculateDirectionsRoutes() {
         }
         if (directionsState.routingRequestId !== routingId) return;
 
-        const routes = await computeRoutes(origin, destination);
+        const routes = await computeRoutes(origin, destination, prestartedBusPromise);
         if (directionsState.routingRequestId !== routingId) return;
 
         // Cargar arribos en tiempo real para las líneas de tren recomendadas sin bloquear los resultados (>1.5 s sigue en segundo plano)
@@ -195,7 +204,7 @@ async function calculateDirectionsRoutes() {
 const MIN_TRANSIT_DIRECT_METERS = 400;
 const MAX_WALK_OPTION_DURATION_MIN = 60;
 
-async function computeRoutes(origin, destination) {
+async function computeRoutes(origin, destination, prestartedBusPromise = null) {
     const distDirect = haversineMeters(origin.lat, origin.lon, destination.lat, destination.lon);
 
     const routes = [];
@@ -264,7 +273,9 @@ async function computeRoutes(origin, destination) {
     if (distDirect > Math.min(1200, getMaxWalkRadiusMeters())) {
         const maxTotalWalkPath = getMaxWalkPathMeters();
         const busOptionsFn = typeof findBusRouteOptions === 'function' ? findBusRouteOptions : globalThis.findBusRouteOptions;
-        const busRoutes = (typeof busOptionsFn === 'function' ? await busOptionsFn(origin, destination) : [])
+        const busRoutes = (prestartedBusPromise
+            ? await prestartedBusPromise
+            : (typeof busOptionsFn === 'function' ? await busOptionsFn(origin, destination) : []))
             .map(colorBusLegs)
             .filter(route => getRouteTotalWalkMeters(route) <= maxTotalWalkPath + 5);
         const normalizedBusRoutes = busRoutes.map(route => getNearbySingleBusRoute(route, destination) || route);

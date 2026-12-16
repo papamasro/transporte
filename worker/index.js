@@ -54,7 +54,7 @@ const POLICY = {
     trainLine: { ttl: 25, swr: 20, sie: 300 },
     trainStatic: { ttl: 86_400, swr: 86_400, sie: 604_800, timeoutMs: 12_000 },
     trainDefault: { ttl: 30, swr: 30, sie: 300, timeoutMs: 12_000 },
-    staticKV: { ttl: 3600, swr: 86_400, sie: 604_800 },
+    staticKV: { ttl: 86_400, swr: 86_400, sie: 604_800 },
     bikeRoutes: { ttl: 86_400, swr: 604_800, sie: 2_592_000, timeoutMs: 15_000 },
     gtfs: { ttl: 86_400, swr: 604_800, sie: 604_800, negativeTtl: 3600 },
     // /planificar-colectivo solo lee GTFS estático (el tiempo real se cruza en el cliente);
@@ -97,6 +97,7 @@ const d1Features = {
     shapeGeoms: null,
     canonicalTripStops: null,
     canonicalStopTimes: null,
+    routeCatalogTable: null,
 };
 const parsedKv = new Map();
 const shapeMemo = new Map();
@@ -884,22 +885,29 @@ function indexRouteCatalog(rows) {
     return { rows: list, byShortName, byShapeId, byTripId };
 }
 
-// Catálogo compacto de ramales (1 fila por shape_id, ~1.800 filas total) cacheado 24 h en Cache API + RAM.
-// Evita escanear routes + trips (~21.500 filas) en cada /buscar-linea y fallback de /info-trayecto.
+// Catálogo compacto de ramales (1 fila por shape_id, ~2.095 filas) cacheado 24 h en Cache API + RAM.
+// Usa la tabla compacta route_catalog (13.7x menos lecturas) si existe, con fallback a routes JOIN trips.
 async function getRouteCatalog(request, ctx, db, version, stats) {
     syncMemoVersion(version);
     const { entry } = await getEntry(request, ctx, {
-        key: `gtfs:${version}:route-catalog-v1`,
+        key: `gtfs:${version}:route-catalog-v2`,
         policy: POLICY.gtfs,
         load: async () => {
             const loadStats = { rowsRead: 0 };
-            const { results } = await runD1(loadStats, db.prepare(`
-                SELECT r.route_id, r.route_short_name,
-                       MIN(t.trip_id) AS trip_id, t.shape_id, t.trip_headsign, t.direction_id
-                FROM routes r
-                JOIN trips t ON t.route_id = r.route_id
-                GROUP BY t.shape_id
-            `).bind());
+            const { results } = await withFeatureTable(
+                'routeCatalogTable',
+                () => runD1(loadStats, db.prepare(`
+                    SELECT route_id, route_short_name, trip_id, shape_id, trip_headsign, direction_id
+                    FROM route_catalog
+                `).bind()),
+                () => runD1(loadStats, db.prepare(`
+                    SELECT r.route_id, r.route_short_name,
+                           MIN(t.trip_id) AS trip_id, t.shape_id, t.trip_headsign, t.direction_id
+                    FROM routes r
+                    JOIN trips t ON t.route_id = r.route_id
+                    GROUP BY t.shape_id
+                `).bind())
+            );
             return jsonEntry(results || [], 200, loadStats);
         },
     });
@@ -913,6 +921,15 @@ async function getRouteCatalog(request, ctx, db, version, stats) {
     const value = indexRouteCatalog(raw);
     parsedRouteCatalog = { storedAt: entry.storedAt, bytes: entry.body.byteLength, value };
     return value;
+}
+
+function resolveCanonicalTripId(shapeId, fallbackTripId) {
+    const sid = shapeId !== null && shapeId !== undefined ? String(shapeId) : '';
+    if (sid) {
+        const hit = parsedRouteCatalog?.value?.byShapeId?.get(sid)?.trip_id;
+        if (hit) return String(hit);
+    }
+    return String(fallbackTripId);
 }
 
 async function handleBuscarLinea(request, url, env, ctx, cors) {
@@ -1380,9 +1397,9 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     syncMemoVersion(version);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v11:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v12:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
-        load: () => loadBusRouteOptions(db, origin, destination, maxWalkMeters),
+        load: () => loadBusRouteOptions(request, ctx, db, version, origin, destination, maxWalkMeters),
     });
 }
 
@@ -1667,7 +1684,7 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
     const shortlisted = [...bestByBaseLine.values()]
         .sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk)
         .slice(0, BUS_DIRECT_MAX_LINES);
-    const winningTripIds = shortlisted.map(item => item.tripId);
+    const winningTripIds = shortlisted.map(item => resolveCanonicalTripId(item.boarding.shape_id, item.tripId));
     const [tripStops, shapes] = await Promise.all([
         loadStopsForTrips(db, stats, winningTripIds),
         loadShapes(db, stats, shortlisted.map(item => item.boarding.shape_id)),
@@ -1680,10 +1697,13 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
     }
 
     const routes = shortlisted
-        .map(item => buildBusRouteOption({
-            ...item,
-            tripStops: stopsByTripId.get(item.tripId) || [],
-        }, shapes, origin, destination))
+        .map(item => {
+            const lookupId = resolveCanonicalTripId(item.boarding.shape_id, item.tripId);
+            return buildBusRouteOption({
+                ...item,
+                tripStops: stopsByTripId.get(lookupId) || stopsByTripId.get(item.tripId) || [],
+            }, shapes, origin, destination);
+        })
         .filter(Boolean);
     return { routes: dedupeBusRoutes(routes), ...scanContext };
 }
@@ -1699,8 +1719,11 @@ function selectDiverseTripStopEntries(rows, stopById, limit = 60, maxPerLineDir 
             ? String(row.shape_id)
             : String(row.trip_id);
         const existing = bestByShape.get(shapeKey);
+        const sameDist = existing && stop.distance === existing.stop.distance;
+        const sameSeq = sameDist && Number(row.stop_sequence) === Number(existing.row.stop_sequence);
         if (!existing || stop.distance < existing.stop.distance
-            || (stop.distance === existing.stop.distance && Number(row.stop_sequence) < Number(existing.row.stop_sequence))) {
+            || (sameDist && Number(row.stop_sequence) < Number(existing.row.stop_sequence))
+            || (sameSeq && String(row.trip_id) < String(existing.row.trip_id))) {
             bestByShape.set(shapeKey, { row, stop });
         }
     }
@@ -1749,7 +1772,7 @@ async function enrichScanStopTrips(db, stats, stops, stopTripsMap) {
         const meta = metaByTrip.get(String(item.trip_id));
         if (!meta || !meta.route_short_name) continue;
         rows.push({
-            trip_id: item.trip_id,
+            trip_id: resolveCanonicalTripId(meta.shape_id, item.trip_id),
             stop_id: item.stop_id,
             stop_sequence: item.stop_sequence,
             shape_id: meta.shape_id,
@@ -1783,12 +1806,31 @@ async function queryStopTripsForTransfer(db, stats, stopIds) {
     return res.results || [];
 }
 
-async function loadBusRouteOptions(db, origin, destination, maxWalkMeters = 1000) {
+async function loadBusRouteOptions(request, ctx, db, version, origin, destination, maxWalkMeters = 1000) {
     const stats = { rowsRead: 0 };
     const direct = await findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters);
     const directRoutes = direct.routes;
     if (directRoutes.length >= 2 || (directRoutes.length === 1 && directRoutes[0].durationMin < 65)) {
         return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+    }
+
+    // Solo al calcular transbordos (hasta 120 trips) conviene precargar route_catalog (~2.095 filas, 1x por isolate)
+    // para mapear cada shape_id a su trip_id canónico y lograr 100 % HIT en canonical_trip_stops.
+    if (!parsedRouteCatalog && d1Features.routeCatalogTable !== false) {
+        try {
+            const check = await runD1(stats, db.prepare('SELECT route_id, route_short_name, trip_id, shape_id, trip_headsign, direction_id FROM route_catalog').bind());
+            if ((check.results || []).length > 0) {
+                d1Features.routeCatalogTable = true;
+                const entry = jsonEntry(check.results, 200);
+                parsedRouteCatalog = { storedAt: entry.storedAt, bytes: entry.body.byteLength, value: indexRouteCatalog(check.results) };
+                memorySet(`gtfs:${version}:route-catalog-v2`, entry);
+                ctx.waitUntil(writeEntry(request, `gtfs:${version}:route-catalog-v2`, entry, POLICY.gtfs.ttl + POLICY.gtfs.sie).catch(() => {}));
+            }
+        } catch (error) {
+            if (/no such table|no such column/i.test(String(error?.message || error))) {
+                d1Features.routeCatalogTable = false;
+            }
+        }
     }
 
     const canReuseScan = direct.scannedRadius >= maxWalkMeters
