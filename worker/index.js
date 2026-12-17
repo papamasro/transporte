@@ -95,17 +95,20 @@ const d1Features = {
     shapeRanges: null,
     stopRanges: null,
     shapeGeoms: null,
+    shapeSchedules: null,
     canonicalTripStops: null,
     canonicalStopTimes: null,
     routeCatalogTable: null,
 };
 const parsedKv = new Map();
 const shapeMemo = new Map();
+const scheduleMemo = new Map();
 const tripStopsMemo = new Map();
 const tripMetaMemo = new Map();
 let parsedRouteCatalog = null;
 let memoGtfsVersion = null;
 const MAX_SHAPE_MEMO = 350;
+const MAX_SCHEDULE_MEMO = 350;
 const MAX_TRIP_STOPS_MEMO = 350;
 const MAX_TRIP_META_MEMO = 2000;
 const clientErrorHits = new Map();
@@ -116,6 +119,7 @@ function syncMemoVersion(version) {
     if (memoGtfsVersion === version) return;
     memoGtfsVersion = version;
     shapeMemo.clear();
+    scheduleMemo.clear();
     tripStopsMemo.clear();
     tripMetaMemo.clear();
     parsedRouteCatalog = null;
@@ -1397,7 +1401,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     syncMemoVersion(version);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v12:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v16:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(request, ctx, db, version, origin, destination, maxWalkMeters),
     });
@@ -1423,8 +1427,234 @@ function readCoordinates(searchParams, prefix) {
     return { lat, lon };
 }
 
+const BUS_SERVICE_TYPE_RULES = [
+    { re: /\bsemir+[aá]pid[oa]\b/i, label: 'Semirrápido' },
+    { re: /\br[aá]pid[oa]\b/i, label: 'Rápido' },
+    { re: /\bexpres[oa]\b|\bexpress\b/i, label: 'Expreso' },
+    { re: /\bdiferencial\b/i, label: 'Diferencial' },
+];
+
+function normalizePlaceLabel(raw) {
+    let text = fixMojibake(String(raw || '')).replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    text = text
+        .replace(/\bTerm\.\s*[OÓ]mnibus\s+(?:de\s+)?/gi, '')
+        .replace(/\bZarate\b/gi, 'Zárate')
+        .replace(/\bLujan\b/gi, 'Luján')
+        .replace(/\bRincon de Milberg\b/gi, 'Rincón de Milberg')
+        .replace(/\bVicente Lopez\b/gi, 'Vicente López')
+        .replace(/\bEst\.\s*Bulogne\b/gi, 'Est. Boulogne')
+        .replace(/\bGarin\b/gi, 'Garín')
+        .replace(/\bAv\.\s*Sir\s+A\.\s*Fleming\b/gi, 'Av. Fleming')
+        .replace(/\bBoul\.\s*Sur\s*Mer\b/gi, 'Boulogne Sur Mer')
+        .replace(/\s+/g, ' ')
+        .trim();
+    text = text.replace(/^[-–:,\s]+|[-–:,\s]+$/g, '').trim();
+    if (text && text === text.toLowerCase()) {
+        text = text.replace(/\b\p{L}/gu, ch => ch.toUpperCase());
+    }
+    return text;
+}
+
+function canonicalDestKey(label) {
+    return String(label || '')
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/^(?:est\.|estacion)\s+/i, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+function detectBusServiceType(headsign, routeDesc) {
+    const combined = `${fixMojibake(headsign || '')} ${fixMojibake(routeDesc || '')}`;
+    for (const rule of BUS_SERVICE_TYPE_RULES) {
+        if (rule.re.test(combined)) return rule.label;
+    }
+    return '';
+}
+
+function normalizeViaClause(rawVia) {
+    let text = normalizePlaceLabel(rawVia);
+    if (!text) return '';
+    text = text
+        .replace(/^x\s+/i, '')
+        .replace(/\bAutop\.\s*y\s*Acc\.\s*Norte\b/gi, 'Panamericana')
+        .replace(/\bAcc\.\s*Norte\b/gi, 'Panamericana')
+        .replace(/\bAutop\.(?=\s|$)/gi, 'Autopista')
+        .replace(/\bAu\.\s*Palazzo\b/gi, 'Au. Palazzo')
+        .replace(/\bPto\.\s*Moreno\b/gi, 'Perito Moreno')
+        .replace(/\bAv\.\s*Int\.\s*Cantilo\b/gi, 'Cantilo')
+        .replace(/\bCno\.\s*del\s*Buen\s*Ayre\b/gi, 'Buen Ayre')
+        .replace(/\bEst\.\s*Garín\b/gi, 'Garín')
+        .replace(/\s+y\s+Bajo\s+Tigre\b/gi, '')
+        .replace(/\s+y\s+Alto\s+Tigre\b/gi, '')
+        .replace(/\s+y\s+B\.\s*Sur\b/gi, '')
+        .replace(/\s+y\s+Boulogne\s+Sur\s+Mer\b/gi, '')
+        .replace(/\s+y\s+Panamericana\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    if (!text || text.length < 2) return '';
+    if (text.length > 32) {
+        text = text.split(/\s+y\s+/i)[0].trim();
+    }
+    return text ? `x ${text}` : '';
+}
+
+function parseBusBranchDescription({ routeShortName = '', headsign = '', routeDesc = '', directionId = null } = {}) {
+    const cleanHead = fixMojibake(String(headsign || '')).replace(/\s+/g, ' ').trim();
+    const cleanDesc = fixMojibake(String(routeDesc || '')).replace(/\s+/g, ' ').trim();
+    const serviceType = detectBusServiceType(cleanHead, cleanDesc);
+
+    // 1. Extraer destino desde route_desc ("J - Barracas x Autop. - Rincón de Milberg")
+    let descDest = '';
+    let descVia = '';
+    if (cleanDesc) {
+        let d = cleanDesc
+            .replace(/^(?:Ramal\s+)?[A-ZÑ0-9]{1,4}\s*[-–:]\s*/i, '')
+            .replace(/^(?:Expreso|Semir+[aá]pid[oa]|R[aá]pid[oa]|Diferencial)(?:\s+x\s+[^-]+)?\s*[-–:]\s*/i, '')
+            .trim();
+        // Separar por " - " (el formato oficial GTFS AMBA: Origen [x via] - [intermedios -] Destino [x via])
+        const segments = d.split(/\s+-\s+/).map(s => s.trim()).filter(Boolean);
+        for (const seg of segments) {
+            const mVia = seg.match(/\bx\s+(.+)$/i);
+            if (mVia && !descVia) descVia = normalizeViaClause(mVia[1]);
+        }
+        if (segments.length >= 2) {
+            const rawTarget = directionId === 1 ? segments[0] : segments[segments.length - 1];
+            descDest = normalizePlaceLabel(rawTarget.replace(/\s+x\s+.+$/i, ''));
+        } else if (segments.length === 1) {
+            // Formato alternativo "Est. BsAs x La Lucila A Int. Cnel. Ávalos"
+            const partsA = segments[0].split(/\s+[aA]\s+/);
+            if (partsA.length >= 2) {
+                const rawTarget = directionId === 1 ? partsA[0] : partsA[partsA.length - 1];
+                descDest = normalizePlaceLabel(rawTarget.replace(/\s+x\s+.+$/i, ''));
+            }
+        }
+    }
+
+    // 2. Extraer destino y vía desde trip_headsign
+    let headDest = '';
+    let headVia = '';
+    let isShortTurn = false;
+    if (cleanHead) {
+        let h = cleanHead
+            .replace(/^(?:Ramal\s+)?[A-ZÑ0-9]{1,3}\s*[-–:]\s*/i, '')
+            .replace(/^R\d+\s+/i, '')
+            .replace(/^\d+\s+(?=(?:a|hacia|x)\b)/i, '')
+            .replace(/\b(?:Expreso|Semir+[aá]pid[oa]|R[aá]pid[oa]|Diferencial)\b/gi, '')
+            .replace(/[-–]?\s*\b(?:IDA|VUELTA)\b/gi, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (/^hasta\s+/i.test(h)) {
+            isShortTurn = true;
+            h = h.replace(/^hasta\s+/i, '').trim();
+        }
+        // "x La Lucila a Int. Cnel. Ávalos"
+        const viaBeforeA = h.match(/^x\s+(.+?)\s+(?:a|hacia)\s+(.+)$/i);
+        if (viaBeforeA) {
+            headVia = normalizeViaClause(viaBeforeA[1]);
+            headDest = normalizePlaceLabel(viaBeforeA[2]);
+        } else {
+            h = h.replace(/^(?:a|hacia)\s+/i, '').trim();
+            // "x Autop. Mercedes Palermo" -> detectar prefijo "x <token>"
+            const leadingVia = h.match(/^x\s+(Autop\.|Ruta\s+\d+|Roca|colectora|Av\.\s*\S+)\s+(.+)$/i);
+            if (leadingVia) {
+                headVia = normalizeViaClause(leadingVia[1]);
+                headDest = normalizePlaceLabel(leadingVia[2]);
+            } else {
+                const trailingVia = h.match(/^(.+?)\s+x\s+(.+)$/i);
+                if (trailingVia) {
+                    headDest = normalizePlaceLabel(trailingVia[1]);
+                    headVia = normalizeViaClause(trailingVia[2]);
+                } else {
+                    headDest = normalizePlaceLabel(h);
+                }
+            }
+        }
+    }
+
+    // 3. Elegir el destino más claro para el pasajero
+    const isCrypticHead = !headDest
+        || /^(?:panamericana(?:\s+[a-zñ])?|alto(?:\s+[a-zñ])?|bajo(?:\s+[a-zñ])?|com[uú]n)$/i.test(headDest);
+    const normLow = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const descCore = canonicalDestKey(descDest);
+    const headCore = normLow(headDest);
+    const headHasOriginAndDest = Boolean(
+        descDest && headDest && descCore
+        && headCore.length > descCore.length + 2
+        && headCore.includes(descCore)
+    );
+
+    let destination = '';
+    if (isShortTurn && headDest) {
+        destination = headDest;
+    } else if (descDest && (isCrypticHead || headHasOriginAndDest)) {
+        destination = descDest;
+    } else {
+        destination = headDest || descDest || formatBusShortName(routeShortName);
+    }
+
+    // Si headsign decía "Panamericana" pero usamos descDest ("Rincón de Milberg"), conservar la pista de Panamericana
+    let via = headVia || descVia;
+    if (!via && /\bpanamericana\b/i.test(cleanHead) && !/\bpanamericana\b/i.test(destination)) {
+        via = 'x Panamericana';
+    }
+    if (via && normLow(destination).includes(normLow(via.replace(/^x\s+/i, '')))) {
+        via = '';
+    }
+
+    return {
+        destination,
+        serviceType,
+        via,
+    };
+}
+
+function summarizeBusBranches(branchList) {
+    if (!Array.isArray(branchList) || branchList.length === 0) {
+        return { destinations: [], serviceTypes: [], hasCommon: true, destinationSummary: '' };
+    }
+    const destSeen = new Map();
+    const serviceTypesSet = new Set();
+    let hasCommon = false;
+    for (const b of branchList) {
+        const dest = String(b.destination || '').trim();
+        if (dest) {
+            const key = canonicalDestKey(dest);
+            const prev = destSeen.get(key);
+            // Preferir la variante más concisa si ambas representan el mismo destino (ej. "Escobar" sobre "Est. Escobar")
+            if (!prev || (prev.length > dest.length && /^est\./i.test(prev))) {
+                destSeen.set(key, dest);
+            }
+        }
+        if (b.serviceType) {
+            serviceTypesSet.add(b.serviceType);
+        } else {
+            hasCommon = true;
+        }
+    }
+    const destinations = [...destSeen.values()];
+    const serviceTypes = [...serviceTypesSet];
+    const destinationSummary = destinations.length <= 3
+        ? destinations.join(' · ')
+        : `${destinations.slice(0, 3).join(' · ')} +${destinations.length - 3}`;
+    return { destinations, serviceTypes, hasCommon, destinationSummary };
+}
+
+function formatBusShortName(shortName) {
+    const clean = fixMojibake(String(shortName || '')).trim();
+    return clean.replace(/^(\d{1,4})\s*ENIE\b/i, '$1Ñ');
+}
+
+function extractBusBranchCode(shortName) {
+    const clean = formatBusShortName(shortName).toUpperCase();
+    const match = clean.match(/^\d{1,4}\s*([A-ZÑ][A-ZÑ0-9]{0,5})$/);
+    return match ? match[1] : '';
+}
+
 function baseBusLineKey(shortName) {
-    const clean = fixMojibake(String(shortName || '')).trim().toUpperCase();
+    const clean = formatBusShortName(shortName).toUpperCase();
     const digits = clean.replace(/[^0-9]/g, '');
     return digits || clean;
 }
@@ -1447,9 +1677,12 @@ async function loadTripMetadata(db, stats, tripIds) {
     for (const rawId of tripIds || []) {
         const id = String(rawId);
         if (byId.has(id)) continue;
-        const cached = lruGet(tripMetaMemo, id) || catalogByTripId?.get(id);
+        const cached = lruGet(tripMetaMemo, id);
+        const fromCat = !cached ? catalogByTripId?.get(id) : null;
         if (cached) {
             byId.set(id, cached);
+        } else if (fromCat && fromCat.route_desc !== undefined) {
+            byId.set(id, fromCat);
         } else {
             missing.push(id);
         }
@@ -1458,7 +1691,7 @@ async function loadTripMetadata(db, stats, tripIds) {
         const chunk = missing.slice(i, i + D1_MAX_PARAMS);
         const placeholders = chunk.map((_, index) => `?${index + 1}`).join(', ');
         const rows = await runD1(stats, db.prepare(`
-            SELECT t.trip_id, t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name
+            SELECT t.trip_id, t.shape_id, t.trip_headsign, t.direction_id, r.route_short_name, r.route_desc
             FROM trips t
             JOIN routes r ON r.route_id = t.route_id
             WHERE t.trip_id IN (${placeholders})
@@ -1630,23 +1863,33 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
 
         if (matchedTrips.length > 0) {
             matchedTrips.sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk);
-            // Distintos service_id del mismo shape comparten exactamente las mismas paradas y secuencias:
-            // deduplicar antes de pedir metadata evita que 1 línea con 8 servicios sature el límite de 120.
+            // Con canonical_stop_times cada tripId ya corresponde a un shape_id único; no agrupar por
+            // (board, alight, seq) para no perder ramales distintos que comparten las mismas paradas (ej. 60J/60K/60Q).
             const uniqueMatchedTrips = [];
+            const seenTripIds = new Set();
             const seenStopPairs = new Set();
+            const dedupeByStopPair = d1Features.canonicalStopTimes === false && matchedTrips.length > 120;
             for (const item of matchedTrips) {
-                const pairSig = `${item.boardStop.stop_id}|${item.alightStop.stop_id}|${item.boardStop.stop_sequence}|${item.alightStop.stop_sequence}`;
-                if (seenStopPairs.has(pairSig)) continue;
-                seenStopPairs.add(pairSig);
+                const tid = String(item.tripId);
+                if (seenTripIds.has(tid)) continue;
+                seenTripIds.add(tid);
+                if (dedupeByStopPair) {
+                    const pairSig = `${item.boardStop.stop_id}|${item.alightStop.stop_id}|${item.boardStop.stop_sequence}|${item.alightStop.stop_sequence}`;
+                    if (seenStopPairs.has(pairSig)) continue;
+                    seenStopPairs.add(pairSig);
+                }
                 uniqueMatchedTrips.push(item);
-                if (uniqueMatchedTrips.length >= 120) break;
+                if (uniqueMatchedTrips.length >= 160) break;
             }
             const metaByTrip = await loadTripMetadata(db, stats, uniqueMatchedTrips.map(item => item.tripId));
             const nextByBaseLine = new Map();
+            const branchesByBaseLine = new Map();
             for (const item of uniqueMatchedTrips) {
                 const meta = metaByTrip.get(item.tripId);
                 if (!meta || !meta.route_short_name) continue;
-                const baseKey = baseBusLineKey(meta.route_short_name);
+                const formattedShortName = formatBusShortName(meta.route_short_name);
+                const baseKey = baseBusLineKey(formattedShortName);
+                const branchCode = extractBusBranchCode(formattedShortName);
                 const candidate = {
                     ...item,
                     baseKey,
@@ -1656,15 +1899,74 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                         stop_sequence: item.boardStop.stop_sequence,
                         shape_id: meta.shape_id,
                         trip_headsign: meta.trip_headsign,
+                        route_desc: meta.route_desc || '',
                         direction_id: meta.direction_id,
-                        route_short_name: meta.route_short_name,
+                        route_short_name: formattedShortName,
                     },
                 };
+                if (!branchesByBaseLine.has(baseKey)) branchesByBaseLine.set(baseKey, new Map());
+                const branchMap = branchesByBaseLine.get(baseKey);
+                const branchKey = formattedShortName.toUpperCase();
+                const prevBranch = branchMap.get(branchKey);
+                if (!prevBranch || candidate.rankingScore < prevBranch.rankingScore
+                    || (candidate.rankingScore === prevBranch.rankingScore && candidate.totalAirWalk < prevBranch.totalAirWalk)) {
+                    const dirId = parseDirectionId(meta.direction_id);
+                    const parsedDesc = parseBusBranchDescription({
+                        routeShortName: formattedShortName,
+                        headsign: meta.trip_headsign || '',
+                        routeDesc: meta.route_desc || '',
+                        directionId: dirId,
+                    });
+                    branchMap.set(branchKey, {
+                        line: formattedShortName,
+                        branch: branchCode,
+                        headsign: fixMojibake(meta.trip_headsign || ''),
+                        destination: parsedDesc.destination,
+                        serviceType: parsedDesc.serviceType,
+                        via: parsedDesc.via,
+                        boardStopId: String(item.boardStop.stop_id),
+                        boardStop: item.boardStop.name || item.boardStop.stop_name || '',
+                        alightStop: item.alightStop.name || item.alightStop.stop_name || '',
+                        walkToStopMeters: item.walkToStopMeters,
+                        walkFromStopMeters: item.walkFromStopMeters,
+                        rankingScore: item.rankingScore,
+                        totalAirWalk: item.totalAirWalk,
+                        directionId: dirId,
+                    });
+                }
                 const existing = nextByBaseLine.get(baseKey);
                 if (!existing || candidate.rankingScore < existing.rankingScore
                     || (candidate.rankingScore === existing.rankingScore && candidate.totalAirWalk < existing.totalAirWalk)) {
                     nextByBaseLine.set(baseKey, candidate);
                 }
+            }
+            for (const [baseKey, winner] of nextByBaseLine) {
+                const winnerDir = parseDirectionId(winner.boarding.direction_id);
+                const winnerStopId = String(winner.boardStop.stop_id);
+                const rawBranches = [...(branchesByBaseLine.get(baseKey)?.values() || [])]
+                    .filter(b => winnerDir === null || b.directionId === null || b.directionId === winnerDir);
+                rawBranches.sort((a, b) => {
+                    const aSame = a.boardStopId === winnerStopId ? 0 : 1;
+                    const bSame = b.boardStopId === winnerStopId ? 0 : 1;
+                    if (aSame !== bSame) return aSame - bSame;
+                    if (aSame === 1 && a.walkToStopMeters !== b.walkToStopMeters) {
+                        return a.walkToStopMeters - b.walkToStopMeters;
+                    }
+                    const destCmp = (a.destination || '').localeCompare(b.destination || '', 'es');
+                    if (destCmp !== 0) return destCmp;
+                    return (a.serviceType || '').localeCompare(b.serviceType || '', 'es');
+                });
+                winner.validBranches = rawBranches.map(b => ({
+                    line: b.line,
+                    branch: b.branch,
+                    destination: b.destination,
+                    ...(b.serviceType ? { serviceType: b.serviceType } : {}),
+                    ...(b.via ? { via: b.via } : {}),
+                    ...(b.headsign ? { headsign: b.headsign } : {}),
+                    boardStop: b.boardStop,
+                    alightStop: b.alightStop,
+                    sameStop: b.boardStopId === winnerStopId,
+                }));
             }
             if (nextByBaseLine.size > 0) {
                 bestByBaseLine = nextByBaseLine;
@@ -1685,9 +1987,11 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
         .sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk)
         .slice(0, BUS_DIRECT_MAX_LINES);
     const winningTripIds = shortlisted.map(item => resolveCanonicalTripId(item.boarding.shape_id, item.tripId));
-    const [tripStops, shapes] = await Promise.all([
+    const winningShapeIds = shortlisted.map(item => item.boarding.shape_id);
+    const [tripStops, shapes, schedules] = await Promise.all([
         loadStopsForTrips(db, stats, winningTripIds),
-        loadShapes(db, stats, shortlisted.map(item => item.boarding.shape_id)),
+        loadShapes(db, stats, winningShapeIds),
+        loadShapeSchedules(db, stats, winningShapeIds),
     ]);
     const stopsByTripId = new Map();
     for (const stop of tripStops) {
@@ -1702,7 +2006,7 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
             return buildBusRouteOption({
                 ...item,
                 tripStops: stopsByTripId.get(lookupId) || stopsByTripId.get(item.tripId) || [],
-            }, shapes, origin, destination);
+            }, shapes, origin, destination, schedules);
         })
         .filter(Boolean);
     return { routes: dedupeBusRoutes(routes), ...scanContext };
@@ -2059,15 +2363,19 @@ async function loadBusTransferOptions(db, stats, origin, destination, originStop
     // ahorra ~60 % de lecturas de shapes en D1 sin recortar resultados.
     const shortlisted = candidates.slice(0, 8);
     if (!shortlisted.length) return [];
-    const shapes = await loadShapes(db, stats, shortlisted.flatMap(option => [
+    const transferShapeIds = shortlisted.flatMap(option => [
         option.boarding.shape_id, option.secondBoarding.shape_id,
-    ]));
+    ]);
+    const [shapes, schedules] = await Promise.all([
+        loadShapes(db, stats, transferShapeIds),
+        loadShapeSchedules(db, stats, transferShapeIds),
+    ]);
     return shortlisted
-        .map(option => buildBusTransferRouteOption(option, shapes, origin, destination))
+        .map(option => buildBusTransferRouteOption(option, shapes, origin, destination, schedules))
         .filter(Boolean);
 }
 
-function buildBusTransferRouteOption(option, shapes, origin, destination) {
+function buildBusTransferRouteOption(option, shapes, origin, destination, schedules = null) {
     const firstLine = fixMojibake(String(option.boarding.route_short_name || '').trim());
     const secondLine = fixMojibake(String(option.secondBoarding.route_short_name || '').trim());
     const transferAlight = option.transferStop;
@@ -2121,11 +2429,18 @@ function buildBusTransferRouteOption(option, shapes, origin, destination) {
 
     const firstDirectionId = parseDirectionId(option.boarding.direction_id);
     const firstApproachCoords = buildBusApproachCoords(firstShape, firstStart, option.boardStop);
+    const firstSchedule = buildLegSchedule(
+        schedules?.get(String(option.boarding.shape_id)),
+        option.firstTripStops,
+        option.boarding.stop_id,
+        option.boarding.stop_sequence
+    );
     legs.push({
         mode: 'bus', lineName: `Línea ${firstLine}`, durationMin: firstMinutes,
         distanceMeters: firstDistance, headsign: fixMojibake(option.boarding.trip_headsign || ''),
         ...(firstDirectionId !== null ? { directionId: firstDirectionId } : {}),
         ...(firstApproachCoords.length >= 2 ? { approachCoords: firstApproachCoords } : {}),
+        ...(firstSchedule ? { schedule: firstSchedule } : {}),
         fromName: option.boardStop.name, toName: transferName, coords: firstCoords,
         stops: option.firstTripStops
             .filter(stop => stop.stop_sequence >= option.boarding.stop_sequence
@@ -2150,11 +2465,18 @@ function buildBusTransferRouteOption(option, shapes, origin, destination) {
 
     const secondDirectionId = parseDirectionId(option.secondBoarding.direction_id);
     const secondApproachCoords = buildBusApproachCoords(secondShape, secondStart, transferBoard);
+    const secondSchedule = buildLegSchedule(
+        schedules?.get(String(option.secondBoarding.shape_id)),
+        option.secondStops,
+        option.secondBoarding.stop_id,
+        option.secondBoarding.stop_sequence
+    );
     legs.push({
         mode: 'bus', lineName: `Línea ${secondLine}`, durationMin: secondMinutes,
         distanceMeters: secondDistance, headsign: fixMojibake(option.secondBoarding.trip_headsign || ''),
         ...(secondDirectionId !== null ? { directionId: secondDirectionId } : {}),
         ...(secondApproachCoords.length >= 2 ? { approachCoords: secondApproachCoords } : {}),
+        ...(secondSchedule ? { schedule: secondSchedule } : {}),
         fromName: transferBoardName, toName: option.alightStop.name, coords: secondCoords,
         stops: option.secondStops
             .filter(stop => stop.stop_sequence >= option.secondBoarding.stop_sequence
@@ -2333,13 +2655,14 @@ async function loadStopsForTrips(db, stats, tripIds) {
     return allStops;
 }
 
-function buildBusRouteOption(option, shapes, origin, destination) {
+function buildBusRouteOption(option, shapes, origin, destination, schedules = null) {
     const {
         boarding, boardStop, alightStop, tripStops,
         estimatedBusDistance, walkToStopMeters, walkFromStopMeters,
-        walkToStopMinutes, walkFromStopMinutes,
+        walkToStopMinutes, walkFromStopMinutes, validBranches,
     } = option;
-    const line = fixMojibake(String(boarding.route_short_name || '').trim());
+    const line = formatBusShortName(boarding.route_short_name);
+    const baseLine = baseBusLineKey(line);
     const headsign = fixMojibake(boarding.trip_headsign || '');
     const shape = shapes.get(String(boarding.shape_id)) || [];
     const startIndex = nearestShapePointIndex(shape, boardStop);
@@ -2360,6 +2683,23 @@ function buildBusRouteOption(option, shapes, origin, destination) {
     const boardingName = boardStop.name || boardStop.stop_name || 'Parada de ascenso';
     const alightingName = alightStop.name || alightStop.stop_name || 'Parada de descenso';
     const lineName = `Línea ${line}`;
+    const displayLineName = baseLine ? `Línea ${baseLine}` : lineName;
+    const branchList = Array.isArray(validBranches) && validBranches.length > 0 ? validBranches : null;
+    const hasMultipleBranches = Boolean(branchList && branchList.length > 1);
+    const sameStopBranches = hasMultipleBranches ? branchList.filter(b => b.sameStop) : [];
+    const otherStopBranches = hasMultipleBranches ? branchList.filter(b => !b.sameStop) : [];
+    const directionId = parseDirectionId(boarding.direction_id);
+    const primaryParsed = parseBusBranchDescription({
+        routeShortName: line,
+        headsign,
+        routeDesc: boarding.route_desc || '',
+        directionId,
+    });
+    const branchSummary = summarizeBusBranches(branchList || [{
+        destination: primaryParsed.destination,
+        serviceType: primaryParsed.serviceType,
+        via: primaryParsed.via,
+    }]);
     const color = '#f59e0b';
     const stops = tripStops
         .filter(stop => stop.stop_sequence >= boarding.stop_sequence && stop.stop_sequence <= alightStop.stop_sequence)
@@ -2387,27 +2727,84 @@ function buildBusRouteOption(option, shapes, origin, destination) {
         summaryPills.push({ icon: '🚶', text: `${walkToStopMinutes} min`, color: '#64748b' });
     }
 
-    const directionId = parseDirectionId(boarding.direction_id);
     const approachCoords = buildBusApproachCoords(shape, startIndex, boardStop);
+    const busSchedule = buildLegSchedule(
+        schedules?.get(String(boarding.shape_id)),
+        tripStops,
+        boarding.stop_id,
+        boarding.stop_sequence
+    );
     legs.push({
         mode: 'bus',
         lineName,
+        displayLineName,
         color,
         durationMin: busMinutes,
         distanceMeters: busDistance,
         headsign,
+        destination: primaryParsed.destination,
+        ...(primaryParsed.serviceType ? { serviceType: primaryParsed.serviceType } : {}),
+        ...(primaryParsed.via ? { via: primaryParsed.via } : {}),
         ...(directionId !== null ? { directionId } : {}),
         ...(approachCoords.length >= 2 ? { approachCoords } : {}),
+        ...(busSchedule ? { schedule: busSchedule } : {}),
+        ...(branchList ? { validBranches: branchList } : {}),
+        ...(branchSummary.destinations.length > 0 ? {
+            destinationSummary: branchSummary.destinationSummary,
+            serviceTypes: branchSummary.serviceTypes,
+            hasCommonService: branchSummary.hasCommon,
+        } : {}),
         fromName: boardingName,
         toName: alightingName,
         coords: busCoords,
         stops,
     });
-    steps.push({
-        icon: '🚌',
-        text: `Tomar ${lineName}${headsign ? ` hacia ${headsign}` : ''} en ${boardingName} y bajar en ${alightingName} (${stops.length - 1} paradas; viaje estimado ~${busMinutes} min y espera estimada 5 min)`,
-    });
-    summaryPills.push({ icon: '🚌', text: lineName, color });
+    const buildModesNote = (summary) => {
+        if (summary.serviceTypes.length === 0) return '';
+        const fastText = summary.serviceTypes.join(' / ');
+        return summary.hasCommon ? `común o ${fastText}` : `solo ${fastText}`;
+    };
+    const formatUniqueBranchDescriptions = (list) => {
+        const seen = new Set();
+        const out = [];
+        for (const b of list) {
+            const parts = [b.destination || b.line];
+            if (b.via) parts.push(`(${b.via})`);
+            if (b.serviceType) parts.push(`[${b.serviceType}]`);
+            const label = parts.join(' ');
+            const key = label.toLowerCase();
+            if (seen.has(key)) continue;
+            seen.add(key);
+            out.push(label);
+        }
+        return out;
+    };
+    if (hasMultipleBranches) {
+        const primaryList = sameStopBranches.length > 0 ? sameStopBranches : branchList;
+        const primarySum = summarizeBusBranches(primaryList);
+        const modesNote = buildModesNote(primarySum);
+        const destText = primarySum.destinations.join(', ');
+        let stepText = `Tomar ${displayLineName} hacia ${destText}${modesNote ? ` (${modesNote})` : ''} en ${boardingName} y bajar en ${alightingName} (${stops.length - 1} paradas; viaje estimado ~${busMinutes} min y espera estimada 5 min)`;
+        if (otherStopBranches.length > 0) {
+            const byStop = new Map();
+            for (const b of otherStopBranches) {
+                const stopKey = b.boardStop || 'otra parada cercana';
+                if (!byStop.has(stopKey)) byStop.set(stopKey, []);
+                byStop.get(stopKey).push(b);
+            }
+            const extraNotes = [...byStop.entries()].map(([sName, list]) => `${formatUniqueBranchDescriptions(list).join(', ')} desde ${sName}`);
+            stepText += `. También te sirven: ${extraNotes.join(' · ')}`;
+        }
+        steps.push({ icon: '🚌', text: stepText });
+    } else {
+        const destPart = primaryParsed.destination ? ` hacia ${primaryParsed.destination}` : (headsign ? ` hacia ${headsign}` : '');
+        const extras = [primaryParsed.serviceType, primaryParsed.via].filter(Boolean).join(' · ');
+        steps.push({
+            icon: '🚌',
+            text: `Tomar ${displayLineName}${destPart}${extras ? ` (${extras})` : ''} en ${boardingName} y bajar en ${alightingName} (${stops.length - 1} paradas; viaje estimado ~${busMinutes} min y espera estimada 5 min)`,
+        });
+    }
+    summaryPills.push({ icon: '🚌', text: displayLineName, color });
 
     if (walkFromStopMeters >= 30) {
         legs.push({
@@ -2425,7 +2822,9 @@ function buildBusRouteOption(option, shapes, origin, destination) {
     const route = {
         id: `bus-${boarding.trip_id}-${boarding.stop_id}-${alightStop.stop_id}`,
         type: 'bus',
-        title: lineName,
+        title: branchSummary.destinationSummary
+            ? `${displayLineName} · ${branchSummary.destinationSummary}`
+            : displayLineName,
         durationMin: totalDuration,
         distanceMeters: walkToStopMeters + busDistance + walkFromStopMeters,
         summaryPills,
@@ -2440,6 +2839,118 @@ function parseDirectionId(value) {
     if (value === null || value === undefined || value === '') return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
+}
+
+function interpolateTimepointOffset(points, stopIndex) {
+    if (!Array.isArray(points) || points.length === 0) return 0;
+    if (stopIndex <= points[0][0]) return Math.max(0, Math.round(Number(points[0][1]) || 0));
+    const last = points[points.length - 1];
+    if (stopIndex >= last[0]) return Math.max(0, Math.round(Number(last[1]) || 0));
+    for (let i = 0; i < points.length - 1; i += 1) {
+        const [aIdx, aSec] = points[i];
+        const [bIdx, bSec] = points[i + 1];
+        if (stopIndex >= aIdx && stopIndex <= bIdx) {
+            const span = bIdx - aIdx;
+            if (span <= 0) return Math.max(0, Math.round(Number(aSec) || 0));
+            const frac = (stopIndex - aIdx) / span;
+            return Math.max(0, Math.round(aSec + frac * (bSec - aSec)));
+        }
+    }
+    return 0;
+}
+
+function buildLegSchedule(shapeSchedule, tripStops, boardingStopId, boardingStopSequence) {
+    if (!shapeSchedule || !shapeSchedule.f || typeof shapeSchedule.f !== 'object') return null;
+    const svcKeys = Object.keys(shapeSchedule.f).filter(k => Array.isArray(shapeSchedule.f[k]) && shapeSchedule.f[k].length > 0);
+    if (svcKeys.length === 0) return null;
+
+    let boardIdx = 0;
+    if (Array.isArray(tripStops) && tripStops.length > 0) {
+        const sid = String(boardingStopId ?? '');
+        const seq = Number(boardingStopSequence);
+        let found = -1;
+        if (sid && Number.isFinite(seq)) {
+            found = tripStops.findIndex(s => String(s.stop_id) === sid && Number(s.stop_sequence) === seq);
+        }
+        if (found < 0 && sid) {
+            found = tripStops.findIndex(s => String(s.stop_id) === sid);
+        }
+        if (found < 0 && Number.isFinite(seq)) {
+            found = tripStops.findIndex(s => Number(s.stop_sequence) === seq);
+        }
+        if (found >= 0) boardIdx = found;
+    }
+
+    const timepointsBySvc = shapeSchedule.t && typeof shapeSchedule.t === 'object' ? shapeSchedule.t : null;
+    const fallbackPoints = timepointsBySvc
+        ? (timepointsBySvc.HI || Object.values(timepointsBySvc)[0] || null)
+        : null;
+    const offsets = {};
+    for (const svc of svcKeys) {
+        const pts = timepointsBySvc?.[svc] || fallbackPoints;
+        offsets[svc] = interpolateTimepointOffset(pts, boardIdx);
+    }
+    const offsetValues = Object.values(offsets);
+    const defaultOffset = offsets.HI ?? offsetValues[0] ?? 0;
+    const allEqual = offsetValues.every(val => val === defaultOffset);
+
+    return {
+        offsetSec: defaultOffset,
+        ...(allEqual ? {} : { offsets }),
+        windows: shapeSchedule.f,
+    };
+}
+
+async function loadShapeSchedules(db, stats, shapeIds) {
+    const ids = [...new Set((shapeIds || []).filter(id => id !== null && id !== undefined).map(String))];
+    const byShape = new Map();
+    if (ids.length === 0 || d1Features.shapeSchedules === false) return byShape;
+
+    const missing = [];
+    for (const id of ids) {
+        const cached = lruGet(scheduleMemo, id);
+        if (cached !== undefined) {
+            if (cached) byShape.set(id, cached);
+        } else {
+            missing.push(id);
+        }
+    }
+    if (missing.length === 0) return byShape;
+
+    for (let i = 0; i < missing.length; i += D1_MAX_PARAMS) {
+        const chunk = missing.slice(i, i + D1_MAX_PARAMS);
+        const placeholders = chunk.map((_, index) => `?${index + 1}`).join(', ');
+        try {
+            const res = await runD1(stats, db.prepare(`
+                SELECT shape_id, schedule_json
+                FROM shape_schedules
+                WHERE shape_id IN (${placeholders})
+            `).bind(...chunk));
+            d1Features.shapeSchedules = true;
+            const foundInChunk = new Set();
+            for (const row of res.results || []) {
+                const sid = String(row.shape_id);
+                try {
+                    const parsed = JSON.parse(row.schedule_json || '{}');
+                    if (parsed && parsed.f) {
+                        byShape.set(sid, parsed);
+                        lruSet(scheduleMemo, sid, parsed, MAX_SCHEDULE_MEMO);
+                        foundInChunk.add(sid);
+                    }
+                } catch {
+                    // ignorar JSON malformado
+                }
+            }
+            for (const id of chunk) {
+                if (!foundInChunk.has(id)) lruSet(scheduleMemo, id, null, MAX_SCHEDULE_MEMO);
+            }
+        } catch (error) {
+            if (!/no such table|no such column/i.test(String(error?.message || error))) throw error;
+            d1Features.shapeSchedules = false;
+            return byShape;
+        }
+    }
+    return byShape;
 }
 
 // Tramo previo del shape que lleva hasta la parada de ascenso (máx. 6 km y hasta ~120 puntos

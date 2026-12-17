@@ -1586,6 +1586,16 @@ html[data-map-theme="dark"] .card-tag-direct {
     border-color: rgba(245, 158, 11, 0.3);
 }
 
+.card-timing-box.is-scheduled {
+    background: rgba(245, 158, 11, 0.09);
+    border: 1px dashed rgba(217, 119, 6, 0.42);
+}
+
+html[data-map-theme="dark"] .card-timing-box.is-scheduled {
+    background: rgba(120, 53, 15, 0.24);
+    border-color: rgba(245, 158, 11, 0.42);
+}
+
 .card-timing-box.is-bike {
     background: var(--eco-bg);
     border-color: var(--eco-border);
@@ -1610,6 +1620,53 @@ html[data-map-theme="dark"] .card-tag-direct {
 html[data-map-theme="dark"] .card-timing-box.is-hurry .card-timing-action { color: #fcd34d; }
 .card-timing-box.is-missed .card-timing-action { color: #b45309; }
 html[data-map-theme="dark"] .card-timing-box.is-missed .card-timing-action { color: #fcd34d; }
+.card-timing-box.is-scheduled .card-timing-action { color: #92400e; }
+html[data-map-theme="dark"] .card-timing-box.is-scheduled .card-timing-action { color: #fde68a; }
+
+.timing-scheduled-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: #92400e;
+    background: rgba(245, 158, 11, 0.18);
+    border: 1px solid rgba(217, 119, 6, 0.36);
+    flex-shrink: 0;
+}
+
+html[data-map-theme="dark"] .timing-scheduled-badge {
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.2);
+    border-color: rgba(251, 191, 36, 0.4);
+}
+
+.timing-scheduled-notice {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    align-self: flex-start;
+    padding: 3px 9px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    color: #92400e;
+    background: rgba(245, 158, 11, 0.16);
+    border: 1px solid rgba(217, 119, 6, 0.32);
+}
+
+.timing-scheduled-notice strong {
+    font-weight: 800;
+}
+
+html[data-map-theme="dark"] .timing-scheduled-notice {
+    color: #fde68a;
+    background: rgba(245, 158, 11, 0.18);
+    border-color: rgba(251, 191, 36, 0.36);
+}
 
 .card-timing-focus-btn {
     margin-top: 4px;
@@ -1772,6 +1829,12 @@ html[data-map-theme="dark"] .card-timing-box.is-missed .card-timing-action { col
     border-color: rgba(16, 185, 129, 0.85);
 }
 
+.dir-live-pill-scheduled {
+    background: rgba(120, 53, 15, 0.92);
+    border-color: rgba(251, 191, 36, 0.85);
+    color: #fef3c7;
+}
+
 .dir-live-pill-bike {
     background: rgba(6, 95, 70, 0.94);
     border-color: rgba(52, 211, 153, 0.85);
@@ -1864,4 +1927,109 @@ html[data-map-theme="dark"] .dir-person-stop-halo {
     .dir-bus-stop-line.is-secondary {
         animation: none;
     }
+}
+
+/* Cartel del colectivo (destinos + rápido/expreso/común) en opciones y detalle */
+.card-bus-cartel {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 8px;
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 1.35;
+    color: var(--text-soft);
+}
+
+.card-bus-cartel-text strong {
+    color: var(--text);
+    font-weight: 700;
+}
+
+.card-bus-cartel-badges,
+.dir-branch-tags {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+}
+
+.dir-service-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1.5px 7px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1.35;
+}
+
+.dir-service-badge.is-common {
+    background: var(--surface-raised);
+    color: var(--text-soft);
+    border: 1px solid var(--line);
+}
+
+.dir-service-badge.is-fast {
+    background: rgba(245, 158, 11, 0.16);
+    color: #b45309;
+    border: 1px solid rgba(245, 158, 11, 0.42);
+}
+
+html[data-map-theme="dark"] .dir-service-badge.is-fast {
+    background: rgba(245, 158, 11, 0.2);
+    color: #fbbf24;
+    border-color: rgba(251, 191, 36, 0.38);
+}
+
+.dir-valid-branches {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    background: var(--surface-sunken);
+    border: 1px solid var(--line-soft);
+}
+
+.dir-branches-header {
+    font-size: 11.5px;
+    font-weight: 800;
+    color: var(--text-soft);
+    letter-spacing: 0.01em;
+}
+
+.dir-branch-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.dir-branch-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 4px 8px;
+}
+
+.dir-branch-dest {
+    font-size: 12.5px;
+    font-weight: 800;
+    color: var(--text);
+}
+
+.dir-branches-subrow {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding-top: 6px;
+    border-top: 1px dashed var(--line-soft);
+}
+
+.dir-branches-sublabel {
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-muted);
 }

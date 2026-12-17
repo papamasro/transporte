@@ -1073,6 +1073,111 @@ function formatWalkSummaryBlocks(route) {
     return `${blocks} ${blocks === 1 ? 'cuadra' : 'cuadras'} a pie`;
 }
 
+function buildBusCartelCompactHtml(route, safeHtml) {
+    const busLegs = (route?.legs || []).filter(leg => leg?.mode === 'bus' && (leg.destinationSummary || leg.destination));
+    if (busLegs.length === 0) return '';
+    const leg = busLegs[0];
+    const destText = leg.destinationSummary || leg.destination || '';
+    if (!destText) return '';
+    const fastTypes = Array.isArray(leg.serviceTypes) && leg.serviceTypes.length > 0
+        ? leg.serviceTypes
+        : (leg.serviceType ? [leg.serviceType] : []);
+    const hasCommon = leg.hasCommonService !== undefined ? !!leg.hasCommonService : fastTypes.length === 0;
+    const badges = [];
+    if (fastTypes.length > 0 && hasCommon) {
+        badges.push('<span class="dir-service-badge is-common">Común</span>');
+    }
+    for (const st of fastTypes) {
+        const icon = /diferencial/i.test(st) ? '⭐' : '⚡';
+        badges.push(`<span class="dir-service-badge is-fast"><span aria-hidden="true">${icon}</span> ${safeHtml(st)}</span>`);
+    }
+    if (badges.length === 0 && (leg.validBranches?.length || 0) > 1) {
+        badges.push('<span class="dir-service-badge is-common">Común</span>');
+    }
+    return `
+        <div class="card-bus-cartel">
+            <span class="card-bus-cartel-text">Cartel: <strong>${safeHtml(destText)}</strong></span>
+            ${badges.length > 0 ? `<span class="card-bus-cartel-badges">${badges.join('')}</span>` : ''}
+        </div>
+    `;
+}
+
+function buildBusCartelDetailHtml(route, safeHtml) {
+    const fmtStop = name => (typeof formatBusStopName === 'function' ? formatBusStopName(name) : name);
+    const groupBranchesByDest = (list) => {
+        const byDest = new Map();
+        for (const b of list) {
+            const dest = String(b.destination || b.headsign || b.line || '').trim();
+            if (!dest) continue;
+            const key = dest.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/^(?:est\.|estacion)\s+/i, '').trim();
+            if (!byDest.has(key)) {
+                byDest.set(key, { destination: dest, commonVias: new Set(), hasCommon: false, fastModes: new Map() });
+            } else if (/^est\./i.test(byDest.get(key).destination) && !/^est\./i.test(dest)) {
+                byDest.get(key).destination = dest;
+            }
+            const entry = byDest.get(key);
+            const via = String(b.via || '').trim();
+            if (b.serviceType) {
+                if (!entry.fastModes.has(b.serviceType)) entry.fastModes.set(b.serviceType, new Set());
+                if (via) entry.fastModes.get(b.serviceType).add(via);
+            } else {
+                entry.hasCommon = true;
+                if (via) entry.commonVias.add(via);
+            }
+        }
+        return [...byDest.values()];
+    };
+    const renderGroupRows = (groups) => groups.map(g => {
+        const tags = [];
+        if (g.hasCommon) {
+            const vias = [...g.commonVias].slice(0, 2).join(', ');
+            tags.push(`<span class="dir-service-badge is-common">Común${vias ? ` (${safeHtml(vias)})` : ''}</span>`);
+        }
+        for (const [stype, viaSet] of g.fastModes) {
+            const icon = /diferencial/i.test(stype) ? '⭐' : '⚡';
+            const vias = [...viaSet].slice(0, 1).join(', ');
+            tags.push(`<span class="dir-service-badge is-fast"><span aria-hidden="true">${icon}</span> ${safeHtml(stype)}${vias ? ` (${safeHtml(vias)})` : ''}</span>`);
+        }
+        return `
+            <div class="dir-branch-row">
+                <span class="dir-branch-dest">${safeHtml(g.destination)}</span>
+                <div class="dir-branch-tags">${tags.join('')}</div>
+            </div>
+        `;
+    }).join('');
+
+    return (route.legs || [])
+        .filter(leg => leg?.mode === 'bus' && ((Array.isArray(leg.validBranches) && leg.validBranches.length > 0) || leg.destination))
+        .map(leg => {
+            const list = Array.isArray(leg.validBranches) && leg.validBranches.length > 0
+                ? leg.validBranches
+                : [{ destination: leg.destination, serviceType: leg.serviceType, via: leg.via, sameStop: true, boardStop: leg.fromName }];
+            const sameStop = list.filter(b => b.sameStop !== false);
+            const otherStop = list.filter(b => b.sameStop === false);
+            const primaryGroups = groupBranchesByDest(sameStop.length > 0 ? sameStop : list);
+            const otherByStop = new Map();
+            for (const b of otherStop) {
+                const key = fmtStop(b.boardStop || 'otra parada cercana');
+                if (!otherByStop.has(key)) otherByStop.set(key, []);
+                otherByStop.get(key).push(b);
+            }
+            const extraGroupsHtml = [...otherByStop.entries()].map(([stopName, subList]) => `
+                <div class="dir-branches-subrow">
+                    <span class="dir-branches-sublabel">También desde ${safeHtml(stopName)}:</span>
+                    ${renderGroupRows(groupBranchesByDest(subList))}
+                </div>
+            `).join('');
+            const lineLabel = leg.displayLineName || leg.lineName || 'Colectivo';
+            return `
+                <div class="dir-valid-branches">
+                    <div class="dir-branches-header">Cartel del ${safeHtml(lineLabel.replace(/^Línea\s*/i, ''))} que te sirve</div>
+                    <div class="dir-branch-list">${renderGroupRows(primaryGroups)}</div>
+                    ${extraGroupsHtml}
+                </div>
+            `;
+        }).join('');
+}
+
 function renderDirectionsResults() {
     const container = document.getElementById('directions-results');
     if (!container) return;
@@ -1115,6 +1220,7 @@ function renderDirectionsResults() {
                 <span>${safeHtml(pill.text)}</span>
             </span>
         `).join('');
+        const cartelHtml = buildBusCartelCompactHtml(route, safeHtml);
 
         return `
             <div class="directions-card is-compact ${isActive ? 'is-active' : ''}" data-route-index="${index}" role="button" tabindex="0" aria-pressed="${isActive}" aria-label="Opción ${index + 1}, ${safeHtml(fmtDur(route.durationMin))}. Ver recorrido en el mapa">
@@ -1131,6 +1237,7 @@ function renderDirectionsResults() {
                 <div class="card-legs-flow">
                     ${pillsHtml}
                 </div>
+                ${cartelHtml}
                 <div class="card-timing-slot" data-timing-slot="${index}">
                     ${timingHtml}
                 </div>
@@ -1182,6 +1289,8 @@ function renderSelectedRouteDetail(route, index) {
         </span>
     `).join('');
 
+    const validBranchesHtml = buildBusCartelDetailHtml(route, safeHtml);
+
     const stepsHtml = (route.steps || []).map(step => `
         <li class="dir-timeline-step">
             <span class="dir-timeline-icon" aria-hidden="true">${safeHtml(step.icon)}</span>
@@ -1216,6 +1325,7 @@ function renderSelectedRouteDetail(route, index) {
                 <div class="card-legs-flow">
                     ${pillsHtml}
                 </div>
+                ${validBranchesHtml}
                 <div class="card-timing-slot" data-timing-slot="${index}">
                     ${timingHtml}
                 </div>

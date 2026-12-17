@@ -1946,3 +1946,337 @@ test('formatUsigStreetName capitaliza San y Santa correctamente', () => {
     assert.equal(app.formatUsigStreetName('SAN MARTIN AV.'), 'Av. San Martin');
     assert.equal(app.formatUsigStreetName('SAN JUAN AV.'), 'Av. San Juan');
 });
+
+test('computeRouteDepartureTiming usa horario programado con aviso cuando no hay colectivo en tiempo real (GPS)', () => {
+    const { app } = createDirectionsApp({ bus: [] });
+
+    // Miércoles 16/12/2026 10:03:00 hora Argentina (13:03:00 UTC) -> service_id HI
+    const nowMs = Date.UTC(2026, 11, 16, 13, 3, 0);
+    // Cabecera sale cada 10 min desde 07:00:00 (25200) hasta 21:00:00 (75600)
+    // Parada de subida está a 12 min (720 s) desde cabecera -> pasos a 10:02, 10:12, 10:22...
+    const route = {
+        id: 'bus-60c',
+        type: 'bus',
+        title: 'Línea 60C',
+        durationMin: 28,
+        distanceMeters: 5000,
+        summaryPills: [],
+        steps: [],
+        legs: [
+            { mode: 'walk', distanceMeters: 320, durationMin: 4, coords: [[-34.602, -58.402], [-34.600, -58.400]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60C',
+                directionId: 0,
+                fromName: 'Av. Cabildo 1000',
+                toName: 'Constitución',
+                coords: [[-34.600, -58.400], [-34.628, -58.380]],
+                stops: [
+                    { name: 'Av. Cabildo 1000', lat: -34.600, lon: -58.400, role: 'board' },
+                    { name: 'Constitución', lat: -34.628, lon: -58.380, role: 'alight' }
+                ],
+                schedule: {
+                    offsetSec: 720,
+                    offsets: { HI: 720, SI: 600 },
+                    windows: {
+                        HI: [[25200, 75600, 600]],
+                        SI: [[28800, 72000, 900]]
+                    }
+                }
+            }
+        ]
+    };
+
+    const timing = app.computeRouteDepartureTiming(route, nowMs);
+    assert.equal(timing.source, 'scheduled');
+    assert.equal(timing.isScheduled, true);
+    assert.equal(timing.nextArrivalMin, 9); // 10:12 - 10:03 = 9 min
+    assert.equal(timing.scheduledClockText, '10:12');
+    assert.equal(timing.headwayMin, 10);
+    assert.equal(timing.leaveInMin, 5); // 9 - 4 min caminata
+    assert.equal(timing.headline, 'Salí en 5 min');
+    assert.match(timing.subline, /prog\. 10:12/i);
+    assert.match(timing.subline, /sin tiempo real/i);
+
+    const compactHtml = app.buildRouteTimingHtml(timing, { routeIndex: 0, compact: true });
+    assert.match(compactHtml, /is-scheduled/);
+    assert.match(compactHtml, /Programado/);
+    assert.match(compactHtml, /10:12/);
+
+    const detailHtml = app.buildRouteTimingHtml(timing, { routeIndex: 0, compact: false });
+    assert.match(detailHtml, /Horario programado/);
+    assert.match(detailHtml, /Sin tiempo real/);
+    assert.match(detailHtml, /10:12/);
+    assert.match(detailHtml, /cada ~10 min/);
+
+    // Sábado 19/12/2026 08:05:00 AR (11:05:00 UTC) -> usa service_id SI (offset 10 min, cada 15 min desde 08:00 -> 08:10, 08:25)
+    const satMs = Date.UTC(2026, 11, 19, 11, 5, 0);
+    const satTiming = app.computeRouteDepartureTiming(route, satMs);
+    assert.equal(satTiming.source, 'scheduled');
+    assert.equal(satTiming.scheduledClockText, '08:10');
+    assert.equal(satTiming.headwayMin, 15);
+
+    // Madrugada fuera de horario habitual: 02:30:00 AR (05:30:00 UTC) -> próximo recién a las 07:12 (> 90 min)
+    const nightMs = Date.UTC(2026, 11, 16, 5, 30, 0);
+    const nightTiming = app.computeRouteDepartureTiming(route, nightMs);
+    assert.equal(nightTiming.source, 'scheduled');
+    assert.equal(nightTiming.status, 'scheduled-later');
+    assert.match(nightTiming.headline, /Próximo programado 07:12/);
+    assert.match(nightTiming.subline, /fuera de horario habitual/i);
+
+    // Si hay GPS en vivo acercándose, prioriza GPS por sobre el horario programado
+    const liveTs = Math.floor(nowMs / 1000);
+    app.cache.bus = [{
+        id: 'live-60c',
+        route_short_name: '60C',
+        direction: 0,
+        latitude: -34.596,
+        longitude: -58.400,
+        bearing: 180,
+        timestamp: liveTs - 5
+    }];
+    const liveTiming = app.computeRouteDepartureTiming(route, nowMs);
+    assert.equal(liveTiming.source, 'gps');
+    assert.equal(liveTiming.isScheduled, false);
+});
+
+test('renderDirectionsLiveOverlay dibuja píldora de horario programado cuando no hay GPS en vivo', () => {
+    const markers = [];
+    const baseLayer = {
+        clearLayers() {},
+        addTo() { return this; },
+        hasLayer() { return true; }
+    };
+    const { app } = createDirectionsApp({ bus: [] }, {
+        layers: { directionsRoute: baseLayer },
+        L: {
+            layerGroup: () => baseLayer,
+            polyline: () => ({ addTo() { return this; } }),
+            circleMarker: () => ({ addTo() { return this; }, bindTooltip() { return this; } }),
+            marker: (coords, opts) => {
+                const m = { coords, opts, addTo() { return this; }, bindTooltip() { return this; } };
+                markers.push(m);
+                return m;
+            },
+            divIcon: opts => opts
+        }
+    });
+
+    app.directionsState.origin = { lat: -34.602, lon: -58.402, label: 'Origen' };
+    app.directionsState.destination = { lat: -34.628, lon: -58.380, label: 'Destino' };
+    const route = {
+        id: 'bus-sched',
+        type: 'bus',
+        legs: [
+            { mode: 'walk', distanceMeters: 200, durationMin: 3, coords: [[-34.602, -58.402], [-34.600, -58.400]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60C',
+                color: '#f59e0b',
+                coords: [[-34.600, -58.400], [-34.628, -58.380]],
+                stops: [{ name: 'Parada Subida', lat: -34.600, lon: -58.400, role: 'board' }],
+                schedule: {
+                    offsetSec: 0,
+                    windows: { HI: [[0, 86400, 600]], SI: [[0, 86400, 600]], DI: [[0, 86400, 600]] }
+                }
+            }
+        ]
+    };
+
+    app.renderDirectionsLiveOverlay(route);
+    const schedPill = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-scheduled'));
+    assert.ok(schedPill, 'muestra píldora de horario programado sobre la parada cuando no hay GPS');
+    assert.match(schedPill.opts.icon.html, /Prog\. \d{2}:\d{2}/);
+});
+
+test('computeRouteDepartureTiming no inventa servicio en fin de semana para ramales solo hábiles y alinea ETA compacta al segundo colectivo alcanzable', () => {
+    const { app } = createDirectionsApp({ bus: [] });
+
+    // 1) Ramal solo días hábiles (HI) consultado el sábado 19/12/2026 11:15 AR (14:15 UTC)
+    const weekdayOnlyRoute = {
+        id: 'bus-50b',
+        type: 'bus',
+        legs: [
+            { mode: 'walk', distanceMeters: 240, durationMin: 3 },
+            {
+                mode: 'bus',
+                lineName: 'Línea 50B',
+                coords: [[-34.638, -58.405], [-34.610, -58.393]],
+                stops: [{ name: 'Av. Caseros 3020', lat: -34.638, lon: -58.405, role: 'board' }],
+                schedule: {
+                    offsetSec: 1320, // 22 min
+                    windows: { HI: [[30960, 42780, 720]] } // 08:36..11:53 -> pasa 08:58
+                }
+            }
+        ]
+    };
+    const satMs = Date.UTC(2026, 11, 19, 14, 15, 0); // Sáb 11:15 AR
+    const satTiming = app.computeRouteDepartureTiming(weekdayOnlyRoute, satMs);
+    assert.equal(satTiming.source, 'scheduled');
+    assert.equal(satTiming.status, 'scheduled-later');
+    assert.match(satTiming.headline, /Próximo programado lun 08:58/);
+    assert.match(satTiming.subline, /Sin servicio programado hoy/i);
+
+    // 2) Miércoles 14:30 AR -> ya terminó el servicio de hoy, próximo es mañana 08:58
+    const wedAfternoonMs = Date.UTC(2026, 11, 16, 17, 30, 0);
+    const wedTiming = app.computeRouteDepartureTiming(weekdayOnlyRoute, wedAfternoonMs);
+    assert.equal(wedTiming.status, 'scheduled-later');
+    assert.match(wedTiming.headline, /Próximo programado mañana 08:58/);
+
+    // 3) catchableIndex > 0: primer bondi en 2 min (10:02), caminata 6 min, segundo bondi en 12 min (10:12)
+    const catchNextRoute = {
+        id: 'bus-next',
+        type: 'bus',
+        legs: [
+            { mode: 'walk', distanceMeters: 480, durationMin: 6 },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60A',
+                coords: [[-34.600, -58.400], [-34.590, -58.400]],
+                stops: [{ name: 'Parada Test', lat: -34.600, lon: -58.400, role: 'board' }],
+                schedule: {
+                    offsetSec: 120, // +2 min -> 10:02, 10:12, 10:22
+                    windows: { HI: [[25200, 75600, 600]] }
+                }
+            }
+        ]
+    };
+    const wedMorningMs = Date.UTC(2026, 11, 16, 13, 0, 0); // Mié 10:00 AR
+    const nextTiming = app.computeRouteDepartureTiming(catchNextRoute, wedMorningMs);
+    assert.equal(nextTiming.status, 'leave-later-next');
+    assert.equal(nextTiming.scheduledClockText, '10:12');
+    assert.equal(nextTiming.catchableArrivalMin, 12);
+    const compactHtml = app.buildRouteTimingHtml(nextTiming, { routeIndex: 0, compact: true });
+    assert.match(compactHtml, /10:12 \(~12 min\)/);
+    assert.doesNotMatch(compactHtml, /10:12 \(~2 min\)/);
+});
+
+test('validBranches y filtro de corredor ocultan colectivos fuera de ruta y ramales incompatibles en el mapa', () => {
+    const nowMs = Date.UTC(2026, 11, 17, 20, 0, 0);
+    const nowTs = Math.floor(nowMs / 1000);
+    const ctx = loadScripts([
+        'js/shared/utils.js',
+        'js/features/directions.js',
+        'js/features/markers-bus-overlay.js',
+        'js/features/markers.js'
+    ], {
+        isFeatureEnabled: () => true,
+        lineColors: {},
+        getBusDisplayLine: v => String(v?.route_short_name || ''),
+        getVehicleShortName: v => String(v?.route_short_name || ''),
+        cache: {
+            bus: [
+                // 60C sobre Cabildo (ramal que NO va a Unicenter -> debe excluirse si validBranches es solo J/K/Ñ)
+                { id: 'v60c', route_short_name: '60C', direction: 0, latitude: -34.5650, longitude: -58.4550, bearing: 325, timestamp: nowTs - 10 },
+                // 60J sobre Cabildo (ramal válido aproximándose -> debe aceptarse)
+                { id: 'v60j', route_short_name: '60J', direction: 0, latitude: -34.5650, longitude: -58.4550, bearing: 325, timestamp: nowTs - 10 },
+                // 60J a 5 km fuera del corredor (en Vicente López / río) -> debe excluirse del mapa
+                { id: 'v60j-far', route_short_name: '60J', direction: 0, latitude: -34.5200, longitude: -58.4700, bearing: 325, timestamp: nowTs - 10 }
+            ],
+            subteStatic: { lines: {}, stations: {} },
+            trainStatic: { lines: {}, stations: {} },
+            bike: []
+        }
+    });
+
+    assert.deepEqual({ ...ctx.parseBusLineParts('60ENIE') }, { base: '60', branch: 'Ñ' });
+    assert.deepEqual({ ...ctx.parseBusLineParts('60Ñ') }, { base: '60', branch: 'Ñ' });
+
+    const route = {
+        id: 'bus-60-unicenter',
+        type: 'bus',
+        title: 'Línea 60 (J, K, Ñ)',
+        legs: [
+            { mode: 'walk', distanceMeters: 80, durationMin: 1, coords: [[-34.5574, -58.4606], [-34.5574, -58.4602]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60Ñ',
+                directionId: 0,
+                validBranches: [
+                    { line: '60J', branch: 'J', headsign: 'a Panamericana R', boardStop: '2647 CABILDO AV.', sameStop: true },
+                    { line: '60K', branch: 'K', headsign: 'a Maschwitz', boardStop: '2647 CABILDO AV.', sameStop: true },
+                    { line: '60Ñ', branch: 'Ñ', headsign: 'a Panamericana', boardStop: '2647 CABILDO AV.', sameStop: true }
+                ],
+                approachCoords: [[-34.5700, -58.4500], [-34.5650, -58.4550], [-34.5574, -58.4602]],
+                coords: [[-34.5574, -58.4602], [-34.5380, -58.4765], [-34.5080, -58.5260]],
+                stops: [
+                    { name: '2647 CABILDO AV.', lat: -34.5574, lon: -58.4602, role: 'board' },
+                    { name: 'PANAMERICANA 80', lat: -34.5080, lon: -58.5260, role: 'alight' }
+                ]
+            }
+        ]
+    };
+
+    const active = ctx.getActiveRouteTransitIds(route, [route]);
+    assert.equal(active.strictBranchLines.has('60'), true);
+    assert.equal(active.busLineBranches.get('60').has('J'), true);
+    assert.equal(active.busLineBranches.get('60').has('Ñ'), true);
+
+    // 60C en el corredor es rechazado (ramal incompatible); 60J en el corredor pasa; 60J lejos del corredor es rechazado
+    assert.equal(ctx.matchesDirectionsActiveBus(ctx.cache.bus[0], active), false);
+    assert.equal(ctx.matchesDirectionsActiveBus(ctx.cache.bus[1], active), true);
+    assert.equal(ctx.matchesDirectionsActiveBus(ctx.cache.bus[2], active), false);
+
+    // timing.js toma el 60J válido y descarta el 60C incompatible
+    const arrivals = ctx.getBusLegArrivals(route.legs[1], nowTs);
+    assert.equal(arrivals.length, 1);
+    assert.equal(arrivals[0].vehicleKey, 'v60j');
+});
+
+test('renderDirectionsResults y renderSelectedRouteDetail muestran destinos del cartel y si es rápido/expreso/común en vez de letras sueltas', () => {
+    const { app, mockElements } = createDirectionsApp({ bus: [] });
+    const route = {
+        id: 'bus-60-cartel',
+        type: 'bus',
+        title: 'Línea 60 · Est. Escobar · Ing. Maschwitz · Rincón de Milberg',
+        durationMin: 59,
+        distanceMeters: 11200,
+        summaryPills: [{ icon: '🚌', text: 'Línea 60', color: '#f59e0b' }],
+        legs: [
+            { mode: 'walk', distanceMeters: 80, durationMin: 1, coords: [[-34.5574, -58.4606], [-34.5574, -58.4602]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60Ñ',
+                displayLineName: 'Línea 60',
+                destination: 'Rincón de Milberg',
+                destinationSummary: 'Est. Escobar · Ing. Maschwitz · Rincón de Milberg',
+                serviceTypes: ['Semirrápido', 'Rápido'],
+                hasCommonService: true,
+                fromName: '2647 CABILDO AV.',
+                toName: 'PARANÁ 3982-4000',
+                coords: [[-34.5574, -58.4602], [-34.5080, -58.5260]],
+                stops: [
+                    { name: '2647 CABILDO AV.', lat: -34.5574, lon: -58.4602, role: 'board' },
+                    { name: 'PARANÁ 3982-4000', lat: -34.5080, lon: -58.5260, role: 'alight' }
+                ],
+                validBranches: [
+                    { line: '60Q', branch: 'Q', destination: 'Est. Escobar', via: 'x Jumbo', sameStop: true, boardStop: '2647 CABILDO AV.' },
+                    { line: '60V', branch: 'V', destination: 'Est. Escobar', serviceType: 'Semirrápido', sameStop: true, boardStop: '2647 CABILDO AV.' },
+                    { line: '60W', branch: 'W', destination: 'Est. Escobar', serviceType: 'Rápido', sameStop: true, boardStop: '2647 CABILDO AV.' },
+                    { line: '60K', branch: 'K', destination: 'Ing. Maschwitz', via: 'x Panamericana', sameStop: true, boardStop: '2647 CABILDO AV.' },
+                    { line: '60L', branch: 'L', destination: 'Ing. Maschwitz', via: 'x Au. Palazzo', sameStop: false, boardStop: '2975 CABILDO AV.' }
+                ]
+            }
+        ],
+        steps: [{ icon: '🚌', text: 'Tomar Línea 60 hacia Est. Escobar, Ing. Maschwitz (común o Semirrápido / Rápido)' }]
+    };
+
+    app.directionsState.routes = [route];
+    app.renderDirectionsResults();
+    const listHtml = mockElements.get('directions-results').innerHTML;
+    assert.match(listHtml, /Cartel:.*Est\. Escobar · Ing\. Maschwitz · Rincón de Milberg/);
+    assert.match(listHtml, /Semirrápido/);
+    assert.match(listHtml, /Rápido/);
+    assert.match(listHtml, /Común/);
+    assert.doesNotMatch(listHtml, /60Q|60V|60W|60K|60Ñ/);
+
+    app.renderSelectedRouteDetail(route, 0);
+    const detailHtml = mockElements.get('directions-results').innerHTML;
+    assert.match(detailHtml, /Cartel del 60 que te sirve/);
+    assert.match(detailHtml, /Est\. Escobar/);
+    assert.match(detailHtml, /Común \(x Jumbo\)/);
+    assert.match(detailHtml, /Semirrápido/);
+    assert.match(detailHtml, /Rápido/);
+    assert.match(detailHtml, /También desde/);
+    assert.doesNotMatch(detailHtml, />60Q<|>60V<|>60W<|>60K<|>60L</);
+});

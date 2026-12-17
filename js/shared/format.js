@@ -23,8 +23,12 @@ function formatLocationAccuracy(meters) {
 }
 
 function parseBusLineParts(rawName) {
-    const cleaned = String(rawName || '').replace(/^Línea\s*/i, '').trim().toUpperCase();
-    const match = cleaned.match(/^(\d{1,4})\s*([A-Z][A-Z0-9]{0,3})?/);
+    const cleaned = String(rawName || '')
+        .replace(/^Línea\s*/i, '')
+        .trim()
+        .toUpperCase()
+        .replace(/^(\d{1,4})\s*ENIE\b/, '$1Ñ');
+    const match = cleaned.match(/^(\d{1,4})\s*([A-ZÑ][A-ZÑ0-9]{0,4})?/);
     if (match) {
         return { base: match[1], branch: match[2] || '' };
     }

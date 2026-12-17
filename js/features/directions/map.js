@@ -197,6 +197,7 @@ function getActiveRouteTransitIds(route, allRoutes, routeTiming = null) {
     const busLineDirections = new Map();
     const busLinesWithoutDirection = new Set();
     const busLineBranches = new Map();
+    const strictBranchLines = new Set();
     const busLegContexts = [];
     const trackedBusKeys = new Set(
         (Array.isArray(routeTiming?.trackedVehicles) ? routeTiming.trackedVehicles : [])
@@ -232,6 +233,21 @@ function getActiveRouteTransitIds(route, allRoutes, routeTiming = null) {
                 if (parts.branch) {
                     if (!busLineBranches.has(base)) busLineBranches.set(base, new Set());
                     busLineBranches.get(base).add(parts.branch);
+                }
+                if (Array.isArray(leg.validBranches) && leg.validBranches.length > 0) {
+                    if (!busLineBranches.has(base)) busLineBranches.set(base, new Set());
+                    for (const item of leg.validBranches) {
+                        const rawLine = typeof item === 'string' ? item : String(item?.line || '').trim();
+                        const parsedBranch = typeof parseBusLineParts === 'function'
+                            ? parseBusLineParts(rawLine)
+                            : { base, branch: String(item?.branch || '').trim().toUpperCase() };
+                        const branchCode = parsedBranch.branch || (typeof item === 'object' ? String(item?.branch || '').trim().toUpperCase() : '');
+                        if (rawLine) busLines.add(rawLine);
+                        if (branchCode) {
+                            busLineBranches.get(base).add(branchCode);
+                            strictBranchLines.add(base);
+                        }
+                    }
                 }
                 const rawDir = leg.directionId;
                 const hasDir = rawDir !== null && rawDir !== undefined && rawDir !== '' && Number.isFinite(Number(rawDir));
@@ -289,6 +305,7 @@ function getActiveRouteTransitIds(route, allRoutes, routeTiming = null) {
         busLineDirections,
         busLinesWithoutDirection,
         busLineBranches,
+        strictBranchLines,
         busLegContexts,
         trackedBusKeys,
         subteLines,
@@ -610,17 +627,34 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
         }
 
         // 3. Hasta 2 próximos colectivos -> parada de subida en líneas punteadas (2º primero para que el 1º quede por encima)
-        if (trackedList.length === 0 && Array.isArray(firstBusLeg.approachCoords) && firstBusLeg.approachCoords.length >= 2 && typeof L?.polyline === 'function') {
-            // Sin colectivos GPS en vivo: mostrar un anticipo suave del recorrido previo hacia tu parada
-            L.polyline(firstBusLeg.approachCoords, {
-                color: busColor,
-                weight: 3.5,
-                dashArray: '4, 8',
-                lineCap: 'round',
-                opacity: 0.32,
-                interactive: false,
-                className: 'dir-bus-approach-preview'
-            }).addTo(liveLayer);
+        if (trackedList.length === 0) {
+            if (Array.isArray(firstBusLeg.approachCoords) && firstBusLeg.approachCoords.length >= 2 && typeof L?.polyline === 'function') {
+                // Sin colectivos GPS en vivo: mostrar un anticipo suave del recorrido previo hacia tu parada
+                L.polyline(firstBusLeg.approachCoords, {
+                    color: busColor,
+                    weight: 3.5,
+                    dashArray: '4, 8',
+                    lineCap: 'round',
+                    opacity: 0.32,
+                    interactive: false,
+                    className: 'dir-bus-approach-preview'
+                }).addTo(liveLayer);
+            }
+            if (hasBoardStop && routeTiming?.source === 'scheduled' && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+                const schedClock = routeTiming.scheduledClockText || routeTiming.arrivals?.[0]?.clockText || '';
+                if (schedClock) {
+                    L.marker([boardLat, boardLon], {
+                        interactive: false,
+                        zIndexOffset: 525,
+                        icon: L.divIcon({
+                            className: 'dir-live-pill-wrap',
+                            html: `<div class="dir-live-pill dir-live-pill-scheduled"><span>🕒 Prog. ${safeHtml(schedClock)}</span></div>`,
+                            iconSize: [0, 0],
+                            iconAnchor: [0, -24]
+                        })
+                    }).addTo(liveLayer);
+                }
+            }
         }
 
         const showRank = trackedList.length >= 2;

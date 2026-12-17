@@ -119,12 +119,11 @@ function matchesDirectionsBusCorridor(vehicle, contexts, vBearing, requireBearin
 
     return withCorridor.some(ctx => {
         const proj = projectPointOntoPolyline(ctx.corridorCoords, coords.lat, coords.lon);
-        if (!proj) return ctx.directionId !== null;
-        if (vBearing !== null && proj.offsetMeters <= 350 && proj.segmentBearing !== null && angleDiffDeg(vBearing, proj.segmentBearing) > 90) {
+        if (!proj) return false;
+        const maxOffset = ctx.directionId === null ? 400 : 350;
+        if (proj.offsetMeters > maxOffset) return false;
+        if (vBearing !== null && proj.segmentBearing !== null && angleDiffDeg(vBearing, proj.segmentBearing) > 90) {
             return false;
-        }
-        if (ctx.directionId === null) {
-            return proj.offsetMeters <= 400;
         }
         return true;
     });
@@ -147,7 +146,9 @@ function matchesDirectionsActiveBus(vehicle, activeTransit, { requireExactBranch
     const matchedKeys = candidateKeys.filter(key => activeTransit.busLines.has(key));
     if (matchedKeys.length === 0) return false;
 
-    if (requireExactBranch && activeTransit.busLineBranches instanceof Map && activeTransit.busLineBranches.size > 0) {
+    const isStrictLine = activeTransit.strictBranchLines instanceof Set
+        && (activeTransit.strictBranchLines.has(lineBase) || activeTransit.strictBranchLines.has(routeBase));
+    if ((requireExactBranch || isStrictLine) && activeTransit.busLineBranches instanceof Map && activeTransit.busLineBranches.size > 0) {
         const allowedBranches = activeTransit.busLineBranches.get(lineBase) || activeTransit.busLineBranches.get(routeBase);
         if (allowedBranches && allowedBranches.size > 0) {
             const vBranch = lineParts.branch || routeParts.branch || '';
