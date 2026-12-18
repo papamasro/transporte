@@ -593,7 +593,14 @@ function setDirectionsModeFilter(mode) {
     directionsState.visibleCount = 6;
     renderDirectionsModeTabs();
     const filtered = getFilteredDirectionsEntries();
-    if (filtered.length > 0 && !filtered.some(e => e.index === directionsState.selectedRouteIndex)) {
+    if (filtered.length === 0) {
+        directionsState.selectedRouteIndex = null;
+        directionsState.comparedRouteIndices?.clear?.();
+        renderDirectionsResults();
+        if (typeof drawDirectionsPreviewMarkers === 'function') drawDirectionsPreviewMarkers();
+        return;
+    }
+    if (!filtered.some(e => e.index === directionsState.selectedRouteIndex)) {
         directionsState.selectedRouteIndex = filtered[0].index;
     }
     renderDirectionsResults();
@@ -610,15 +617,41 @@ function toggleDirectionsCompareRoute(index) {
     if (!(directionsState.comparedRouteIndices instanceof Set)) {
         directionsState.comparedRouteIndices = new Set();
     }
+
+    // Si el usuario destilda el recorrido actualmente activo, lo sacamos del mapa.
+    if (index === directionsState.selectedRouteIndex) {
+        directionsState.comparedRouteIndices.delete(index);
+        const remaining = [...directionsState.comparedRouteIndices].filter(i => !!directionsState.routes[i]);
+        if (remaining.length > 0) {
+            const nextActive = remaining[0];
+            directionsState.comparedRouteIndices.delete(nextActive);
+            directionsState.selectedRouteIndex = nextActive;
+            renderDirectionsResults();
+            drawDirectionsRoute?.(directionsState.routes[nextActive], { fitBounds: false });
+        } else {
+            directionsState.selectedRouteIndex = null;
+            directionsState.step = 'options';
+            stopDirectionsTimingLoop();
+            renderDirectionsResults();
+            if (typeof drawDirectionsPreviewMarkers === 'function') drawDirectionsPreviewMarkers();
+            else clearDirectionsMapOverlay();
+        }
+        return;
+    }
+
+    // Si no había ningún recorrido activo en el mapa, tildar este lo activa y dibuja.
+    if (!Number.isInteger(directionsState.selectedRouteIndex)) {
+        selectDirectionsRoute?.(index, { fitBounds: false });
+        return;
+    }
+
     if (directionsState.comparedRouteIndices.has(index)) {
         directionsState.comparedRouteIndices.delete(index);
     } else {
         directionsState.comparedRouteIndices.add(index);
     }
     renderDirectionsResults();
-    const activeRoute = Number.isInteger(directionsState.selectedRouteIndex)
-        ? directionsState.routes[directionsState.selectedRouteIndex]
-        : directionsState.routes[index];
+    const activeRoute = directionsState.routes[directionsState.selectedRouteIndex];
     if (activeRoute && typeof drawDirectionsRoute === 'function') {
         drawDirectionsRoute(activeRoute, { fitBounds: false });
     }
@@ -937,9 +970,10 @@ async function openDirectionsPanel(options = {}) {
         directionsState.walkBlocks = normalizeWalkBlocks(walkBlocks);
     }
 
-    // Si otros paneles estaban abiertos, cerrarlos
+    // Si otros paneles estaban abiertos, cerrarlos y limpiar overlays de búsqueda previa
     if (typeof closeFavoritesPanel === 'function') closeFavoritesPanel();
     if (typeof closePlaceCard === 'function') closePlaceCard();
+    if (typeof clearBusRouteLayers === 'function') clearBusRouteLayers();
     if (typeof closeNearbyPanel === 'function') closeNearbyPanel({ restoreFilters: false });
     const alertsPanel = document.getElementById('alerts-panel');
     if (alertsPanel?.classList?.contains('is-open') && typeof toggleAlertPanel === 'function') {
@@ -1141,6 +1175,8 @@ function swapDirectionsLocations() {
 
 function clearDirectionsField(field) {
     clearDirectionsAutoAdvance();
+    directionsState.routingRequestId = (directionsState.routingRequestId || 0) + 1;
+    directionsState.isRouting = false;
     if (field === 'origin') {
         cancelOriginGpsLocate();
         directionsState.originManualEdited = true;
@@ -1156,6 +1192,7 @@ function clearDirectionsField(field) {
     }
     directionsState.routes = [];
     directionsState.selectedRouteIndex = null;
+    directionsState.comparedRouteIndices?.clear?.();
     stopDirectionsTimingLoop();
     globalThis._directionsActiveTransit = null;
     renderDirectionsInputs();
@@ -1168,11 +1205,14 @@ function clearDirectionsField(field) {
 function resetDirectionsForm() {
     clearDirectionsAutoAdvance();
     cancelOriginGpsLocate();
+    directionsState.routingRequestId = (directionsState.routingRequestId || 0) + 1;
+    directionsState.isRouting = false;
     directionsState.origin = null;
     directionsState.destination = null;
     directionsState.chosenIntent = null;
     directionsState.routes = [];
     directionsState.selectedRouteIndex = null;
+    directionsState.comparedRouteIndices?.clear?.();
     directionsState.originManualEdited = true;
     directionsState.mapPickExplicit = false;
     directionsState.step = 'origin';
@@ -1386,17 +1426,19 @@ function renderDirectionsResults() {
     const remainingCount = Math.max(0, filteredEntries.length - visibleEntries.length);
     const comparedSet = directionsState.comparedRouteIndices instanceof Set ? directionsState.comparedRouteIndices : new Set();
 
-    const compareCount = comparedSet.size;
+    const activeCount = Number.isInteger(directionsState.selectedRouteIndex) ? 1 : 0;
+    const onMapCount = activeCount + [...comparedSet].filter(i => i !== directionsState.selectedRouteIndex && !!allRoutes[i]).length;
     const headerHtml = `
         <div class="dir-options-header" data-peek-end>
             <h3 class="dir-options-title">${filteredEntries.length} ${filteredEntries.length === 1 ? 'recorrido' : 'recorridos'}</h3>
-            <span class="dir-options-subtitle">${compareCount > 0 ? `${compareCount} fijados en el mapa` : 'Tocá para abrir · ☑ para comparar'}</span>
+            <span class="dir-options-subtitle">${onMapCount > 0 ? `${onMapCount} en el mapa · ☑ para mostrar/ocultar` : 'Tocá ☑ para ver en el mapa'}</span>
         </div>
     `;
 
     const cardsHtml = visibleEntries.map(({ route, index }) => {
         const isActive = index === directionsState.selectedRouteIndex;
         const isCompared = comparedSet.has(index);
+        const isOnMap = isActive || isCompared;
         const accentColor = route.legs?.find(l => l && l.mode !== 'walk')?.color || '#4f46e5';
         const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
         const timing = computeRouteDepartureTiming(route, nowMs);
@@ -1498,8 +1540,8 @@ function renderDirectionsResults() {
                         ${cartelCompactHtml}
                         ${!isActive ? `<div class="card-timing-slot" data-timing-slot="${index}" data-timing-expanded="false">${timingHtml}</div>` : ''}
                     </div>
-                    <button type="button" class="dir-compare-toggle${isCompared ? ' is-checked' : ''}" data-compare-index="${index}" data-action-stop="true" aria-pressed="${isCompared}" aria-label="${isCompared ? 'Quitar comparación en el mapa' : 'Fijar recorrido en el mapa para comparar'}" title="${isCompared ? 'Quitar del mapa' : 'Fijar en el mapa para comparar'}">
-                        <span class="dir-compare-box" aria-hidden="true">${isCompared ? '✓' : ''}</span>
+                    <button type="button" class="dir-compare-toggle${isOnMap ? ' is-checked' : ''}" data-compare-index="${index}" data-action-stop="true" aria-pressed="${isOnMap}" aria-label="${isOnMap ? 'Quitar recorrido del mapa' : 'Mostrar recorrido en el mapa'}" title="${isOnMap ? 'Ocultar del mapa' : 'Mostrar en el mapa'}">
+                        <span class="dir-compare-box" aria-hidden="true">${isOnMap ? '✓' : ''}</span>
                     </button>
                 </div>
                 ${expandedHtml}

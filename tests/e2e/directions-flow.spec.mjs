@@ -155,7 +155,9 @@ test('flujo directo A -> B con acordeón inline, filtros por modo, opciones pleg
     await expect(page.locator('#directions-options-label')).toContainText('20 cuadras');
     await expect(cards.first()).toBeVisible({ timeout: 10000 });
 
-    // 7. Comparación multi-recorrido: si hay >= 2 opciones, se puede fijar otra en el mapa y cambiar de activa
+    // 7. Control de caminos en el mapa: el activo arranca tildado (✓), se puede sumar otro y también destildar todos para limpiar el mapa
+    const firstCompareBtn = cards.first().locator('.dir-compare-toggle');
+    await expect(firstCompareBtn).toHaveAttribute('aria-pressed', 'true');
     if (await cards.count() >= 2) {
         const secondCard = cards.nth(1);
         const compareBtn = secondCard.locator('.dir-compare-toggle');
@@ -167,6 +169,12 @@ test('flujo directo A -> B con acordeón inline, filtros por modo, opciones pleg
         await secondCard.locator('.dir-accordion-head').click();
         await expect(secondCard).toHaveClass(/is-active/);
         await expect(secondCard.locator('.dir-accordion-body')).toBeVisible();
+        // Destildar el recorrido activo lo quita del mapa
+        await secondCard.locator('.dir-compare-toggle').click();
+        await expect(secondCard.locator('.dir-compare-toggle')).toHaveAttribute('aria-pressed', 'false');
+    } else {
+        await firstCompareBtn.click();
+        await expect(firstCompareBtn).toHaveAttribute('aria-pressed', 'false');
     }
 
     // 8. Tabs de filtro por modo ("Caminando" filtra la lista y "Todos" restaura)

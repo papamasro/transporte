@@ -49,15 +49,6 @@ function drawDirectionsPreviewMarkers({ fitBounds = false } = {}) {
     const points = [];
     const { origin, destination } = directionsState;
 
-    if (origin && destination && typeof L?.polyline === 'function') {
-        L.polyline([[origin.lat, origin.lon], [destination.lat, destination.lon]], {
-            color: '#818cf8',
-            weight: 3,
-            dashArray: '6, 8',
-            opacity: 0.7
-        }).addTo(layer);
-    }
-
     if (origin && typeof L?.marker === 'function') {
         points.push([origin.lat, origin.lon]);
         if (Number.isFinite(origin.accuracy) && origin.accuracy > 180 && origin.accuracy <= 5000 && typeof L?.circle === 'function') {
@@ -808,34 +799,23 @@ function drawAlternativeDirectionsRoutes(layer, activeRoute, safeHtml, allLatLng
         ? getFilteredDirectionsEntries()
         : allRoutes.map((r, i) => ({ route: r, index: i }));
 
-    // Primero alternativas atenuadas (top 3 no activas ni fijadas), luego las fijadas en color pleno
-    const mutedList = [];
+    // Dibujar SOLO los recorridos fijados explícitamente por el usuario (sin líneas grises fantasma que no se puedan sacar)
     const pinnedList = [];
-    for (const entry of filteredEntries) {
-        if (entry.index === activeIdx || entry.route === activeRoute) continue;
-        if (comparedSet.has(entry.index)) {
-            pinnedList.push(entry);
-        } else if (mutedList.length < 3) {
-            mutedList.push(entry);
-        }
-    }
-    // También incluir fijadas aunque no pertenezcan al filtro actual
     for (const idx of comparedSet) {
-        if (idx === activeIdx || pinnedList.some(p => p.index === idx)) continue;
+        if (idx === activeIdx) continue;
         const r = allRoutes[idx];
-        if (r) pinnedList.push({ route: r, index: idx });
+        if (r && r !== activeRoute) pinnedList.push({ route: r, index: idx });
     }
+    if (pinnedList.length === 0) return;
 
-    const drawAlt = ({ route: altRoute, index: altIdx }, isPinned, pinnedOrdinal, totalRank) => {
-        const pinColor = isPinned
-            ? COMPARE_ROUTE_PALETTE[pinnedOrdinal % COMPARE_ROUTE_PALETTE.length]
-            : '#64748b';
+    const drawAlt = ({ route: altRoute, index: altIdx }, pinnedOrdinal) => {
+        const pinColor = COMPARE_ROUTE_PALETTE[pinnedOrdinal % COMPARE_ROUTE_PALETTE.length];
         for (const leg of (altRoute.legs || [])) {
             const coords = leg?.coords;
             if (!Array.isArray(coords) || coords.length < 2) continue;
-            if (isPinned) coords.forEach(pt => allLatLngs.push(pt));
+            coords.forEach(pt => allLatLngs.push(pt));
             const isWalk = leg.mode === 'walk';
-            if (isPinned && !isWalk) {
+            if (!isWalk) {
                 L.polyline(coords, {
                     color: '#ffffff',
                     weight: 8,
@@ -846,11 +826,11 @@ function drawAlternativeDirectionsRoutes(layer, activeRoute, safeHtml, allLatLng
             }
             const poly = L.polyline(coords, {
                 color: isWalk ? '#94a3b8' : pinColor,
-                weight: isWalk ? 3 : (isPinned ? 5 : 4.5),
+                weight: isWalk ? 3 : 5,
                 dashArray: isWalk ? '5, 7' : undefined,
-                opacity: isWalk ? (isPinned ? 0.65 : 0.3) : (isPinned ? 0.9 : 0.42),
+                opacity: isWalk ? 0.65 : 0.9,
                 interactive: true,
-                className: `dir-alt-route-line${isPinned ? ' is-compared' : ''}`
+                className: 'dir-alt-route-line is-compared'
             }).addTo(layer);
             if (typeof poly.on === 'function') {
                 poly.on('click', () => {
@@ -858,14 +838,14 @@ function drawAlternativeDirectionsRoutes(layer, activeRoute, safeHtml, allLatLng
                 });
             }
         }
-        const anchor = getRouteLabelAnchor(altRoute, totalRank + 1);
+        const anchor = getRouteLabelAnchor(altRoute, pinnedOrdinal + 1);
         const chipText = buildRouteMapChipText(altRoute);
         if (anchor && chipText && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
             const labelMarker = L.marker(anchor, {
-                zIndexOffset: isPinned ? 465 : 430,
+                zIndexOffset: 465,
                 icon: L.divIcon({
                     className: 'dir-alt-pill-wrap',
-                    html: `<button type="button" class="dir-alt-route-pill${isPinned ? ' is-compared' : ''}" style="${isPinned ? `--alt-color:${safeHtml(pinColor)}` : ''}">${safeHtml(chipText)}</button>`,
+                    html: `<button type="button" class="dir-alt-route-pill is-compared" style="--alt-color:${safeHtml(pinColor)}">${safeHtml(chipText)}</button>`,
                     iconSize: [0, 0],
                     iconAnchor: [0, 0]
                 })
@@ -878,8 +858,7 @@ function drawAlternativeDirectionsRoutes(layer, activeRoute, safeHtml, allLatLng
         }
     };
 
-    mutedList.forEach((entry, i) => drawAlt(entry, false, 0, i));
-    pinnedList.forEach((entry, i) => drawAlt(entry, true, i, mutedList.length + i));
+    pinnedList.forEach((entry, i) => drawAlt(entry, i));
 }
 
 function drawDirectionsRoute(route, { fitBounds = true } = {}) {

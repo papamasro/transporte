@@ -1202,11 +1202,11 @@ test('flujo guiado: dónde estás -> qué querés hacer -> a dónde vas -> cuán
     assert.match(mockElements.get('directions-results').innerHTML, /dir-accordion-card/);
     assert.match(mockElements.get('directions-results').innerHTML, /dir-timeline/);
 
-    // Alternar comparación multi-ruta en el mapa
+    // Destildar el recorrido activo lo saca del mapa; volver a tildarlo lo restaura
     app.toggleDirectionsCompareRoute(0);
-    assert.equal(app.directionsState.comparedRouteIndices.has(0), true);
+    assert.equal(app.directionsState.selectedRouteIndex, null);
     app.toggleDirectionsCompareRoute(0);
-    assert.equal(app.directionsState.comparedRouteIndices.has(0), false);
+    assert.equal(app.directionsState.selectedRouteIndex, 0);
 
     // Volver a las opciones limpia la selección
     app.backToDirectionsOptions();
