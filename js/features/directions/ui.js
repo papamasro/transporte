@@ -1247,33 +1247,32 @@ function formatWalkSummaryBlocks(route) {
     return `${blocks} ${blocks === 1 ? 'cuadra' : 'cuadras'} a pie`;
 }
 
-function buildBusCartelCompactHtml(route, safeHtml) {
-    const busLegs = (route?.legs || []).filter(leg => leg?.mode === 'bus' && (leg.destinationSummary || leg.destination));
-    if (busLegs.length === 0) return '';
+function buildBusCartelSummaryLine(route, safeHtml) {
+    const busLegs = (route?.legs || []).filter(leg => leg?.mode === 'bus' && ((Array.isArray(leg.validBranches) && leg.validBranches.length > 0) || leg.destinationSummary || leg.destination));
+    if (busLegs.length === 0) return null;
     const leg = busLegs[0];
+    const lineLabel = String(leg.displayLineName || leg.lineName || 'Colectivo').replace(/^Línea\s*/i, '');
+    const count = Array.isArray(leg.validBranches) && leg.validBranches.length > 0 ? leg.validBranches.length : 1;
     const destText = leg.destinationSummary || leg.destination || '';
-    if (!destText) return '';
     const fastTypes = Array.isArray(leg.serviceTypes) && leg.serviceTypes.length > 0
         ? leg.serviceTypes
         : (leg.serviceType ? [leg.serviceType] : []);
-    const hasCommon = leg.hasCommonService !== undefined ? !!leg.hasCommonService : fastTypes.length === 0;
-    const badges = [];
-    if (fastTypes.length > 0 && hasCommon) {
-        badges.push('<span class="dir-service-badge is-common">Común</span>');
-    }
-    for (const st of fastTypes) {
-        const icon = /diferencial/i.test(st) ? '⭐' : '⚡';
-        badges.push(`<span class="dir-service-badge is-fast"><span aria-hidden="true">${icon}</span> ${safeHtml(st)}</span>`);
-    }
-    if (badges.length === 0 && (leg.validBranches?.length || 0) > 1) {
-        badges.push('<span class="dir-service-badge is-common">Común</span>');
-    }
-    return `
-        <div class="card-bus-cartel">
-            <span class="card-bus-cartel-text">Cartel: <strong>${safeHtml(destText)}</strong></span>
-            ${badges.length > 0 ? `<span class="card-bus-cartel-badges">${badges.join('')}</span>` : ''}
-        </div>
-    `;
+    const fastTag = fastTypes.length > 0
+        ? `<span class="dir-service-badge is-fast"><span aria-hidden="true">${/diferencial/i.test(fastTypes[0]) ? '⭐' : '⚡'}</span> ${safeHtml(fastTypes[0])}</span>`
+        : '';
+    return {
+        lineLabel,
+        count,
+        destText,
+        fastTag,
+        compactHtml: destText
+            ? `<div class="dir-compact-cartel-line"><span class="dir-compact-cartel-text">${count > 1 ? `${count} ramales · ` : ''}${safeHtml(destText)}</span>${fastTag}</div>`
+            : ''
+    };
+}
+
+function buildBusCartelCompactHtml(route, safeHtml) {
+    return buildBusCartelSummaryLine(route, safeHtml)?.compactHtml || '';
 }
 
 function buildBusCartelDetailHtml(route, safeHtml) {
@@ -1412,31 +1411,70 @@ function renderDirectionsResults() {
                 <span>${safeHtml(pill.text)}</span>
             </span>
         `).join('');
-        const cartelCompactHtml = !isActive ? buildBusCartelCompactHtml(route, safeHtml) : '';
+        const cartelMeta = buildBusCartelSummaryLine(route, safeHtml);
+        const cartelCompactHtml = !isActive && cartelMeta ? cartelMeta.compactHtml : '';
 
         let expandedHtml = '';
         if (isActive) {
             const validBranchesHtml = buildBusCartelDetailHtml(route, safeHtml);
-            const stepsHtml = (route.steps || []).map(step => `
+            const steps = route.steps || [];
+            const stepsHtml = steps.map(step => `
                 <li class="dir-timeline-step">
                     <span class="dir-timeline-icon" aria-hidden="true">${safeHtml(step.icon)}</span>
                     <span class="dir-timeline-text">${safeHtml(step.text)}</span>
                 </li>
             `).join('');
+            const expandedSections = directionsState.expandedCardSections instanceof Set
+                ? directionsState.expandedCardSections
+                : (directionsState.expandedCardSections = new Set());
+            const branchesKey = `${index}:branches`;
+            const stepsKey = `${index}:steps`;
+            const branchesOpen = expandedSections.has(branchesKey);
+            const stepsOpen = expandedSections.has(stepsKey);
+
+            const branchesToggleHtml = validBranchesHtml ? `
+                <div class="dir-collapsible-block${branchesOpen ? ' is-open' : ''}">
+                    <button type="button" class="dir-detail-toggle" data-toggle-section="branches" data-route-idx="${index}" data-action-stop="true" aria-expanded="${branchesOpen}">
+                        <span class="dir-detail-toggle-main">
+                            <span class="dir-detail-toggle-title">🚌 Carteles del ${safeHtml(cartelMeta?.lineLabel || '')}${cartelMeta && cartelMeta.count > 1 ? ` (${cartelMeta.count})` : ''}</span>
+                            ${cartelMeta?.destText ? `<span class="dir-detail-toggle-preview">${safeHtml(cartelMeta.destText)}</span>` : ''}
+                        </span>
+                        <span class="dir-detail-toggle-cta">${branchesOpen ? 'Ocultar ▴' : 'Ver ▾'}</span>
+                    </button>
+                    <div class="dir-detail-panel" data-section-panel="branches" ${branchesOpen ? '' : 'hidden'}>
+                        ${validBranchesHtml}
+                    </div>
+                </div>
+            ` : '';
+
+            const stepsToggleHtml = steps.length > 0 ? `
+                <div class="dir-collapsible-block${stepsOpen ? ' is-open' : ''}">
+                    <button type="button" class="dir-detail-toggle" data-toggle-section="steps" data-route-idx="${index}" data-action-stop="true" aria-expanded="${stepsOpen}">
+                        <span class="dir-detail-toggle-main">
+                            <span class="dir-detail-toggle-title">📍 Paso a paso (${steps.length})</span>
+                        </span>
+                        <span class="dir-detail-toggle-cta">${stepsOpen ? 'Ocultar ▴' : 'Ver ▾'}</span>
+                    </button>
+                    <div class="dir-detail-panel" data-section-panel="steps" ${stepsOpen ? '' : 'hidden'}>
+                        <ol class="dir-timeline" aria-label="Paso a paso del recorrido">
+                            ${stepsHtml}
+                        </ol>
+                        <div class="dir-accordion-actions">
+                            <button type="button" data-action="directions-focus-full" data-action-stop="true" class="dir-route-map-btn">
+                                <span>Ver viaje completo en el mapa</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            ` : '';
+
             expandedHtml = `
                 <div class="dir-accordion-body">
-                    ${validBranchesHtml}
                     <div class="card-timing-slot" data-timing-slot="${index}" data-timing-expanded="true">
                         ${timingHtml}
                     </div>
-                    <ol class="dir-timeline" aria-label="Paso a paso del recorrido">
-                        ${stepsHtml}
-                    </ol>
-                    <div class="dir-accordion-actions">
-                        <button type="button" data-action="directions-focus-full" data-action-stop="true" class="dir-route-map-btn">
-                            <span>Ver viaje completo en el mapa</span>
-                        </button>
-                    </div>
+                    ${branchesToggleHtml}
+                    ${stepsToggleHtml}
                 </div>
             `;
         }
@@ -1500,6 +1538,29 @@ function renderDirectionsResults() {
                 e.stopPropagation();
                 const idx = Number(btn.dataset.compareIndex);
                 if (Number.isInteger(idx)) toggleDirectionsCompareRoute(idx);
+            });
+        });
+
+        container.querySelectorAll('[data-toggle-section]').forEach(btn => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const section = btn.dataset.toggleSection;
+                const idx = Number(btn.dataset.routeIdx);
+                const block = btn.closest('.dir-collapsible-block');
+                const panel = block?.querySelector(`[data-section-panel="${section}"]`);
+                if (!block || !panel) return;
+                if (!(directionsState.expandedCardSections instanceof Set)) {
+                    directionsState.expandedCardSections = new Set();
+                }
+                const key = `${idx}:${section}`;
+                const willOpen = panel.hidden;
+                panel.hidden = !willOpen;
+                block.classList.toggle('is-open', willOpen);
+                btn.setAttribute('aria-expanded', String(willOpen));
+                const cta = btn.querySelector('.dir-detail-toggle-cta');
+                if (cta) cta.textContent = willOpen ? 'Ocultar ▴' : 'Ver ▾';
+                if (willOpen) directionsState.expandedCardSections.add(key);
+                else directionsState.expandedCardSections.delete(key);
             });
         });
     }

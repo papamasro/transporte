@@ -132,13 +132,19 @@ test('flujo directo A -> B con acordeón inline, filtros por modo, opciones pleg
     await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
     await firstSuggestion.click();
 
-    // 5. Resultados en acordeón inline: opción 0 ya seleccionada y desplegada; las demás visibles en la lista
+    // 5. Resultados en acordeón inline: opción 0 ya seleccionada; Paso a paso empieza oculto y se despliega con botón
     const cards = page.locator('#directions-results .directions-card');
     await expect(cards.first()).toBeVisible({ timeout: 10000 });
     const count = await cards.count();
     expect(count).toBeGreaterThanOrEqual(1);
     await expect(cards.first()).toHaveClass(/is-active/);
     await expect(cards.first().locator('.dir-accordion-body')).toBeVisible();
+    const stepsToggle = cards.first().locator('[data-toggle-section="steps"]');
+    await expect(stepsToggle).toBeVisible();
+    await expect(stepsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(cards.first().locator('.dir-timeline')).toBeHidden();
+    await stepsToggle.click();
+    await expect(stepsToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(cards.first().locator('.dir-timeline')).toBeVisible();
 
     // 6. Drawer plegable de caminata ("Hasta 10 cuadras" -> "Hasta 20 cuadras") recalcula en vivo

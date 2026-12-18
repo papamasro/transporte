@@ -543,6 +543,7 @@ html[data-map-theme="dark"] .dir-mode-tab.is-active {
 .dir-inline-icon-btn[hidden],
 .dir-recent[hidden],
 .dir-save-trip-btn[hidden],
+.dir-detail-panel[hidden],
 .quick-chip-badge[hidden],
 .favorites-section[hidden],
 .favorites-list[hidden],
@@ -1178,4 +1179,114 @@ html[data-map-theme="dark"] .favorite-remove {
 
 .favorites-edit-btn {
     margin-left: auto;
+}
+
+/* 9. Tarjetas compactas con secciones desplegables (Carteles y Paso a paso) */
+.dir-compact-cartel-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+
+.dir-compact-cartel-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dir-accordion-body {
+    gap: 7px;
+    padding: 8px 10px 10px;
+}
+
+.dir-collapsible-block {
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+    background: var(--surface-sunken);
+    overflow: hidden;
+}
+
+.dir-detail-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.14s ease;
+}
+
+.dir-detail-toggle:hover {
+    background: rgba(79, 70, 229, 0.06);
+}
+
+.dir-detail-toggle-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.dir-detail-toggle-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.dir-detail-toggle-preview {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dir-detail-toggle-cta {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface-raised);
+    border: 1px solid var(--line-soft);
+    color: var(--accent-text);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.dir-detail-panel {
+    padding: 0 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 1px solid var(--line-soft);
+    padding-top: 8px;
+}
+
+.dir-detail-panel .dir-valid-branches {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    margin: 0;
+}
+
+.dir-detail-panel .dir-branches-header {
+    display: none;
+}
+
+.dir-accordion-card .card-timing-slot .dir-timing-box {
+    padding: 6px 10px;
+    border-radius: 10px;
 }

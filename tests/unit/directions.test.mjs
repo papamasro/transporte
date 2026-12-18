@@ -2241,9 +2241,11 @@ test('renderDirectionsResults y renderSelectedRouteDetail muestran destinos del 
     };
 
     app.directionsState.routes = [route];
+    app.directionsState.selectedRouteIndex = 0;
     app.renderDirectionsResults();
     const listHtml = mockElements.get('directions-results').innerHTML;
-    assert.match(listHtml, /Cartel:.*Est\. Escobar · Ing\. Maschwitz · Rincón de Milberg/);
+    assert.match(listHtml, /Carteles del 60/);
+    assert.match(listHtml, /Est\. Escobar · Ing\. Maschwitz · Rincón de Milberg/);
     assert.match(listHtml, /Semirrápido/);
     assert.match(listHtml, /Rápido/);
     assert.match(listHtml, /Común/);

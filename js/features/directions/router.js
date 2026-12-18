@@ -37,6 +37,7 @@ async function calculateDirectionsRoutes() {
         setFieldStatus('origin', '', 'info');
         setFieldStatus('destination', '', 'info');
     }
+    directionsState.expandedCardSections?.clear?.();
     if (typeof renderRecentDestinations === 'function') renderRecentDestinations();
     directionsState.isRouting = true;
     directionsState.step = 'options';
@@ -287,11 +288,22 @@ async function computeRoutes(origin, destination, prestartedBusPromise = null) {
     if (distDirect > Math.min(1200, getMaxWalkRadiusMeters())) {
         const maxTotalWalkPath = getMaxWalkPathMeters();
         const busOptionsFn = typeof findBusRouteOptions === 'function' ? findBusRouteOptions : globalThis.findBusRouteOptions;
-        const busRoutes = (prestartedBusPromise
+        const rawBusRoutes = (prestartedBusPromise
             ? await prestartedBusPromise
             : (typeof busOptionsFn === 'function' ? await busOptionsFn(origin, destination) : []))
-            .map(colorBusLegs)
-            .filter(route => getRouteTotalWalkMeters(route) <= maxTotalWalkPath + 5);
+            .map(colorBusLegs);
+        const strictBusRoutes = rawBusRoutes.filter(route => getRouteTotalWalkMeters(route) <= maxTotalWalkPath + 5);
+        const hasStrictDirect = strictBusRoutes.some(r => (r.legs || []).filter(l => l.mode === 'bus').length === 1);
+        const softDirectFallback = hasStrictDirect
+            ? []
+            : rawBusRoutes.filter(route =>
+                route.softWalk
+                && (route.legs || []).filter(l => l.mode === 'bus').length === 1
+                && getRouteTotalWalkMeters(route) <= Math.round(maxTotalWalkPath * 1.35) + 5
+            );
+        const busRoutes = strictBusRoutes.length > 0 && hasStrictDirect
+            ? strictBusRoutes
+            : (softDirectFallback.length > 0 ? softDirectFallback : strictBusRoutes);
         const normalizedBusRoutes = busRoutes.map(route => getNearbySingleBusRoute(route, destination) || route);
         const nearbySingleBusRoutes = busRoutes
             .map(route => getNearbySingleBusRoute(route, destination))

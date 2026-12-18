@@ -1401,7 +1401,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     syncMemoVersion(version);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v16:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v18:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(request, ctx, db, version, origin, destination, maxWalkMeters),
     });
@@ -1822,15 +1822,21 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
         }
 
         const matchedTrips = [];
+        const softMatchedTrips = [];
+        const softMaxAirWalk = Math.round(maxWalkMeters * 1.3);
         for (const [tripId, oList] of originByTrip) {
             const dList = destByTrip.get(tripId);
             if (!dList) continue;
             let bestPair = null;
+            let bestSoftPair = null;
             for (const boardStop of oList) {
+                if (boardStop.distance > maxWalkMeters) continue;
                 for (const alightStop of dList) {
+                    if (alightStop.distance > maxWalkMeters) continue;
                     if (alightStop.stop_sequence <= boardStop.stop_sequence) continue;
                     const totalAirWalk = boardStop.distance + alightStop.distance;
-                    if (totalAirWalk > maxWalkMeters) continue;
+                    if (totalAirWalk > softMaxAirWalk) continue;
+                    const isSoft = totalAirWalk > maxWalkMeters;
                     const estimatedBusDistance = Math.max(distanceMeters(boardStop, alightStop) * 1.3, 300);
                     const walkToStopMeters = Math.round(boardStop.distance * 1.25);
                     const walkFromStopMeters = Math.round(alightStop.distance * 1.25);
@@ -1838,38 +1844,51 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                     const walkFromStopMinutes = Math.ceil(walkFromStopMeters / 80);
                     const busMinutes = Math.max(3, Math.round(estimatedBusDistance / 220));
                     const estimatedDuration = walkToStopMinutes + 5 + busMinutes + walkFromStopMinutes;
-                    const rankingScore = estimatedDuration + ((walkToStopMeters + walkFromStopMeters) / 100) * 1.2;
-                    if (!bestPair || rankingScore < bestPair.rankingScore
-                        || (rankingScore === bestPair.rankingScore && totalAirWalk < bestPair.totalAirWalk)) {
-                        bestPair = {
-                            tripId,
-                            boardStop,
-                            alightStop,
-                            totalAirWalk,
-                            estimatedBusDistance,
-                            walkToStopMeters,
-                            walkFromStopMeters,
-                            walkToStopMinutes,
-                            walkFromStopMinutes,
-                            busMinutes,
-                            estimatedDuration,
-                            rankingScore,
-                        };
+                    const softPenalty = isSoft ? ((totalAirWalk - maxWalkMeters) / 100) * 2.5 : 0;
+                    const rankingScore = estimatedDuration + ((walkToStopMeters + walkFromStopMeters) / 100) * 1.2 + softPenalty;
+                    const pair = {
+                        tripId,
+                        boardStop,
+                        alightStop,
+                        totalAirWalk,
+                        walkToStopMeters,
+                        walkFromStopMeters,
+                        walkToStopMinutes,
+                        walkFromStopMinutes,
+                        busMinutes,
+                        estimatedDuration,
+                        rankingScore,
+                        softWalk: isSoft,
+                    };
+                    if (!isSoft) {
+                        if (!bestPair || rankingScore < bestPair.rankingScore
+                            || (rankingScore === bestPair.rankingScore && totalAirWalk < bestPair.totalAirWalk)) {
+                            bestPair = pair;
+                        }
+                    } else if (!bestSoftPair || rankingScore < bestSoftPair.rankingScore
+                        || (rankingScore === bestSoftPair.rankingScore && totalAirWalk < bestSoftPair.totalAirWalk)) {
+                        bestSoftPair = pair;
                     }
                 }
             }
             if (bestPair) matchedTrips.push(bestPair);
+            else if (bestSoftPair) softMatchedTrips.push(bestSoftPair);
         }
 
-        if (matchedTrips.length > 0) {
-            matchedTrips.sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk);
+        const hasStrictMatches = matchedTrips.length > 0;
+        const effectiveMatchedTrips = hasStrictMatches
+            ? matchedTrips.concat(softMatchedTrips)
+            : softMatchedTrips;
+
+        if (effectiveMatchedTrips.length > 0) {
+            effectiveMatchedTrips.sort((a, b) => Number(!!a.softWalk) - Number(!!b.softWalk) || a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk);
             // Con canonical_stop_times cada tripId ya corresponde a un shape_id único; no agrupar por
             // (board, alight, seq) para no perder ramales distintos que comparten las mismas paradas (ej. 60J/60K/60Q).
             const uniqueMatchedTrips = [];
             const seenTripIds = new Set();
             const seenStopPairs = new Set();
-            const dedupeByStopPair = d1Features.canonicalStopTimes === false && matchedTrips.length > 120;
-            for (const item of matchedTrips) {
+            const dedupeByStopPair = d1Features.canonicalStopTimes === false && effectiveMatchedTrips.length > 120;
+            for (const item of effectiveMatchedTrips) {
                 const tid = String(item.tripId);
                 if (seenTripIds.has(tid)) continue;
                 seenTripIds.add(tid);
@@ -1934,10 +1953,12 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                         directionId: dirId,
                     });
                 }
-                const existing = nextByBaseLine.get(baseKey);
-                if (!existing || candidate.rankingScore < existing.rankingScore
-                    || (candidate.rankingScore === existing.rankingScore && candidate.totalAirWalk < existing.totalAirWalk)) {
-                    nextByBaseLine.set(baseKey, candidate);
+                if (!item.softWalk || !hasStrictMatches) {
+                    const existing = nextByBaseLine.get(baseKey);
+                    if (!existing || candidate.rankingScore < existing.rankingScore
+                        || (candidate.rankingScore === existing.rankingScore && candidate.totalAirWalk < existing.totalAirWalk)) {
+                        nextByBaseLine.set(baseKey, candidate);
+                    }
                 }
             }
             for (const [baseKey, winner] of nextByBaseLine) {
@@ -1970,10 +1991,10 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
             }
             if (nextByBaseLine.size > 0) {
                 bestByBaseLine = nextByBaseLine;
-                // Si en 500 m o 1 km ya aparecieron >= 2 líneas directas distintas, evitamos escanear
-                // radios mayores; si el usuario eligió 20+ cuadras y solo apareció 1, ampliamos al siguiente anillo.
-                if ((ringRadius <= 500 && bestByBaseLine.size >= 2)
-                    || (ringRadius >= 1000 && (bestByBaseLine.size >= 2 || ringRadius >= maxWalkMeters))) {
+                // Escanear siempre hasta al menos min(maxWalkMeters, 1000 m) para no cortar en 500 m
+                // y perder ramales que pasan a 1-2 cuadras (ej. otros ramales del 60 hacia Unicenter).
+                const minScanForBranches = Math.min(maxWalkMeters, 1000);
+                if (ringRadius >= minScanForBranches && (bestByBaseLine.size >= 2 || ringRadius >= maxWalkMeters)) {
                     break;
                 }
             }
@@ -2822,6 +2843,7 @@ function buildBusRouteOption(option, shapes, origin, destination, schedules = nu
     const route = {
         id: `bus-${boarding.trip_id}-${boarding.stop_id}-${alightStop.stop_id}`,
         type: 'bus',
+        ...(option.softWalk ? { softWalk: true } : {}),
         title: branchSummary.destinationSummary
             ? `${displayLineName} · ${branchSummary.destinationSummary}`
             : displayLineName,
