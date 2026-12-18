@@ -88,6 +88,34 @@ test('sanitizeFavorite valida tipo, id, color y coordenadas', () => {
     assert.equal(app.sanitizeFavorite({ kind: 'station', type: 'bike', id: '7', lat: 200, lon: 0 }).lat, undefined);
 });
 
+test('sanitizeFavorite y getTripFavoriteTarget validan viajes A -> B y lugares', () => {
+    const tripTarget = app.getTripFavoriteTarget(
+        { lat: -34.56085, lon: -58.46489, label: 'Roosevelt 3088, Belgrano' },
+        { lat: -34.5078, lon: -58.5276, label: 'Unicenter Shopping, Martínez' },
+        20
+    );
+    const sanitizedTrip = plain(app.sanitizeFavorite(tripTarget));
+    assert.equal(sanitizedTrip.kind, 'trip');
+    assert.equal(sanitizedTrip.type, 'directions');
+    assert.equal(sanitizedTrip.label, 'Roosevelt 3088 → Unicenter Shopping');
+    assert.equal(sanitizedTrip.walkBlocks, 20);
+    assert.equal(sanitizedTrip.origin.lat, -34.56085);
+    assert.equal(sanitizedTrip.destination.lon, -58.5276);
+
+    // Viaje sin coordenadas válidas se rechaza; walkBlocks inválido se descarta.
+    assert.equal(app.sanitizeFavorite({ kind: 'trip', type: 'directions', id: 't1', origin: { lat: 'x', lon: 0 }, destination: { lat: -34.5, lon: -58.5 } }), null);
+    const badWalk = plain(app.sanitizeFavorite({ ...tripTarget, walkBlocks: 999 }));
+    assert.equal(badWalk.walkBlocks, undefined);
+
+    // Lugar guardado exige coordenadas válidas.
+    assert.equal(app.sanitizeFavorite({ kind: 'place', type: 'place', id: 'p1', label: 'Sin coords' }), null);
+    const placeTarget = app.getPlaceFavoriteTarget({ lat: -34.5775, lon: -58.4475, label: 'Freire 535', subtitle: 'CABA' });
+    const sanitizedPlace = plain(app.sanitizeFavorite(placeTarget));
+    assert.equal(sanitizedPlace.kind, 'place');
+    assert.equal(sanitizedPlace.subtitle, 'CABA');
+    assert.equal(sanitizedPlace.lat, -34.5775);
+});
+
 test('parseFavoritesPayload exige versión, deduplica y limita a 30', () => {
     const items = Array.from({ length: 45 }, (_, index) => ({ kind: 'line', type: 'bus', id: String(index % 40) }));
     const parsed = app.parseFavoritesPayload({ v: 1, items: [{ kind: 'x' }, ...items] });

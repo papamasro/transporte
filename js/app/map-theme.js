@@ -103,6 +103,15 @@ function setMapThemePreference(preference) {
     applyMapTheme();
 }
 
+function cycleMapTheme() {
+    const resolved = resolveMapTheme();
+    const next = resolved === 'dark' ? 'light' : 'dark';
+    setMapThemePreference(next);
+    if (typeof showToast === 'function') {
+        showToast(next === 'dark' ? 'Mapa en modo oscuro' : 'Mapa en modo claro', { duration: 1600 });
+    }
+}
+
 function initMapTheme(map) {
     mapThemeState.map = map;
     mapThemeState.preference = readMapThemePreference();
@@ -121,6 +130,7 @@ function initMapTheme(map) {
 globalThis.initMapTheme = initMapTheme;
 globalThis.getMapTheme = getMapTheme;
 globalThis.setMapThemePreference = setMapThemePreference;
+globalThis.cycleMapTheme = cycleMapTheme;
 
-Object.assign(globalThis, { readMapThemePreference, storeMapThemePreference, resolveMapTheme, withMapApiKey, buildMapThemeLayers, syncMapThemeMenu, applyMapTheme, getMapTheme, setMapThemePreference, initMapTheme, MAP_THEME_STORAGE_KEY, MAP_THEME_PREFERENCES, MAP_THEME_LABELS, mapThemeState });
-export { readMapThemePreference, storeMapThemePreference, resolveMapTheme, withMapApiKey, buildMapThemeLayers, syncMapThemeMenu, applyMapTheme, getMapTheme, setMapThemePreference, initMapTheme, MAP_THEME_STORAGE_KEY, MAP_THEME_PREFERENCES, MAP_THEME_LABELS, mapThemeState };
+Object.assign(globalThis, { readMapThemePreference, storeMapThemePreference, resolveMapTheme, withMapApiKey, buildMapThemeLayers, syncMapThemeMenu, applyMapTheme, getMapTheme, setMapThemePreference, cycleMapTheme, initMapTheme, MAP_THEME_STORAGE_KEY, MAP_THEME_PREFERENCES, MAP_THEME_LABELS, mapThemeState });
+export { readMapThemePreference, storeMapThemePreference, resolveMapTheme, withMapApiKey, buildMapThemeLayers, syncMapThemeMenu, applyMapTheme, getMapTheme, setMapThemePreference, cycleMapTheme, initMapTheme, MAP_THEME_STORAGE_KEY, MAP_THEME_PREFERENCES, MAP_THEME_LABELS, mapThemeState };

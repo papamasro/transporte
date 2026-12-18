@@ -33,6 +33,11 @@ async function calculateDirectionsRoutes() {
 
     const routingId = (directionsState.routingRequestId || 0) + 1;
     directionsState.routingRequestId = routingId;
+    if (typeof setFieldStatus === 'function') {
+        setFieldStatus('origin', '', 'info');
+        setFieldStatus('destination', '', 'info');
+    }
+    if (typeof renderRecentDestinations === 'function') renderRecentDestinations();
     directionsState.isRouting = true;
     directionsState.step = 'options';
     directionsState.selectedRouteIndex = null;
@@ -163,11 +168,15 @@ async function calculateDirectionsRoutes() {
         }
 
         directionsState.routes = routes;
-        directionsState.selectedRouteIndex = null;
+        directionsState.modeFilter = 'all';
+        directionsState.visibleCount = 6;
+        directionsState.comparedRouteIndices = new Set();
+        directionsState.selectedRouteIndex = routes.length > 0 ? 0 : null;
         directionsState.isRouting = false;
-        directionsState.step = 'options';
+        directionsState.step = routes.length > 0 ? 'route' : 'options';
 
         syncDirectionsStepperUI();
+        if (typeof renderDirectionsModeTabs === 'function') renderDirectionsModeTabs();
         renderDirectionsResults();
         const sheetBody = document.getElementById('sheet-body');
         if (sheetBody) sheetBody.scrollTop = 0;
@@ -179,14 +188,14 @@ async function calculateDirectionsRoutes() {
             if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
         }
 
-        // Enriquecer en segundo plano la caminata a la parada de las demás opciones visibles (top 2 para no saturar OSRM)
+        // Enriquecer en segundo plano la caminata a la parada de las demás opciones visibles
         if (routes.length > 1) {
-            enrichAccessWalkingLegsForRoutes(routes.slice(1, 3), routingId);
+            enrichAccessWalkingLegsForRoutes(routes.slice(1, 4), routingId);
         }
 
-        // En el paso 3 mostramos los puntos A y B limpios; el recorrido se dibuja cuando el usuario elige una opción.
+        // Dibujar inmediatamente la ruta recomendada + alternativas en el mapa (estilo Google Maps / Mapa BA).
         if (routes.length > 0) {
-            drawDirectionsPreviewMarkers({ fitBounds: true });
+            drawDirectionsRoute(routes[0], { fitBounds: true });
         } else {
             clearDirectionsMapOverlay();
         }
@@ -245,7 +254,7 @@ async function computeRoutes(origin, destination, prestartedBusPromise = null) {
 
     // Viajes de menos de 400 m (o mismo punto): solo caminando, evitar bucles absurdos en transporte.
     if (distDirect < MIN_TRANSIT_DIRECT_METERS) {
-        return selectTopDirectionsRoutes(routes, 3);
+        return selectTopDirectionsRoutes(routes, 12);
     }
 
     const transitCandidates = [];
@@ -289,7 +298,7 @@ async function computeRoutes(origin, destination, prestartedBusPromise = null) {
             .filter(Boolean)
             .sort(compareDirectionsRoutes);
         const busRoutesToShow = nearbySingleBusRoutes.length >= 2
-            ? nearbySingleBusRoutes.slice(0, 4)
+            ? nearbySingleBusRoutes.slice(0, 8)
             : normalizedBusRoutes;
         // Deduplicar ramales que usan las mismas líneas base (ej: 114A+19 vs 114B+19 → solo el mejor)
         const seenBusBases = new Map();
@@ -310,7 +319,7 @@ async function computeRoutes(origin, destination, prestartedBusPromise = null) {
         routes.push(candidate);
     }
 
-    return selectTopDirectionsRoutes(routes, 3);
+    return selectTopDirectionsRoutes(routes, 12);
 }
 
 function collectLineDirectionStops(stationIds, stations, fromIdx, toIdx) {

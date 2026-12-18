@@ -555,16 +555,23 @@ function selectSuggestion(field, item) {
         renderDirectionsInputs();
         drawDirectionsPreviewMarkers();
         centerMapOnDirectionsPoint(item.lat, item.lon, 15);
-        confirmDirectionsOriginStep();
+        if (directionsState.origin && directionsState.destination) {
+            if (typeof calculateDirectionsRoutes === 'function') calculateDirectionsRoutes();
+        } else {
+            syncDirectionsStepperUI();
+            document.getElementById('directions-dest')?.focus?.();
+        }
     } else {
         directionsState.destination = payload;
+        if (typeof rememberRecentDestination === 'function') rememberRecentDestination(payload);
         setFieldStatus('destination', '', 'info');
         renderDirectionsInputs();
         drawDirectionsPreviewMarkers();
         if (directionsState.origin && directionsState.destination) {
-            goToDirectionsStep('walk');
+            if (typeof calculateDirectionsRoutes === 'function') calculateDirectionsRoutes();
         } else {
             syncDirectionsStepperUI();
+            document.getElementById('directions-origin')?.focus?.();
         }
     }
 }

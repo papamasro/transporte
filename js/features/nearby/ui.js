@@ -528,6 +528,12 @@ async function openNearbyPanel(options = {}) {
 
     const { silentRefresh = false, keepAreaCenter = false } = options;
 
+    if (typeof closeFavoritesPanel === 'function') {
+        closeFavoritesPanel();
+    }
+    if (typeof closePlaceCard === 'function') {
+        closePlaceCard();
+    }
     const alertsPanel = document.getElementById('alerts-panel');
     const isAlertsOpen = alertsPanel?.classList?.contains('is-open');
     if (isAlertsOpen && typeof toggleAlertPanel === 'function') {

@@ -10,14 +10,15 @@ const SHEET_FLING_VELOCITY = 0.45;
 const MAP_STATUS_TICK_MS = 5000;
 
 const SHEET_VIEWS = [
-    { name: 'live', panelId: 'live-panel', openerId: 'action-live' },
+    { name: 'place', panelId: 'place-panel', openerId: 'search' },
+    { name: 'favorites', panelId: 'favorites-panel', openerId: 'action-favorites' },
     { name: 'nearby', panelId: 'nearby-panel', openerId: 'action-nearby' },
     { name: 'alerts', panelId: 'alerts-panel', openerId: 'action-alerts' },
     { name: 'directions', panelId: 'directions-panel', openerId: 'action-directions' }
 ];
 
 const layoutState = {
-    sheetState: 'peek',
+    sheetState: 'half',
     view: 'main',
     heights: { peek: 0, half: 0, full: 0 },
     offset: 0,
@@ -26,6 +27,7 @@ const layoutState = {
     lastUpdateAt: 0,
     statusCount: null,
     statusHiddenByZoom: false,
+    offscreenBuses: null, // { total, inView, query, coords }
     panelMinimized: false,
     // Con cercanos abierto la capa principal está apagada: la línea de estado cuenta lo cercano.
     nearbyCount: null,
@@ -46,7 +48,7 @@ function getSheetElements() {
         body: document.getElementById('sheet-body'),
         dragZone: document.getElementById('sheet-drag-zone'),
         handle: document.getElementById('panel-toggle'),
-        content: document.getElementById('panel-content'),
+        content: document.getElementById('panel-content') || document.getElementById('sheet-body'),
         mainView: document.getElementById('view-main')
     };
 }
@@ -67,9 +69,8 @@ function readSafeAreaBottom(sheet) {
 }
 
 function isWizardSheetMode() {
-    if (!isSheetMode()) return false;
-    const active = getActiveViewElement();
-    return active?.dataset?.sheetFit === 'true' && !globalThis.directionsState?.mapPickExplicit;
+    // Eliminamos el modal flotante centrado en mobile: el mapa queda siempre protagonista y la hoja es arrastrable abajo.
+    return false;
 }
 
 function positionWizardModal() {
@@ -154,7 +155,18 @@ function setWizardInputFocused(focused, inputEl = null, { immediate = false } = 
     layoutState.wizardBlurTimer = setTimeout(clearFocus, 160);
 }
 
-// peek = arrastre + encabezado + el bloque marcado con data-peek-end de la vista activa.
+function measureDirectionsTopBarHeight() {
+    const dirBar = document.getElementById('directions-top-bar');
+    const root = document.documentElement;
+    if (!dirBar || dirBar.hidden) {
+        root.style.setProperty('--dir-top-bar-h', '0px');
+        return 0;
+    }
+    const h = Math.round(dirBar.getBoundingClientRect().height || 0);
+    root.style.setProperty('--dir-top-bar-h', `${h}px`);
+    return h;
+}
+
 function measureSheetHeights() {
     const { sheet, body } = getSheetElements();
     if (!sheet || !body) return;
@@ -165,22 +177,16 @@ function measureSheetHeights() {
     const peekEndBottom = peekEnd
         ? peekEnd.getBoundingClientRect().bottom - body.getBoundingClientRect().top + body.scrollTop
         : 0;
-    const peek = Math.min(full, Math.round(bodyTop + peekEndBottom + 12 + readSafeAreaBottom(sheet)));
-    if (isWizardSheetMode() && activeView) {
-        let contentBottom = activeView.offsetHeight;
-        const sugg = document.getElementById('directions-suggestions');
-        if (sugg && !sugg.hidden && activeView.contains(sugg)) {
-            const suggBottom = sugg.getBoundingClientRect().bottom - body.getBoundingClientRect().top + body.scrollTop;
-            contentBottom = Math.max(contentBottom, suggBottom + 12);
-        }
-        const fit = Math.min(
-            full,
-            Math.max(peek, Math.round(bodyTop + contentBottom + 18 + readSafeAreaBottom(sheet)))
-        );
-        layoutState.heights = { peek, half: fit, full };
+    const safeBottom = readSafeAreaBottom(sheet);
+    const minPeek = layoutState.view === 'directions' ? 96 : (layoutState.view === 'place' ? 148 : 88);
+    const peek = Math.min(full, Math.max(minPeek, Math.round(bodyTop + peekEndBottom + 14 + safeBottom)));
+    if (layoutState.view === 'place') {
+        const placeH = Math.min(full, Math.max(peek, Math.round(bodyTop + (activeView?.offsetHeight || 140) + 20 + safeBottom)));
+        layoutState.heights = { peek: placeH, half: placeH, full: placeH };
         return;
     }
-    const half = Math.min(full, Math.max(peek + 120, Math.round(globalThis.innerHeight * 0.52)));
+    const halfRatio = layoutState.view === 'directions' ? 0.44 : 0.52;
+    const half = Math.min(full, Math.max(peek + 90, Math.round(globalThis.innerHeight * halfRatio)));
     layoutState.heights = { peek, half, full };
 }
 
@@ -196,11 +202,11 @@ function applySheetOffset(offset) {
     sheet.style.setProperty('--sheet-offset', `${Math.round(offset)}px`);
 }
 
-// Lo que tapa la hoja ya asentada (no durante el arrastre): margen inferior de controles del mapa.
 function applySheetInsets() {
     const root = document.documentElement;
     const { sheet } = getSheetElements();
-    if (!isSheetMode() || isWizardSheetMode()) {
+    measureDirectionsTopBarHeight();
+    if (!isSheetMode() || layoutState.view === 'main') {
         root.style.setProperty('--map-inset-bottom', '0px');
         sheet?.style.setProperty('--sheet-hidden', '0px');
         if (!isSheetMode()) sheet?.style.removeProperty('--sheet-hidden');
@@ -209,14 +215,20 @@ function applySheetInsets() {
     const visible = layoutState.heights[layoutState.sheetState] || 0;
     const inset = Math.min(visible, layoutState.heights.half || visible);
     root.style.setProperty('--map-inset-bottom', `${Math.round(inset)}px`);
-    // El contenido que queda debajo del borde de la pantalla se puede scrollear hasta verlo.
     sheet?.style.setProperty('--sheet-hidden', `${Math.round(getSheetOffsetFor(layoutState.sheetState))}px`);
 }
 
 function getMapObscuredInsets() {
-    if (!isSheetMode() || isWizardSheetMode()) return { top: 0, bottom: 0 };
+    const topEl = layoutState.view === 'directions'
+        ? document.getElementById('directions-top-bar')
+        : document.getElementById('top-shell');
+    const topRect = topEl && !topEl.hidden && topEl.dataset?.hidden !== 'true'
+        ? topEl.getBoundingClientRect()
+        : null;
+    const topInset = isSheetMode() && topRect ? Math.round(Math.max(0, topRect.bottom)) : (topRect ? 68 : 0);
+    if (!isSheetMode() || layoutState.view === 'main') return { top: topInset, bottom: 0 };
     const visible = layoutState.heights[layoutState.sheetState] || 0;
-    return { top: 0, bottom: Math.min(visible, layoutState.heights.half || visible) };
+    return { top: topInset, bottom: Math.min(visible, layoutState.heights.half || visible) };
 }
 
 // Centro a usar para que `latLng` quede en el medio de la parte visible del mapa (no bajo la hoja).
@@ -239,7 +251,7 @@ function getVisibleViewCenter() {
 
 function syncSheetA11y() {
     const { handle, content, sheet } = getSheetElements();
-    const collapsed = isSheetMode() && layoutState.sheetState === 'peek';
+    const collapsed = isSheetMode() && layoutState.sheetState === 'peek' && layoutState.view !== 'place';
     if (sheet) {
         sheet.dataset.sheetState = layoutState.sheetState;
         sheet.dataset.wizard = String(isWizardSheetMode());
@@ -455,18 +467,37 @@ function syncSheetViews() {
     SHEET_VIEWS.forEach(view => {
         const panel = document.getElementById(view.panelId);
         if (panel) panel.inert = view.name !== nextView;
-        if (typeof setDashboardActionActive === 'function' && view.name === 'live') {
-            setDashboardActionActive(view.name, view.name === nextView);
-        }
     });
-    if (nextView === layoutState.view) return;
+
+    const topShell = document.getElementById('top-shell');
+    const dirBar = document.getElementById('directions-top-bar');
+    const isDirections = nextView === 'directions';
+    if (topShell) {
+        topShell.dataset.hidden = String(isDirections);
+        topShell.inert = isDirections;
+    }
+    if (dirBar) {
+        dirBar.hidden = !isDirections;
+        dirBar.inert = !isDirections;
+    }
+    if (document.body?.dataset) {
+        document.body.dataset.appView = nextView;
+    }
+
+    if (nextView === layoutState.view) {
+        measureDirectionsTopBarHeight();
+        return;
+    }
 
     const previous = SHEET_VIEWS.find(view => view.name === layoutState.view);
     const previousPanel = previous ? document.getElementById(previous.panelId) : mainView;
     const focusWasInsidePrevious = !!previousPanel && document.activeElement !== document.body && previousPanel.contains(document.activeElement);
     const focusWasInOpener = !!openView?.openerId && document.activeElement?.id === openView.openerId;
     layoutState.view = nextView;
-    if (sheet) sheet.dataset.view = nextView;
+    if (sheet) {
+        sheet.dataset.view = nextView;
+        sheet.inert = nextView === 'main';
+    }
     if (mainView) {
         mainView.classList.toggle('is-open', nextView === 'main');
         mainView.inert = nextView !== 'main';
@@ -480,12 +511,27 @@ function syncSheetViews() {
             else focusAppHome();
         }
     } else {
-        expandSheetIfCollapsed();
+        if (isSheetMode()) {
+            layoutState.sheetState = nextView === 'place' ? 'peek' : 'half';
+        } else if (layoutState.panelMinimized) {
+            layoutState.panelMinimized = false;
+            syncPanelMinimized();
+        }
         if (focusWasInsidePrevious || focusWasInOpener) {
-            document.querySelector(`#${openView.panelId} .back-btn`)?.focus({ preventScroll: true });
+            if (nextView === 'directions') {
+                const targetInput = !globalThis.directionsState?.origin
+                    ? document.getElementById('directions-origin')
+                    : document.getElementById('directions-dest');
+                targetInput?.focus?.({ preventScroll: true });
+            } else {
+                document.querySelector(`#${openView.panelId} .back-btn, #${openView.panelId} #place-close`)?.focus({ preventScroll: true });
+            }
         }
     }
-    requestAnimationFrame(() => setSheetState(layoutState.sheetState, { silent: true }));
+    requestAnimationFrame(() => {
+        measureDirectionsTopBarHeight();
+        setSheetState(layoutState.sheetState, { silent: true });
+    });
 }
 
 const LIVE_TYPE_LABELS = {
@@ -512,9 +558,11 @@ function updateSearchSummary() {
 }
 
 async function closeActiveSubViews(exceptName = '') {
-    if (exceptName !== 'live') {
-        document.getElementById('live-panel')?.classList.remove('is-open');
-        if (typeof setDashboardActionActive === 'function') setDashboardActionActive('live', false);
+    if (exceptName !== 'place' && typeof closePlaceCard === 'function' && document.getElementById('place-panel')?.classList.contains('is-open')) {
+        closePlaceCard();
+    }
+    if (exceptName !== 'favorites' && typeof closeFavoritesPanel === 'function' && document.getElementById('favorites-panel')?.classList.contains('is-open')) {
+        closeFavoritesPanel();
     }
     if (exceptName !== 'directions' && typeof closeDirectionsPanel === 'function' && document.getElementById('directions-panel')?.classList.contains('is-open')) {
         closeDirectionsPanel();
@@ -528,12 +576,10 @@ async function closeActiveSubViews(exceptName = '') {
 }
 
 async function toggleLivePanel() {
-    const panel = document.getElementById('live-panel');
-    if (!panel) return;
-    const willOpen = !panel.classList.contains('is-open');
-    if (willOpen) await closeActiveSubViews('live');
-    panel.classList.toggle('is-open', willOpen);
-    if (typeof setDashboardActionActive === 'function') setDashboardActionActive('live', willOpen);
+    // En la nueva UX estilo Google Maps las capas y el buscador ya flotan directo sobre el mapa:
+    // cerrar subvistas y enfocar el buscador universal.
+    await closeActiveSubViews('');
+    document.getElementById('search')?.focus({ preventScroll: true });
 }
 
 function setupSheetViews() {
@@ -676,12 +722,14 @@ function renderMapStatusTime() {
 
 // Sin aria-live: se reescribe en cada render/tick. Los cambios de estado los anuncia #status-text.
 function renderMapStatusCount() {
-    const { statusCount, statusHiddenByZoom, nearbyCount, nearbyLoading, directionsContext } = layoutState;
+    const { statusCount, statusHiddenByZoom, nearbyCount, nearbyLoading, directionsContext, offscreenBuses } = layoutState;
     let text;
     if (nearbyCount !== null) {
         text = nearbyLoading && nearbyCount === 0 ? 'Buscando cerca…' : `${mapStatusNumberFormat.format(nearbyCount)} cerca`;
     } else if (directionsContext) {
         text = directionsContext;
+    } else if (offscreenBuses && offscreenBuses.total > 0 && offscreenBuses.inView === 0) {
+        text = `0 acá · ${mapStatusNumberFormat.format(offscreenBuses.total)} en otra zona`;
     } else {
         const countText = `${mapStatusNumberFormat.format(statusCount || 0)} en vista`;
         text = countText;
@@ -690,6 +738,37 @@ function renderMapStatusCount() {
     setTextIfChanged(document.getElementById('unit-count'), text);
     const hint = document.getElementById('map-hint');
     if (hint) hint.hidden = !(statusHiddenByZoom && nearbyCount === null && !directionsContext);
+
+    const offPill = document.getElementById('map-offscreen-pill');
+    const offText = document.getElementById('map-offscreen-pill-text');
+    const showOffPill = Boolean(
+        offscreenBuses && offscreenBuses.total > 0 && offscreenBuses.inView === 0
+        && nearbyCount === null && !directionsContext
+    );
+    if (offPill) offPill.hidden = !showOffPill;
+    if (offText && showOffPill) {
+        const label = offscreenBuses.query ? ` del ${offscreenBuses.query}` : '';
+        offText.textContent = `0 acá · ${mapStatusNumberFormat.format(offscreenBuses.total)}${label} en otra zona`;
+    }
+}
+
+function setMapStatusOffscreenBuses(info) {
+    layoutState.offscreenBuses = info && Number(info.total) > 0 ? info : null;
+    renderMapStatusCount();
+}
+
+function fitMapToFilteredBuses() {
+    const coords = layoutState.offscreenBuses?.coords;
+    if (!Array.isArray(coords) || coords.length === 0 || typeof map === 'undefined' || !map) return;
+    if (coords.length === 1) {
+        map.setView(coords[0], 15, { animate: true });
+        return;
+    }
+    if (typeof fitMapToPoints === 'function') {
+        fitMapToPoints(coords);
+    } else if (typeof L?.latLngBounds === 'function') {
+        map.fitBounds(L.latLngBounds(coords), { padding: [48, 48], maxZoom: 14 });
+    }
 }
 
 function setMapStatusDirectionsContext(text) {
@@ -839,14 +918,13 @@ function setupSheet() {
     globalThis.visualViewport?.addEventListener?.('resize', scheduleLayoutRefresh);
     globalThis.visualViewport?.addEventListener?.('scroll', scheduleLayoutRefresh);
 
-    const directionsPanel = document.getElementById('directions-panel');
-    if (directionsPanel && typeof ResizeObserver === 'function') {
-        let wizardFrame = 0;
+    const dirTopBar = document.getElementById('directions-top-bar');
+    if (dirTopBar && typeof ResizeObserver === 'function') {
+        let barFrame = 0;
         new ResizeObserver(() => {
-            if (!isWizardSheetMode()) return;
-            cancelAnimationFrame(wizardFrame);
-            wizardFrame = requestAnimationFrame(positionWizardModal);
-        }).observe(directionsPanel);
+            cancelAnimationFrame(barFrame);
+            barFrame = requestAnimationFrame(measureDirectionsTopBarHeight);
+        }).observe(dirTopBar);
     }
 
     document.fonts?.ready?.then(applyLayoutMode).catch(() => {});
@@ -869,6 +947,9 @@ globalThis.getVisibleMapCenter = getVisibleMapCenter;
 globalThis.getVisibleViewCenter = getVisibleViewCenter;
 globalThis.focusAppHome = focusAppHome;
 globalThis.setMapStatusCount = setMapStatusCount;
+globalThis.setMapStatusOffscreenBuses = setMapStatusOffscreenBuses;
+globalThis.fitMapToFilteredBuses = fitMapToFilteredBuses;
+globalThis.measureDirectionsTopBarHeight = measureDirectionsTopBarHeight;
 globalThis.setMapStatusNearbyCount = setMapStatusNearbyCount;
 globalThis.setMapStatusDirectionsContext = setMapStatusDirectionsContext;
 globalThis.setMapStatusUpdated = setMapStatusUpdated;
@@ -886,5 +967,5 @@ globalThis.updateSearchSummary = updateSearchSummary;
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initLayout);
 else initLayout();
 
-Object.assign(globalThis, { isSheetMode, isWizardSheetMode, getSheetElements, getActiveViewElement, readSafeAreaTop, readSafeAreaBottom, positionWizardModal, ensureWizardInputVisible, setWizardInputFocused, measureSheetHeights, getSheetOffsetFor, applySheetOffset, applySheetInsets, getMapObscuredInsets, getVisibleMapCenter, getVisibleViewCenter, syncSheetA11y, syncPanelMinimized, toggleDesktopPanel, setSheetState, remeasureSheet, stepSheetState, togglePanel, expandSheetIfCollapsed, resetSheetDrag, isSheetDragExcluded, onSheetPointerDown, onSheetPointerMove, pickSheetSnap, onSheetPointerUp, onSheetHandleKeyDown, getFocusHomeTarget, focusAppHome, isFocusLost, syncSheetViews, updateLiveSummary, updateSearchSummary, closeActiveSubViews, toggleLivePanel, setupSheetViews, getAppMenuItems, isAppMenuOpen, constrainAppMenuToViewport, openAppMenu, closeAppMenu, moveAppMenuFocus, setupAppMenu, formatRelativeUpdate, setTextIfChanged, renderMapStatusTime, renderMapStatusCount, setMapStatusDirectionsContext, setMapStatusCount, setMapStatusNearbyCount, getLastDataUpdateAt, setMapStatusUpdated, setupMapStatusTicker, setupRadioGroupKeyboard, setRadioGroupValue, applyLayoutMode, setupMapResizeObserver, setupSheet, initLayout, SHEET_MEDIA_QUERY, SHEET_STATES, SHEET_DRAG_THRESHOLD_PX, SHEET_FLING_VELOCITY, MAP_STATUS_TICK_MS, SHEET_VIEWS, layoutState, LIVE_TYPE_LABELS, mapStatusNumberFormat });
-export { isSheetMode, isWizardSheetMode, getSheetElements, getActiveViewElement, readSafeAreaTop, readSafeAreaBottom, positionWizardModal, ensureWizardInputVisible, setWizardInputFocused, measureSheetHeights, getSheetOffsetFor, applySheetOffset, applySheetInsets, getMapObscuredInsets, getVisibleMapCenter, getVisibleViewCenter, syncSheetA11y, syncPanelMinimized, toggleDesktopPanel, setSheetState, remeasureSheet, stepSheetState, togglePanel, expandSheetIfCollapsed, resetSheetDrag, isSheetDragExcluded, onSheetPointerDown, onSheetPointerMove, pickSheetSnap, onSheetPointerUp, onSheetHandleKeyDown, getFocusHomeTarget, focusAppHome, isFocusLost, syncSheetViews, updateLiveSummary, updateSearchSummary, closeActiveSubViews, toggleLivePanel, setupSheetViews, getAppMenuItems, isAppMenuOpen, constrainAppMenuToViewport, openAppMenu, closeAppMenu, moveAppMenuFocus, setupAppMenu, formatRelativeUpdate, setTextIfChanged, renderMapStatusTime, renderMapStatusCount, setMapStatusDirectionsContext, setMapStatusCount, setMapStatusNearbyCount, getLastDataUpdateAt, setMapStatusUpdated, setupMapStatusTicker, setupRadioGroupKeyboard, setRadioGroupValue, applyLayoutMode, setupMapResizeObserver, setupSheet, initLayout, SHEET_MEDIA_QUERY, SHEET_STATES, SHEET_DRAG_THRESHOLD_PX, SHEET_FLING_VELOCITY, MAP_STATUS_TICK_MS, SHEET_VIEWS, layoutState, LIVE_TYPE_LABELS, mapStatusNumberFormat };
+Object.assign(globalThis, { isSheetMode, isWizardSheetMode, getSheetElements, getActiveViewElement, readSafeAreaTop, readSafeAreaBottom, positionWizardModal, ensureWizardInputVisible, setWizardInputFocused, measureDirectionsTopBarHeight, measureSheetHeights, getSheetOffsetFor, applySheetOffset, applySheetInsets, getMapObscuredInsets, getVisibleMapCenter, getVisibleViewCenter, syncSheetA11y, syncPanelMinimized, toggleDesktopPanel, setSheetState, remeasureSheet, stepSheetState, togglePanel, expandSheetIfCollapsed, resetSheetDrag, isSheetDragExcluded, onSheetPointerDown, onSheetPointerMove, pickSheetSnap, onSheetPointerUp, onSheetHandleKeyDown, getFocusHomeTarget, focusAppHome, isFocusLost, syncSheetViews, updateLiveSummary, updateSearchSummary, closeActiveSubViews, toggleLivePanel, setupSheetViews, getAppMenuItems, isAppMenuOpen, constrainAppMenuToViewport, openAppMenu, closeAppMenu, moveAppMenuFocus, setupAppMenu, formatRelativeUpdate, setTextIfChanged, renderMapStatusTime, renderMapStatusCount, setMapStatusDirectionsContext, setMapStatusCount, setMapStatusOffscreenBuses, fitMapToFilteredBuses, setMapStatusNearbyCount, getLastDataUpdateAt, setMapStatusUpdated, setupMapStatusTicker, setupRadioGroupKeyboard, setRadioGroupValue, applyLayoutMode, setupMapResizeObserver, setupSheet, initLayout, SHEET_MEDIA_QUERY, SHEET_STATES, SHEET_DRAG_THRESHOLD_PX, SHEET_FLING_VELOCITY, MAP_STATUS_TICK_MS, SHEET_VIEWS, layoutState, LIVE_TYPE_LABELS, mapStatusNumberFormat });
+export { isSheetMode, isWizardSheetMode, getSheetElements, getActiveViewElement, readSafeAreaTop, readSafeAreaBottom, positionWizardModal, ensureWizardInputVisible, setWizardInputFocused, measureDirectionsTopBarHeight, measureSheetHeights, getSheetOffsetFor, applySheetOffset, applySheetInsets, getMapObscuredInsets, getVisibleMapCenter, getVisibleViewCenter, syncSheetA11y, syncPanelMinimized, toggleDesktopPanel, setSheetState, remeasureSheet, stepSheetState, togglePanel, expandSheetIfCollapsed, resetSheetDrag, isSheetDragExcluded, onSheetPointerDown, onSheetPointerMove, pickSheetSnap, onSheetPointerUp, onSheetHandleKeyDown, getFocusHomeTarget, focusAppHome, isFocusLost, syncSheetViews, updateLiveSummary, updateSearchSummary, closeActiveSubViews, toggleLivePanel, setupSheetViews, getAppMenuItems, isAppMenuOpen, constrainAppMenuToViewport, openAppMenu, closeAppMenu, moveAppMenuFocus, setupAppMenu, formatRelativeUpdate, setTextIfChanged, renderMapStatusTime, renderMapStatusCount, setMapStatusDirectionsContext, setMapStatusCount, setMapStatusOffscreenBuses, fitMapToFilteredBuses, setMapStatusNearbyCount, getLastDataUpdateAt, setMapStatusUpdated, setupMapStatusTicker, setupRadioGroupKeyboard, setRadioGroupValue, applyLayoutMode, setupMapResizeObserver, setupSheet, initLayout, SHEET_MEDIA_QUERY, SHEET_STATES, SHEET_DRAG_THRESHOLD_PX, SHEET_FLING_VELOCITY, MAP_STATUS_TICK_MS, SHEET_VIEWS, layoutState, LIVE_TYPE_LABELS, mapStatusNumberFormat };

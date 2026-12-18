@@ -15,16 +15,23 @@ const SEARCH_GROUPS = [
     { type: 'bus', label: 'Colectivos' },
     { type: 'subte', label: 'Subte' },
     { type: 'train', label: 'Trenes' },
-    { type: 'bike', label: 'Ecobici' }
+    { type: 'bike', label: 'Ecobici' },
+    { type: 'place', label: 'Lugares y direcciones' }
 ];
 // "línea 60", "subte a", "tren mitre": el prefijo no forma parte del nombre buscado.
 const SEARCH_PREFIX_PATTERN = /^(?:linea|colectivo|bondi|subte|tren|estacion|ecobici)\s+/;
+const SEARCH_STREET_ADDRESS_PATTERN = /[a-záéíóúñ]{2,}.*\d+/i;
 
 const searchState = {
     committed: '',
     entries: [],
     activeIndex: -1,
     debounceTimer: 0,
+    placeDebounceTimer: 0,
+    placeAbortController: null,
+    placeRequestId: 0,
+    selectedPlace: null,
+    placeMarker: null,
     preloadPromise: null,
     staticLines: null,
     liveText: ''
@@ -320,6 +327,7 @@ const compareSearchEntries = (a, b) => (b.score - a.score) || (a.label.length - 
 function buildSearchSuggestions(value) {
     const query = parseSearchQuery(value);
     if (!query.text) return [];
+    const transitGroups = SEARCH_GROUPS.filter(g => g.type !== 'place');
     const byType = {
         bus: collectBusLineEntries(query),
         subte: collectSubteEntries(query),
@@ -327,20 +335,86 @@ function buildSearchSuggestions(value) {
         bike: collectBikeEntries(query)
     };
     Object.values(byType).forEach(list => list.sort(compareSearchEntries));
-    const taken = Object.fromEntries(SEARCH_GROUPS.map(group => [group.type, Math.min(SEARCH_GROUP_MAX, byType[group.type].length)]));
+    const taken = Object.fromEntries(transitGroups.map(group => [group.type, Math.min(SEARCH_GROUP_MAX, byType[group.type].length)]));
     let total = Object.values(taken).reduce((sum, count) => sum + count, 0);
-    for (const group of SEARCH_GROUPS) {
+    for (const group of transitGroups) {
         while (total < SEARCH_MAX_RESULTS && taken[group.type] < byType[group.type].length) {
             taken[group.type] += 1;
             total += 1;
         }
     }
     while (total > SEARCH_MAX_RESULTS) {
-        const largest = SEARCH_GROUPS.reduce((best, group) => (taken[group.type] > taken[best.type] ? group : best), SEARCH_GROUPS[0]);
+        const largest = transitGroups.reduce((best, group) => (taken[group.type] > taken[best.type] ? group : best), transitGroups[0]);
         taken[largest.type] -= 1;
         total -= 1;
     }
-    return SEARCH_GROUPS.flatMap(group => byType[group.type].slice(0, taken[group.type]));
+    return transitGroups.flatMap(group => byType[group.type].slice(0, taken[group.type]));
+}
+
+function shouldFetchUniversalPlaces(rawValue, localEntries) {
+    const trimmed = String(rawValue || '').trim();
+    if (trimmed.length < 4) return false;
+    if (!/[a-záéíóúñ]/i.test(trimmed)) return false;
+    if (SEARCH_BUS_LINE_PATTERN.test(trimmed.replace(/^(?:l[ií]nea|colectivo|bondi)\s+/i, ''))) return false;
+    if (SEARCH_STREET_ADDRESS_PATTERN.test(trimmed)) return true;
+    return !Array.isArray(localEntries) || localEntries.length === 0;
+}
+
+function cancelUniversalPlaceSearch() {
+    clearTimeout(searchState.placeDebounceTimer);
+    searchState.placeDebounceTimer = 0;
+    searchState.placeAbortController?.abort();
+    searchState.placeAbortController = null;
+    searchState.placeRequestId += 1;
+}
+
+function scheduleUniversalPlaceSearch(rawValue, localEntries) {
+    cancelUniversalPlaceSearch();
+    if (!shouldFetchUniversalPlaces(rawValue, localEntries)) return;
+    if (typeof searchUsigLocations !== 'function' && typeof searchPhotonLocations !== 'function') return;
+
+    const reqId = ++searchState.placeRequestId;
+    searchState.placeDebounceTimer = setTimeout(async () => {
+        const { input } = getSearchElements();
+        if (!input || input.value.trim() !== rawValue.trim()) return;
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+        searchState.placeAbortController = controller;
+        try {
+            const [usigRes, photonRes] = await Promise.allSettled([
+                typeof searchUsigLocations === 'function' ? searchUsigLocations(rawValue, controller?.signal) : [],
+                typeof searchPhotonLocations === 'function' ? searchPhotonLocations(rawValue, controller?.signal) : []
+            ]);
+            if (reqId !== searchState.placeRequestId) return;
+            const currentVal = getSearchElements().input?.value || '';
+            if (currentVal.trim() !== rawValue.trim()) return;
+            const usigList = usigRes.status === 'fulfilled'
+                ? (Array.isArray(usigRes.value) ? usigRes.value : (Array.isArray(usigRes.value?.matches) ? usigRes.value.matches : []))
+                : [];
+            const photonList = photonRes.status === 'fulfilled'
+                ? (Array.isArray(photonRes.value) ? photonRes.value : (Array.isArray(photonRes.value?.matches) ? photonRes.value.matches : []))
+                : [];
+            const merged = typeof mergeGeocoderMatches === 'function'
+                ? mergeGeocoderMatches(usigList, photonList)
+                : [...usigList, ...photonList].slice(0, 5);
+            const placeEntries = merged.slice(0, 4).map((item, idx) => ({
+                kind: 'place',
+                type: 'place',
+                id: `place-${idx}-${item.lat}-${item.lon}`,
+                label: item.title,
+                meta: item.subtitle || 'Dirección / Lugar AMBA',
+                badge: '📍',
+                color: '#4f46e5',
+                lat: item.lat,
+                lon: item.lon
+            }));
+            if (placeEntries.length > 0) {
+                const combined = [...(localEntries || []).slice(0, 5), ...placeEntries];
+                renderSearchSuggestions(combined, currentVal, { skipPlaceFetch: true });
+            }
+        } catch {
+            // fallo silencioso de geocoder
+        }
+    }, 280);
 }
 
 // ─── Listbox ─────────────────────────────────────────────────────────────────
@@ -361,7 +435,7 @@ function buildSearchOptionHtml(entry, index) {
         </div>`;
 }
 
-function renderSearchSuggestions(entries, value) {
+function renderSearchSuggestions(entries, value, options = {}) {
     const { input, results } = getSearchElements();
     if (!input || !results) return;
     searchState.entries = entries;
@@ -380,10 +454,10 @@ function renderSearchSuggestions(entries, value) {
         results.innerHTML = SEARCH_GROUPS.map(group => {
             const groupEntries = entries.filter(entry => entry.type === group.type);
             if (groupEntries.length === 0) return '';
-            const options = groupEntries.map(entry => buildSearchOptionHtml(entry, index++)).join('');
+            const optionsHtml = groupEntries.map(entry => buildSearchOptionHtml(entry, index++)).join('');
             return `<div role="group" aria-labelledby="search-group-${group.type}" class="search-group">
                 <div role="presentation" id="search-group-${group.type}" class="search-group-label">${group.label}</div>
-                ${options}
+                ${optionsHtml}
             </div>`;
         }).join('');
     }
@@ -391,6 +465,9 @@ function renderSearchSuggestions(entries, value) {
     input.setAttribute('aria-expanded', 'true');
     fitSearchResultsToViewport();
     announceSearchCount(entries.length);
+    if (!options.skipPlaceFetch) {
+        scheduleUniversalPlaceSearch(value, entries);
+    }
 }
 
 function announceSearchCount(count) {
@@ -417,6 +494,7 @@ function fitSearchResultsToViewport() {
 function closeSearchSuggestions() {
     const { input, results } = getSearchElements();
     clearTimeout(searchState.debounceTimer);
+    cancelUniversalPlaceSearch();
     searchState.entries = [];
     searchState.activeIndex = -1;
     searchState.liveText = '';
@@ -624,10 +702,111 @@ async function focusSearchStation(entry) {
     return true;
 }
 
+function clearPlacePinMarker() {
+    if (searchState.placeMarker && typeof map !== 'undefined' && map && typeof map.removeLayer === 'function') {
+        try { map.removeLayer(searchState.placeMarker); } catch {}
+    }
+    searchState.placeMarker = null;
+}
+
+async function openPlaceCard(place) {
+    if (!place || !Number.isFinite(Number(place.lat)) || !Number.isFinite(Number(place.lon))) return false;
+    const lat = Number(place.lat);
+    const lon = Number(place.lon);
+    const label = String(place.label || place.title || 'Lugar elegido').trim();
+    const subtitle = String(place.meta || place.subtitle || 'AMBA').trim();
+
+    if (typeof closeActiveSubViews === 'function') await closeActiveSubViews('place');
+    searchState.selectedPlace = { lat, lon, label, subtitle };
+    setSearchValue(label);
+
+    const titleEl = document.getElementById('place-title');
+    const subEl = document.getElementById('place-subtitle');
+    if (titleEl) titleEl.textContent = label;
+    if (subEl) subEl.textContent = subtitle;
+
+    const panel = document.getElementById('place-panel');
+    if (panel) {
+        panel.classList.add('is-open');
+        panel.inert = false;
+    }
+    syncPlaceFavoriteButton();
+
+    clearPlacePinMarker();
+    if (typeof map !== 'undefined' && map && typeof L?.marker === 'function') {
+        searchState.placeMarker = L.marker([lat, lon], {
+            zIndexOffset: 430,
+            icon: L.divIcon({
+                className: 'directions-pin-dest',
+                html: '<div class="dir-map-pin is-dest"><span class="dir-map-pin-pulse"></span><span>📍</span></div>',
+                iconSize: [32, 32],
+                iconAnchor: [16, 16]
+            })
+        }).addTo(map);
+        const zoom = Math.max(Math.round(map.getZoom()), 15);
+        moveMapTo(map, getVisibleMapCenter([lat, lon], zoom), zoom, { animate: true, duration: 0.7 });
+    }
+    return true;
+}
+
+function closePlaceCard() {
+    searchState.selectedPlace = null;
+    clearPlacePinMarker();
+    const panel = document.getElementById('place-panel');
+    if (panel) {
+        panel.classList.remove('is-open');
+        panel.inert = true;
+    }
+}
+
+function syncPlaceFavoriteButton() {
+    const btn = document.getElementById('place-fav-btn');
+    if (!btn) return;
+    const place = searchState.selectedPlace;
+    const target = place && typeof getPlaceFavoriteTarget === 'function' ? getPlaceFavoriteTarget(place) : null;
+    const saved = !!(target && typeof isFavorite === 'function' && isFavorite(target));
+    btn.setAttribute('aria-pressed', String(saved));
+    btn.title = saved ? 'Quitar de favoritos' : 'Guardar en favoritos';
+    btn.setAttribute('aria-label', saved ? 'Quitar lugar de favoritos' : 'Guardar lugar en favoritos');
+}
+
+function toggleSelectedPlaceFavorite() {
+    const place = searchState.selectedPlace;
+    if (!place || typeof getPlaceFavoriteTarget !== 'function' || typeof toggleFavorite !== 'function') return;
+    const target = getPlaceFavoriteTarget(place);
+    if (target) toggleFavorite(target);
+}
+
+function startDirectionsToSelectedPlace() {
+    const place = searchState.selectedPlace;
+    closePlaceCard();
+    if (!place || typeof openDirectionsPanel !== 'function') return;
+    openDirectionsPanel({
+        intent: 'directions',
+        destination: { lat: place.lat, lon: place.lon, label: place.label }
+    });
+}
+
+function openNearbyAtSelectedPlace() {
+    const place = searchState.selectedPlace;
+    closePlaceCard();
+    if (!place || typeof map === 'undefined' || !map) return;
+    map.setView([place.lat, place.lon], 16, { animate: true });
+    if (typeof toggleNearbyPanel === 'function') {
+        toggleNearbyPanel().then(() => {
+            if (typeof searchNearbyInMapArea === 'function') searchNearbyInMapArea();
+        }).catch(() => {});
+    }
+}
+
 // Punto de entrada común para sugerencias, favoritos y links compartidos.
 async function openSearchTarget(entry) {
     if (!entry || !map) return false;
     closeSearchSuggestions();
+    if (entry.kind === 'place') {
+        return openPlaceCard(entry);
+    }
+    closePlaceCard();
     const result = entry.kind === 'line' ? await selectSearchLine(entry) : await focusSearchStation(entry);
     if (typeof scheduleUrlStateWrite === 'function') scheduleUrlStateWrite();
     return result;
@@ -703,7 +882,6 @@ function handleSearchInput() {
         searchState.committed = '';
     }
     syncSearchClearButton();
-    if (typeof isSheetMode === 'function' && isSheetMode() && getSheetState() !== 'full') setSheetState('full', { silent: true });
     if (!input.value.trim()) {
         closeSearchSuggestions();
     } else {
@@ -715,7 +893,6 @@ function handleSearchInput() {
 function handleSearchFocus() {
     const { input } = getSearchElements();
     preloadSearchSources();
-    if (typeof isSheetMode === 'function' && isSheetMode() && getSheetState() !== 'full') setSheetState('full', { silent: true });
     if (input?.value.trim()) updateSearchSuggestions();
 }
 
@@ -763,6 +940,12 @@ globalThis.buildSearchSuggestions = buildSearchSuggestions;
 globalThis.parseSearchQuery = parseSearchQuery;
 globalThis.getBikeStationSearchName = getBikeStationSearchName;
 globalThis.refreshOpenSearchSuggestions = refreshOpenSearchSuggestions;
+globalThis.openPlaceCard = openPlaceCard;
+globalThis.closePlaceCard = closePlaceCard;
+globalThis.syncPlaceFavoriteButton = syncPlaceFavoriteButton;
+globalThis.toggleSelectedPlaceFavorite = toggleSelectedPlaceFavorite;
+globalThis.startDirectionsToSelectedPlace = startDirectionsToSelectedPlace;
+globalThis.openNearbyAtSelectedPlace = openNearbyAtSelectedPlace;
 
-Object.assign(globalThis, { getCommittedSearchQuery, getSearchElements, extractBusLineLabels, loadSearchFallbackBusLines, loadSearchStaticLines, preloadSearchSources, parseSearchQuery, scoreSearchName, scoreSearchLine, collectBusLineEntries, makeSubteStationEntry, collectSubteEntries, getTrainLineLabel, makeTrainStationEntry, collectTrainEntries, getBikeStationSource, makeBikeStationEntry, getBikeStationSearchName, collectBikeEntries, buildSearchSuggestions, buildSearchOptionHtml, renderSearchSuggestions, announceSearchCount, fitSearchResultsToViewport, closeSearchSuggestions, isSearchOpen, setSearchActiveIndex, updateSearchSuggestions, refreshOpenSearchSuggestions, scheduleSearchSuggestions, syncSearchClearButton, collapseSheetToMap, ensureSearchTypeActive, setSearchValue, fitMapToPoints, getStaticLinePoints, selectSearchLine, findSearchStationEntry, getStationMarkerStore, moveMapAndWait, focusSearchStation, openSearchTarget, commitSearchText, clearSearch, handleSearchKeydown, handleSearchInput, handleSearchFocus, handleSearchResultsClick, handleSearchResultsPointerMove, initSearch, applySearchQueryFromUrl, SEARCH_MAX_RESULTS, SEARCH_GROUP_MAX, SEARCH_DEBOUNCE_MS, SEARCH_STATIC_LINES_MAX, SEARCH_STATION_ZOOM, SEARCH_GROUPS, SEARCH_PREFIX_PATTERN, searchState, SEARCH_BUS_LINE_PATTERN, BIKE_STATION_NUMBER_PREFIX, compareSearchEntries });
-export { getCommittedSearchQuery, getSearchElements, extractBusLineLabels, loadSearchFallbackBusLines, loadSearchStaticLines, preloadSearchSources, parseSearchQuery, scoreSearchName, scoreSearchLine, collectBusLineEntries, makeSubteStationEntry, collectSubteEntries, getTrainLineLabel, makeTrainStationEntry, collectTrainEntries, getBikeStationSource, makeBikeStationEntry, getBikeStationSearchName, collectBikeEntries, buildSearchSuggestions, buildSearchOptionHtml, renderSearchSuggestions, announceSearchCount, fitSearchResultsToViewport, closeSearchSuggestions, isSearchOpen, setSearchActiveIndex, updateSearchSuggestions, refreshOpenSearchSuggestions, scheduleSearchSuggestions, syncSearchClearButton, collapseSheetToMap, ensureSearchTypeActive, setSearchValue, fitMapToPoints, getStaticLinePoints, selectSearchLine, findSearchStationEntry, getStationMarkerStore, moveMapAndWait, focusSearchStation, openSearchTarget, commitSearchText, clearSearch, handleSearchKeydown, handleSearchInput, handleSearchFocus, handleSearchResultsClick, handleSearchResultsPointerMove, initSearch, applySearchQueryFromUrl, SEARCH_MAX_RESULTS, SEARCH_GROUP_MAX, SEARCH_DEBOUNCE_MS, SEARCH_STATIC_LINES_MAX, SEARCH_STATION_ZOOM, SEARCH_GROUPS, SEARCH_PREFIX_PATTERN, searchState, SEARCH_BUS_LINE_PATTERN, BIKE_STATION_NUMBER_PREFIX, compareSearchEntries };
+Object.assign(globalThis, { getCommittedSearchQuery, getSearchElements, extractBusLineLabels, loadSearchFallbackBusLines, loadSearchStaticLines, preloadSearchSources, parseSearchQuery, scoreSearchName, scoreSearchLine, collectBusLineEntries, makeSubteStationEntry, collectSubteEntries, getTrainLineLabel, makeTrainStationEntry, collectTrainEntries, getBikeStationSource, makeBikeStationEntry, getBikeStationSearchName, collectBikeEntries, buildSearchSuggestions, shouldFetchUniversalPlaces, cancelUniversalPlaceSearch, scheduleUniversalPlaceSearch, buildSearchOptionHtml, renderSearchSuggestions, announceSearchCount, fitSearchResultsToViewport, closeSearchSuggestions, isSearchOpen, setSearchActiveIndex, updateSearchSuggestions, refreshOpenSearchSuggestions, scheduleSearchSuggestions, syncSearchClearButton, collapseSheetToMap, ensureSearchTypeActive, setSearchValue, fitMapToPoints, getStaticLinePoints, selectSearchLine, findSearchStationEntry, getStationMarkerStore, moveMapAndWait, focusSearchStation, openPlaceCard, closePlaceCard, startDirectionsToSelectedPlace, openNearbyAtSelectedPlace, openSearchTarget, commitSearchText, clearSearch, handleSearchKeydown, handleSearchInput, handleSearchFocus, handleSearchResultsClick, handleSearchResultsPointerMove, initSearch, applySearchQueryFromUrl, SEARCH_MAX_RESULTS, SEARCH_GROUP_MAX, SEARCH_DEBOUNCE_MS, SEARCH_STATIC_LINES_MAX, SEARCH_STATION_ZOOM, SEARCH_GROUPS, SEARCH_PREFIX_PATTERN, searchState, SEARCH_BUS_LINE_PATTERN, BIKE_STATION_NUMBER_PREFIX, compareSearchEntries });
+export { getCommittedSearchQuery, getSearchElements, extractBusLineLabels, loadSearchFallbackBusLines, loadSearchStaticLines, preloadSearchSources, parseSearchQuery, scoreSearchName, scoreSearchLine, collectBusLineEntries, makeSubteStationEntry, collectSubteEntries, getTrainLineLabel, makeTrainStationEntry, collectTrainEntries, getBikeStationSource, makeBikeStationEntry, getBikeStationSearchName, collectBikeEntries, buildSearchSuggestions, shouldFetchUniversalPlaces, cancelUniversalPlaceSearch, scheduleUniversalPlaceSearch, buildSearchOptionHtml, renderSearchSuggestions, announceSearchCount, fitSearchResultsToViewport, closeSearchSuggestions, isSearchOpen, setSearchActiveIndex, updateSearchSuggestions, refreshOpenSearchSuggestions, scheduleSearchSuggestions, syncSearchClearButton, collapseSheetToMap, ensureSearchTypeActive, setSearchValue, fitMapToPoints, getStaticLinePoints, selectSearchLine, findSearchStationEntry, getStationMarkerStore, moveMapAndWait, focusSearchStation, openPlaceCard, closePlaceCard, startDirectionsToSelectedPlace, openNearbyAtSelectedPlace, openSearchTarget, commitSearchText, clearSearch, handleSearchKeydown, handleSearchInput, handleSearchFocus, handleSearchResultsClick, handleSearchResultsPointerMove, initSearch, applySearchQueryFromUrl, SEARCH_MAX_RESULTS, SEARCH_GROUP_MAX, SEARCH_DEBOUNCE_MS, SEARCH_STATIC_LINES_MAX, SEARCH_STATION_ZOOM, SEARCH_GROUPS, SEARCH_PREFIX_PATTERN, searchState, SEARCH_BUS_LINE_PATTERN, BIKE_STATION_NUMBER_PREFIX, compareSearchEntries };

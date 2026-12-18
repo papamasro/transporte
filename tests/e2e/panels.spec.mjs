@@ -20,7 +20,6 @@ test.describe('cercanos', () => {
         await openLivePanel(page);
         await page.locator('#t-subte').click();
         await expect.poll(() => pressedTypes(page)).toEqual(['bus', 'subte']);
-        await page.locator('#live-back').click();
 
         await page.locator('#action-nearby').click();
         const panel = page.locator('#nearby-panel');
@@ -38,17 +37,15 @@ test.describe('cercanos', () => {
         await expect(star).toHaveAttribute('aria-pressed', 'true');
         await expect(page.locator('#toast-region')).toContainText('en favoritos');
 
-        // Una sola superficie: la vista principal queda oculta e inert mientras cercanos está abierto.
-        await expect(page.locator('#view-main')).toHaveAttribute('inert', '');
-        await expect(page.locator('#view-main')).toBeHidden();
+        await expect(page.locator('#app-sheet')).toHaveAttribute('data-view', 'nearby');
 
         await page.locator('#nearby-back').click();
         await expect(panel).not.toHaveClass(/is-open/);
         await expect(panel).toHaveAttribute('inert', '');
-        await expect(page.locator('#view-main')).toBeVisible();
+        await expect(page.locator('#app-sheet')).toHaveAttribute('data-view', 'main');
         await expect(page.locator('#action-nearby')).toBeFocused();
         await expect(page.locator('#unit-count')).toHaveText(/en vista$/);
-        await expect(page.locator('#favorites-slot')).toHaveCount(0);
+        await expect(page.locator('#favorites-count-badge')).toHaveText('1');
         expect(await page.evaluate(() => JSON.parse(localStorage.getItem('radaramba.favorites-v1')).items)).toHaveLength(1);
         await expect.poll(() => pressedTypes(page)).toEqual(['bus', 'subte']);
         await expect(page.locator('.leaflet-marker-icon', { hasText: '🚇' }).first()).toBeVisible();
@@ -168,9 +165,10 @@ test.describe('alertas', () => {
         expect(mock.count('/colectivos/serviceAlertsJson')).toBe(1);
 
         await expect(container.locator('.alert-card')).toHaveCount(2);
-        await expect(page.locator('#view-main')).toHaveAttribute('inert', '');
+        await expect(page.locator('#app-sheet')).toHaveAttribute('data-view', 'alerts');
         await page.locator('#alerts-back').click();
         await expect(panel).not.toHaveClass(/is-open/);
+        await expect(page.locator('#app-sheet')).toHaveAttribute('data-view', 'main');
         await expect(page.locator('#action-alerts')).toBeFocused();
     });
 

@@ -1134,8 +1134,8 @@ test('computeDirectionsRoutes limita los resultados a las 3 mejores opciones y a
         { lat: -34.602, lon: -58.385, label: 'Origen' },
         { lat: -34.584, lon: -58.385, label: 'Destino' }
     );
-    assert.equal(routes.length, 3);
-    assert.deepEqual([...routes.map(r => r.title)], ['Línea 39E', 'Línea 60A', 'Línea 152A']);
+    assert.ok(routes.length >= 4 && routes.length <= 12);
+    assert.deepEqual([...routes.slice(0, 4).map(r => r.title)], ['Línea 39E', 'Línea 60A', 'Línea 152A', 'Línea 12A']);
 
     const timing = app.computeRouteDepartureTiming(routes[0], nowMs);
     assert.equal(timing.source, 'gps');
@@ -1192,22 +1192,21 @@ test('flujo guiado: dónde estás -> qué querés hacer -> a dónde vas -> cuán
     assert.equal(mockElements.get('directions-stage-destination').hidden, true);
     assert.equal(mockElements.get('directions-stage-walk').hidden, false);
 
-    // Pregunta 4: elegir cuánto caminar busca opciones enseguida
+    // Al elegir cuánto caminar con A y B listos calcula opciones, abre la 1ª en acordeón y mantiene la lista visible
     app.chooseDirectionsWalkBlocks(20);
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(app.directionsState.walkBlocks, 20);
-    assert.equal(app.directionsState.step, 'options');
-    assert.equal(app.directionsState.selectedRouteIndex, null);
-    assert.equal(app._directionsActiveTransit, null);
-    assert.ok(app.directionsState.routes.length >= 1 && app.directionsState.routes.length <= 3);
-    assert.match(mockElements.get('directions-results').innerHTML, /Ver recorrido en el mapa/);
-
-    // Elegir una opción: pasa al recorrido y muestra el detalle paso a paso
-    app.selectDirectionsRoute(0);
     assert.equal(app.directionsState.step, 'route');
     assert.equal(app.directionsState.selectedRouteIndex, 0);
-    assert.match(mockElements.get('directions-results').innerHTML, /dir-route-detail/);
+    assert.ok(app.directionsState.routes.length >= 1 && app.directionsState.routes.length <= 12);
+    assert.match(mockElements.get('directions-results').innerHTML, /dir-accordion-card/);
     assert.match(mockElements.get('directions-results').innerHTML, /dir-timeline/);
+
+    // Alternar comparación multi-ruta en el mapa
+    app.toggleDirectionsCompareRoute(0);
+    assert.equal(app.directionsState.comparedRouteIndices.has(0), true);
+    app.toggleDirectionsCompareRoute(0);
+    assert.equal(app.directionsState.comparedRouteIndices.has(0), false);
 
     // Volver a las opciones limpia la selección
     app.backToDirectionsOptions();
@@ -1215,21 +1214,9 @@ test('flujo guiado: dónde estás -> qué querés hacer -> a dónde vas -> cuán
     assert.equal(app.directionsState.selectedRouteIndex, null);
 });
 
-test('GPS preciso precarga servicios y avanza solo a elegir qué hacer, pero GPS aproximado espera confirmación', async () => {
-    const timers = [];
+test('GPS preciso precarga servicios y completa origen sin saltar pantallas; GPS aproximado avisa', async () => {
     const preloaded = [];
-    const fakeSetTimeout = (fn, ms) => {
-        const entry = { fn, ms, cleared: false };
-        timers.push(entry);
-        return entry;
-    };
-    const fakeClearTimeout = entry => {
-        if (entry) entry.cleared = true;
-    };
-
     const { app } = createDirectionsApp({}, {
-        setTimeout: fakeSetTimeout,
-        clearTimeout: fakeClearTimeout,
         fetchBusSnapshot: async () => { preloaded.push('bus'); return null; },
         updateBusCache: () => {},
         fetchNearbyBusStopsFromWorker: async () => { preloaded.push('nearbyStops'); return []; },
@@ -1242,17 +1229,10 @@ test('GPS preciso precarga servicios y avanza solo a elegir qué hacer, pero GPS
     app.requestDirectionsOriginGPS({ auto: true });
     await Promise.resolve();
     await Promise.resolve();
-    assert.equal(app.directionsState.step, 'origin');
+    assert.equal(app.directionsState.origin?.lat, -34.6037);
     assert.ok(preloaded.includes('bus') && preloaded.includes('nearbyStops'), 'precarga servicios apenas el GPS resuelve');
-    const advanceTimer = timers.find(t => t.ms === 900 && !t.cleared);
-    assert.ok(advanceTimer, 'programa avance automático tras GPS preciso');
-    advanceTimer.fn();
-    assert.equal(app.directionsState.step, 'intent');
 
-    const approxTimers = [];
     const { app: appApprox } = createDirectionsApp({}, {
-        setTimeout: (fn, ms) => { const e = { fn, ms }; approxTimers.push(e); return e; },
-        clearTimeout() {},
         acquireUserLocationOnce: () => ({
             cancel() {},
             promise: Promise.resolve({ ok: true, lat: -34.6037, lon: -58.3816, accuracy: 900, precision: 'approximate' })
@@ -1262,8 +1242,7 @@ test('GPS preciso precarga servicios y avanza solo a elegir qué hacer, pero GPS
     appApprox.requestDirectionsOriginGPS({ auto: false });
     await Promise.resolve();
     await Promise.resolve();
-    assert.equal(appApprox.directionsState.step, 'origin');
-    assert.equal(approxTimers.some(t => t.ms === 900), false, 'GPS aproximado no avanza solo');
+    assert.equal(appApprox.directionsState.originStatus.tone, 'warning');
 });
 
 test('autocomplete híbrido USIG + Photon encuentra calles y alturas exactas como freire 535 aunque Photon no las tenga', async () => {

@@ -11,6 +11,10 @@ const directionsState = {
     destination: null, // { lat: number, lon: number, label: string }
     routes: [],
     selectedRouteIndex: null,
+    modeFilter: 'all', // 'all' | 'bus' | 'subte' | 'train' | 'bike' | 'walk'
+    visibleCount: 6,
+    comparedRouteIndices: new Set(),
+    optionsOpen: false,
     activeField: null,
     mapPickField: null,
     mapPickHandler: null,

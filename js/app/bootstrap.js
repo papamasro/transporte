@@ -74,10 +74,21 @@ function init() {
     forceRefresh();
     if (hasSharedContext) {
         if (isFeatureEnabled('geolocation')) showKnownUserLocationWithoutMoving();
-    } else if (isFeatureEnabled('directionsPanel') && typeof openDirectionsPanel === 'function') {
-        openDirectionsPanel({ autoLocate: isFeatureEnabled('geolocation') });
     } else if (isFeatureEnabled('geolocation')) {
-        showLocationPrompt();
+        // Inicio limpio estilo Google Maps: mapa 100 % libre, GPS silencioso en segundo plano (sin modal ni wizard).
+        showKnownUserLocationWithoutMoving();
+        if (typeof acquireUserLocationOnce === 'function') {
+            const locReq = acquireUserLocationOnce({ auto: true });
+            locReq?.promise?.then(res => {
+                if (res?.ok && Number.isFinite(res.lat) && Number.isFinite(res.lon)) {
+                    const known = { lat: res.lat, lon: res.lon, timestamp: Date.now() };
+                    globalThis.cache.userLocation = known;
+                    if (typeof drawUserMarker === 'function') drawUserMarker(res.lat, res.lon);
+                    if (typeof persistUserLocation === 'function') persistUserLocation(known);
+                    if (typeof preloadServicesForLocation === 'function') preloadServicesForLocation(known);
+                }
+            }).catch(() => {});
+        }
     }
     document.addEventListener('visibilitychange', handleVisibilityChange);
     globalThis.addEventListener('pageshow', (event) => {

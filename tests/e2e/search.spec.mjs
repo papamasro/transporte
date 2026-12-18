@@ -104,6 +104,12 @@ test.describe('búsqueda con sugerencias', () => {
     });
 
     test('botón borrar y sin sugerencias', async ({ page }) => {
+        await page.route('https://servicios.usig.buenosaires.gob.ar/**', route => route.fulfill({
+            status: 200, contentType: 'application/json', body: JSON.stringify({ direccionesNormalizadas: [] })
+        }));
+        await page.route('https://photon.komoot.io/**', route => route.fulfill({
+            status: 200, contentType: 'application/json', body: JSON.stringify({ features: [] })
+        }));
         await bootApp(page);
         await focusSearch(page);
         const clear = page.locator('#search-clear');
@@ -119,14 +125,16 @@ test.describe('búsqueda con sugerencias', () => {
         await expect(listbox(page)).toBeHidden();
     });
 
-    test('mobile: la hoja se expande al escribir y se contrae al elegir', async ({ page, isMobile }) => {
-        test.skip(!isMobile, 'Hoja inferior: solo mobile');
+    test('mobile: buscar en barra flotante despliega sugerencias sin tapar el mapa con hoja full', async ({ page, isMobile }) => {
+        test.skip(!isMobile, 'Barra flotante: solo mobile');
         await bootApp(page);
         await focusSearch(page);
-        await expect(page.locator('#app-sheet')).toHaveAttribute('data-sheet-state', 'full');
+        await expect(page.locator('#app-sheet')).toHaveAttribute('data-view', 'main');
+        await expect(page.locator('#app-sheet')).toBeHidden();
         await search(page).pressSequentially('60', { delay: 40 });
+        await expect(listbox(page)).toBeVisible();
         await options(page).first().tap();
-        await expect(page.locator('#app-sheet')).toHaveAttribute('data-sheet-state', 'peek');
+        await expect(listbox(page)).toBeHidden();
         await expect(search(page)).toHaveValue('60');
     });
 

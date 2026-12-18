@@ -1,17 +1,31 @@
-// Favoritos: líneas (colectivo, subte, tren) y estaciones/paradas (subte, tren, Ecobici, parada de
-// colectivo) guardados en localStorage. Lo guardado se trata como dato no confiable: se valida al
-// leer y al marcar, y todo se escapa al dibujar. Las estrellas (☆/★) se dibujan en popups,
-// sugerencias y cercanos con buildFavoriteStarHtml(); un único listener resuelve el toque.
+// Favoritos: viajes guardados (A -> B), lugares, líneas (colectivo, subte, tren) y estaciones/paradas
+// guardados en localStorage. Lo guardado se trata como dato no confiable: se valida al leer y al
+// marcar, y todo se escapa al dibujar. Las estrellas (☆/★) se dibujan en popups, sugerencias,
+// cercanos, Place Card y Cómo llegar; el panel #favorites-panel los muestra y permite abrirlos.
 
 const FAVORITES_STORAGE_KEY = 'radaramba.favorites-v1';
 const FAVORITES_VERSION = 1;
 const FAVORITES_MAX = 30;
 const FAVORITES_RENDER_THROTTLE_MS = 300;
-const FAVORITE_TYPES_BY_KIND = { line: ['bus', 'subte', 'train'], station: ['subte', 'train', 'bike', 'stop'] };
+const FAVORITE_TYPES_BY_KIND = {
+    trip: ['directions'],
+    place: ['place'],
+    line: ['bus', 'subte', 'train'],
+    station: ['subte', 'train', 'bike', 'stop']
+};
 const FAVORITE_ID_PATTERN = /^[\p{L}\p{N} _.:,-]{1,64}$/u;
-const FAVORITE_DEFAULT_COLORS = { bus: '#4f46e5', subte: '#475569', train: '#0ea5e9', bike: '#10b981', stop: '#475569' };
-const FAVORITE_ICON_BADGES = { bike: '🚲', stop: '🚏', train: '🚆' };
+const FAVORITE_DEFAULT_COLORS = {
+    directions: '#4f46e5',
+    place: '#e11d48',
+    bus: '#4f46e5',
+    subte: '#475569',
+    train: '#0ea5e9',
+    bike: '#10b981',
+    stop: '#475569'
+};
+const FAVORITE_ICON_BADGES = { directions: '🧭', place: '📍', bike: '🚲', stop: '🚏', train: '🚆' };
 const FAVORITE_CONTROL_CHARS = /[\u0000-\u001f\u007f]/g;
+const FAVORITE_VALID_WALK_BLOCKS = [5, 10, 20];
 
 const favoritesState = {
     items: [],
@@ -35,6 +49,22 @@ function readFavoriteCoordinate(value, limit) {
     return Number.isFinite(number) && Math.abs(number) <= limit ? Math.round(number * 1e6) / 1e6 : null;
 }
 
+function sanitizeFavoriteEndpoint(raw, fallbackLabel) {
+    if (!raw || typeof raw !== 'object') return null;
+    const lat = readFavoriteCoordinate(raw.lat, 90);
+    const lon = readFavoriteCoordinate(raw.lon, 180);
+    if (lat === null || lon === null) return null;
+    const label = cleanFavoriteText(raw.label, 80) || fallbackLabel;
+    return { lat, lon, label };
+}
+
+function shortTripLabel(label, fallback) {
+    const clean = cleanFavoriteText(label, 80);
+    if (!clean) return fallback;
+    const firstPart = clean.split(',')[0].trim();
+    return (firstPart || clean).slice(0, 36);
+}
+
 // null si no es un favorito válido. Solo se conservan campos conocidos.
 function sanitizeFavorite(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -44,9 +74,29 @@ function sanitizeFavorite(raw) {
     if (!FAVORITE_TYPES_BY_KIND[kind].includes(type)) return null;
     const id = cleanFavoriteText(raw.id, 64);
     if (!FAVORITE_ID_PATTERN.test(id)) return null;
+
+    if (kind === 'trip') {
+        const origin = sanitizeFavoriteEndpoint(raw.origin, 'Salida');
+        const destination = sanitizeFavoriteEndpoint(raw.destination, 'Destino');
+        if (!origin || !destination) return null;
+        const fallbackLabel = `${shortTripLabel(origin.label, 'Salida')} → ${shortTripLabel(destination.label, 'Destino')}`;
+        const item = {
+            kind,
+            type,
+            id,
+            label: cleanFavoriteText(raw.label, 80) || fallbackLabel,
+            color: safeCssColor(raw.color, FAVORITE_DEFAULT_COLORS[type]),
+            origin,
+            destination
+        };
+        const blocks = Number(raw.walkBlocks);
+        if (FAVORITE_VALID_WALK_BLOCKS.includes(blocks)) item.walkBlocks = blocks;
+        return item;
+    }
+
     const lat = readFavoriteCoordinate(raw.lat, 90);
     const lon = readFavoriteCoordinate(raw.lon, 180);
-    if (type === 'stop' && (lat === null || lon === null)) return null;
+    if ((type === 'stop' || kind === 'place') && (lat === null || lon === null)) return null;
 
     const item = {
         kind,
@@ -57,6 +107,8 @@ function sanitizeFavorite(raw) {
     };
     const line = cleanFavoriteText(raw.line, 40);
     if (line) item.line = line;
+    const subtitle = cleanFavoriteText(raw.subtitle, 80);
+    if (subtitle && kind === 'place') item.subtitle = subtitle;
     if (lat !== null && lon !== null) {
         item.lat = lat;
         item.lon = lon;
@@ -108,7 +160,49 @@ function isFavorite(target) {
     return !!item && favoritesState.keys.has(getFavoriteKey(item));
 }
 
+function getSavedTrips() {
+    return favoritesState.items.filter(item => item.kind === 'trip');
+}
+
 // ─── Objetivos (lo que se guarda al tocar ☆) ─────────────────────────────────
+
+function getTripFavoriteTarget(origin, destination, walkBlocks = null) {
+    const o = sanitizeFavoriteEndpoint(origin, 'Salida');
+    const d = sanitizeFavoriteEndpoint(destination, 'Destino');
+    if (!o || !d) return null;
+    const id = `${o.lat.toFixed(4)},${o.lon.toFixed(4)}_${d.lat.toFixed(4)},${d.lon.toFixed(4)}`;
+    const label = `${shortTripLabel(o.label, 'Salida')} → ${shortTripLabel(d.label, 'Destino')}`;
+    const blocks = Number(walkBlocks);
+    return {
+        kind: 'trip',
+        type: 'directions',
+        id,
+        label,
+        color: FAVORITE_DEFAULT_COLORS.directions,
+        origin: o,
+        destination: d,
+        ...(FAVORITE_VALID_WALK_BLOCKS.includes(blocks) ? { walkBlocks: blocks } : {})
+    };
+}
+
+function getPlaceFavoriteTarget(place) {
+    if (!place || typeof place !== 'object') return null;
+    const lat = readFavoriteCoordinate(place.lat, 90);
+    const lon = readFavoriteCoordinate(place.lon, 180);
+    if (lat === null || lon === null) return null;
+    const label = cleanFavoriteText(place.label || place.title, 80) || 'Lugar guardado';
+    const subtitle = cleanFavoriteText(place.subtitle || place.meta, 80);
+    return {
+        kind: 'place',
+        type: 'place',
+        id: `place_${lat.toFixed(4)},${lon.toFixed(4)}`,
+        label,
+        subtitle,
+        color: FAVORITE_DEFAULT_COLORS.place,
+        lat,
+        lon
+    };
+}
 
 function getBusLineFavoriteTarget(line) {
     const label = cleanFavoriteText(line, 20);
@@ -151,6 +245,7 @@ function getStationFavoriteTarget(type, data) {
 // Sugerencias de búsqueda: la línea de subte/tren guarda su sigla para el distintivo.
 function toFavoriteTarget(entry) {
     if (!entry) return null;
+    if (entry.kind === 'place') return getPlaceFavoriteTarget(entry);
     return {
         kind: entry.kind,
         type: entry.type,
@@ -167,7 +262,7 @@ function toFavoriteTarget(entry) {
 // role="option"): se usa solo con puntero.
 function buildFavoriteStarHtml(target, options = {}) {
     const item = sanitizeFavorite(toFavoriteTarget(target));
-    if (!item) return '';
+    if (!item || item.kind === 'trip') return '';
     const pressed = favoritesState.keys.has(getFavoriteKey(item));
     const attrs = [
         ['data-fav-kind', item.kind],
@@ -176,6 +271,7 @@ function buildFavoriteStarHtml(target, options = {}) {
         ['data-fav-label', item.label],
         ['data-fav-color', item.color],
         ['data-fav-line', item.line || ''],
+        ['data-fav-subtitle', item.subtitle || ''],
         ['data-fav-lat', item.lat ?? ''],
         ['data-fav-lon', item.lon ?? '']
     ].map(([name, value]) => `${name}="${escapeHtml(value)}"`).join(' ');
@@ -196,6 +292,7 @@ function readFavoriteFromElement(element) {
         label: data.favLabel,
         color: data.favColor,
         line: data.favLine,
+        subtitle: data.favSubtitle,
         lat: data.favLat,
         lon: data.favLon
     });
@@ -213,6 +310,17 @@ function syncFavoriteStars() {
             element.dataset.favPressed = pressed;
         }
     });
+    if (typeof syncDirectionsSaveTripButton === 'function') syncDirectionsSaveTripButton();
+    if (typeof syncPlaceFavoriteButton === 'function') syncPlaceFavoriteButton();
+}
+
+function syncFavoritesCountBadge() {
+    const badge = document.getElementById('favorites-count-badge');
+    const count = favoritesState.items.length;
+    if (badge) {
+        badge.textContent = count > 0 ? String(count) : '';
+        badge.hidden = count === 0;
+    }
 }
 
 function toggleFavorite(target) {
@@ -228,12 +336,14 @@ function toggleFavorite(target) {
             showToast(`Podés guardar hasta ${FAVORITES_MAX} favoritos. Quitá alguno para sumar otro.`, { id: 'favorites', tone: 'error' });
             return false;
         }
-        setFavoriteItems([...favoritesState.items, item]);
+        setFavoriteItems([item, ...favoritesState.items]);
         if (!saveFavorites()) showToast('No pudimos guardar el favorito en este navegador', { id: 'favorites', tone: 'error' });
         else showToast(`Guardaste ${item.label} en favoritos`, { id: 'favorites', tone: 'success' });
     }
     syncFavoriteStars();
+    syncFavoritesCountBadge();
     renderFavorites();
+    if (typeof renderRecentDestinations === 'function') renderRecentDestinations();
     return true;
 }
 
@@ -308,7 +418,14 @@ function getBikeStationFavoriteInfo(item) {
     return `${bikes} ${bikes === 1 ? 'bici' : 'bicis'} · ${docks} ${docks === 1 ? 'lugar' : 'lugares'}`;
 }
 
+function getTripFavoriteInfo(item) {
+    const walkPart = item.walkBlocks ? ` · hasta ${item.walkBlocks} cuadras` : '';
+    return `Viaje guardado${walkPart} · Tocá para calcular`;
+}
+
 function getFavoriteInfo(item) {
+    if (item.kind === 'trip') return getTripFavoriteInfo(item);
+    if (item.kind === 'place') return item.subtitle || 'Lugar guardado · Tocá para abrir';
     if (item.kind === 'line') {
         if (item.type === 'bus') return getBusLineFavoriteInfo(item);
         return item.type === 'subte' ? 'Subte · ver línea' : 'Tren · ver línea';
@@ -320,6 +437,8 @@ function getFavoriteInfo(item) {
 }
 
 function getFavoriteBadge(item) {
+    if (item.kind === 'trip') return FAVORITE_ICON_BADGES.directions;
+    if (item.kind === 'place') return FAVORITE_ICON_BADGES.place;
     if (item.kind === 'line') {
         const text = item.line || item.label;
         return item.type === 'train' && text.length > 3 ? FAVORITE_ICON_BADGES.train : text.slice(0, 4);
@@ -328,12 +447,101 @@ function getFavoriteBadge(item) {
     return FAVORITE_ICON_BADGES[item.type] || '★';
 }
 
-// ─── Sección "Favoritos" (diff por clave) ────────────────────────────────────
+// ─── Panel Guardados (#favorites-panel) ──────────────────────────────────────
+
+function closeFavoritesPanel() {
+    const panel = document.getElementById('favorites-panel');
+    if (panel) {
+        panel.classList.remove('is-open');
+        panel.inert = true;
+    }
+    if (favoritesState.editing) setFavoritesEditing(false);
+    if (typeof setDashboardActionActive === 'function') {
+        setDashboardActionActive('favorites', false);
+    }
+}
+
+async function openFavoritesPanel() {
+    if (typeof closeActiveSubViews === 'function') {
+        await closeActiveSubViews('favorites');
+    }
+    const panel = document.getElementById('favorites-panel');
+    if (!panel) return;
+    panel.classList.add('is-open');
+    panel.inert = false;
+    if (typeof setDashboardActionActive === 'function') {
+        setDashboardActionActive('favorites', true);
+    }
+    renderFavorites();
+    if (typeof createLucideIconsIn === 'function') createLucideIconsIn(panel);
+}
+
+async function toggleFavoritesPanel() {
+    const panel = document.getElementById('favorites-panel');
+    if (panel?.classList.contains('is-open')) {
+        closeFavoritesPanel();
+    } else {
+        await openFavoritesPanel();
+    }
+}
+
+async function openFavoriteItem(item) {
+    if (!item) return;
+    closeFavoritesPanel();
+    if (item.kind === 'trip') {
+        if (typeof openDirectionsPanel === 'function') {
+            await openDirectionsPanel({
+                origin: item.origin,
+                destination: item.destination,
+                walkBlocks: item.walkBlocks || null,
+                autoLocate: false
+            });
+        }
+        return;
+    }
+    if (item.kind === 'place') {
+        if (typeof openPlaceCard === 'function') {
+            await openPlaceCard({
+                lat: item.lat,
+                lon: item.lon,
+                label: item.label,
+                subtitle: item.subtitle || 'Lugar guardado'
+            });
+        }
+        return;
+    }
+    if (typeof openSearchTarget === 'function') {
+        await openSearchTarget(item);
+    }
+}
+
+// ─── Sección "Guardados" (diff por clave) ────────────────────────────────────
 
 function buildFavoriteElement(item, key) {
     const li = document.createElement('li');
-    li.className = 'favorite-item';
+    li.className = item.kind === 'trip' ? 'favorite-item is-trip' : 'favorite-item';
     li.dataset.favKey = key;
+    if (item.kind === 'trip') {
+        const originShort = shortTripLabel(item.origin?.label, 'Salida');
+        const destShort = shortTripLabel(item.destination?.label, 'Destino');
+        li.innerHTML = `
+            <button type="button" class="favorite-open favorite-trip-open" data-fav-open>
+                <span class="favorite-trip-rail" aria-hidden="true">
+                    <span class="dir-rail-dot is-origin"></span>
+                    <span class="dir-rail-line"></span>
+                    <span class="dir-rail-dot is-dest"></span>
+                </span>
+                <span class="favorite-text">
+                    <span class="favorite-trip-endpoints">
+                        <span class="favorite-trip-point">${escapeHtml(originShort)}</span>
+                        <span class="favorite-trip-point is-dest">${escapeHtml(destShort)}</span>
+                    </span>
+                    <span class="favorite-info"></span>
+                </span>
+            </button>
+            <button type="button" class="favorite-remove" data-fav-remove aria-label="${escapeHtml(`Quitar ${item.label} de favoritos`)}" title="Quitar de favoritos">×</button>`;
+        return li;
+    }
     const badge = getFavoriteBadge(item);
     const isIcon = /\p{Extended_Pictographic}/u.test(badge);
     li.innerHTML = `
@@ -348,32 +556,17 @@ function buildFavoriteElement(item, key) {
     return li;
 }
 
-function renderFavorites() {
-    clearTimeout(favoritesState.renderTimer);
-    favoritesState.renderTimer = 0;
-    const slot = document.getElementById('favorites-slot');
-    const list = document.getElementById('favorites-list');
-    const empty = document.getElementById('favorites-empty');
-    const edit = document.getElementById('favorites-edit');
-    if (!slot || !list) return;
-
-    const items = favoritesState.items;
-    if (items.length === 0 && favoritesState.editing) setFavoritesEditing(false);
-    slot.hidden = false;
-    if (empty) empty.hidden = items.length > 0;
-    list.hidden = items.length === 0;
-    if (edit) edit.hidden = items.length === 0;
-    slot.classList.toggle('is-editing', favoritesState.editing);
-
+function renderFavoriteListGroup(listEl, items) {
+    if (!listEl) return;
     const wantedKeys = new Set(items.map(getFavoriteKey));
-    list.querySelectorAll('.favorite-item').forEach(element => {
+    listEl.querySelectorAll('.favorite-item').forEach(element => {
         if (!wantedKeys.has(element.dataset.favKey)) element.remove();
     });
     items.forEach((item, index) => {
         const key = getFavoriteKey(item);
-        let element = [...list.children].find(child => child.dataset.favKey === key);
+        let element = [...listEl.children].find(child => child.dataset.favKey === key);
         if (!element) element = buildFavoriteElement(item, key);
-        if (list.children[index] !== element) list.insertBefore(element, list.children[index] || null);
+        if (listEl.children[index] !== element) listEl.insertBefore(element, listEl.children[index] || null);
         const info = element.querySelector('.favorite-info');
         const text = getFavoriteInfo(item);
         if (info && info.textContent !== text) info.textContent = text;
@@ -382,6 +575,41 @@ function renderFavorites() {
         const remove = element.querySelector('[data-fav-remove]');
         if (remove) remove.hidden = !favoritesState.editing;
     });
+}
+
+function renderFavorites() {
+    clearTimeout(favoritesState.renderTimer);
+    favoritesState.renderTimer = 0;
+    syncFavoritesCountBadge();
+
+    const slot = document.getElementById('favorites-slot');
+    const tripsSection = document.getElementById('favorites-trips-section');
+    const tripsList = document.getElementById('favorites-trips-list');
+    const otherSection = document.getElementById('favorites-other-section');
+    const list = document.getElementById('favorites-list');
+    const empty = document.getElementById('favorites-empty');
+    const edit = document.getElementById('favorites-edit');
+    if (!slot || !list) return;
+
+    const items = favoritesState.items;
+    const tripItems = items.filter(item => item.kind === 'trip');
+    const otherItems = items.filter(item => item.kind !== 'trip');
+
+    if (items.length === 0 && favoritesState.editing) setFavoritesEditing(false);
+    slot.hidden = false;
+    if (empty) empty.hidden = items.length > 0;
+    if (edit) edit.hidden = items.length === 0;
+    slot.classList.toggle('is-editing', favoritesState.editing);
+
+    if (tripsSection && tripsList) {
+        tripsSection.hidden = tripItems.length === 0;
+        renderFavoriteListGroup(tripsList, tripItems);
+    }
+    if (otherSection) {
+        otherSection.hidden = otherItems.length === 0;
+    }
+    list.hidden = otherItems.length === 0;
+    renderFavoriteListGroup(list, tripsList ? otherItems : items);
 }
 
 // Se llama desde cada renderMarkers (datos nuevos o mapa movido): agrupa en un render cada 300 ms.
@@ -404,17 +632,15 @@ function handleFavoritesListClick(event) {
     if (!item) return;
     const key = item.dataset.favKey;
     if (event.target.closest('[data-fav-remove]')) {
-        // El foco pasa al siguiente (o anterior) para no perderse al quitar el elemento.
         const sibling = item.nextElementSibling || item.previousElementSibling;
         removeFavorite(key);
         const target = sibling?.querySelector('[data-fav-remove]') || document.getElementById('favorites-edit');
-        // Sin favoritos el botón Editar se oculta: el foco vuelve al título de la sección.
         (target && !target.hidden ? target : document.getElementById('favorites-title'))?.focus({ preventScroll: true });
         return;
     }
     if (event.target.closest('[data-fav-open]')) {
         const favorite = favoritesState.items.find(existing => getFavoriteKey(existing) === key);
-        if (favorite) openSearchTarget(favorite);
+        if (favorite) openFavoriteItem(favorite);
     }
 }
 
@@ -432,6 +658,7 @@ function initFavorites() {
     setFavoriteItems(loadFavorites());
     document.addEventListener('click', handleFavoriteStarClick, true);
     document.getElementById('favorites-list')?.addEventListener('click', handleFavoritesListClick);
+    document.getElementById('favorites-trips-list')?.addEventListener('click', handleFavoritesListClick);
     document.getElementById('favorites-edit')?.addEventListener('click', () => {
         setFavoritesEditing(!favoritesState.editing);
         renderFavorites();
@@ -441,7 +668,9 @@ function initFavorites() {
         if (event.key !== FAVORITES_STORAGE_KEY) return;
         setFavoriteItems(loadFavorites());
         syncFavoriteStars();
+        syncFavoritesCountBadge();
         renderFavorites();
+        if (typeof renderRecentDestinations === 'function') renderRecentDestinations();
     });
     renderFavorites();
 }
@@ -450,11 +679,18 @@ globalThis.initFavorites = initFavorites;
 globalThis.buildFavoriteStarHtml = buildFavoriteStarHtml;
 globalThis.getStationFavoriteTarget = getStationFavoriteTarget;
 globalThis.getBusLineFavoriteTarget = getBusLineFavoriteTarget;
+globalThis.getTripFavoriteTarget = getTripFavoriteTarget;
+globalThis.getPlaceFavoriteTarget = getPlaceFavoriteTarget;
+globalThis.getSavedTrips = getSavedTrips;
 globalThis.scheduleFavoritesRender = scheduleFavoritesRender;
 globalThis.toggleFavorite = toggleFavorite;
 globalThis.isFavorite = isFavorite;
 globalThis.sanitizeFavorite = sanitizeFavorite;
 globalThis.parseFavoritesPayload = parseFavoritesPayload;
+globalThis.openFavoritesPanel = openFavoritesPanel;
+globalThis.closeFavoritesPanel = closeFavoritesPanel;
+globalThis.toggleFavoritesPanel = toggleFavoritesPanel;
+globalThis.openFavoriteItem = openFavoriteItem;
 
-Object.assign(globalThis, { getFavoriteKey, cleanFavoriteText, readFavoriteCoordinate, sanitizeFavorite, parseFavoritesPayload, loadFavorites, saveFavorites, setFavoriteItems, isFavorite, getBusLineFavoriteTarget, getStationFavoriteTarget, toFavoriteTarget, buildFavoriteStarHtml, readFavoriteFromElement, syncFavoriteStars, toggleFavorite, removeFavorite, formatFavoriteDistance, getBusLineFavoriteInfo, getSubteStationFavoriteInfo, getTrainStationFavoriteInfo, getBikeStationFavoriteInfo, getFavoriteInfo, getFavoriteBadge, buildFavoriteElement, renderFavorites, scheduleFavoritesRender, setFavoritesEditing, handleFavoritesListClick, handleFavoriteStarClick, initFavorites, FAVORITES_STORAGE_KEY, FAVORITES_VERSION, FAVORITES_MAX, FAVORITES_RENDER_THROTTLE_MS, FAVORITE_TYPES_BY_KIND, FAVORITE_ID_PATTERN, FAVORITE_DEFAULT_COLORS, FAVORITE_ICON_BADGES, FAVORITE_CONTROL_CHARS, favoritesState });
-export { getFavoriteKey, cleanFavoriteText, readFavoriteCoordinate, sanitizeFavorite, parseFavoritesPayload, loadFavorites, saveFavorites, setFavoriteItems, isFavorite, getBusLineFavoriteTarget, getStationFavoriteTarget, toFavoriteTarget, buildFavoriteStarHtml, readFavoriteFromElement, syncFavoriteStars, toggleFavorite, removeFavorite, formatFavoriteDistance, getBusLineFavoriteInfo, getSubteStationFavoriteInfo, getTrainStationFavoriteInfo, getBikeStationFavoriteInfo, getFavoriteInfo, getFavoriteBadge, buildFavoriteElement, renderFavorites, scheduleFavoritesRender, setFavoritesEditing, handleFavoritesListClick, handleFavoriteStarClick, initFavorites, FAVORITES_STORAGE_KEY, FAVORITES_VERSION, FAVORITES_MAX, FAVORITES_RENDER_THROTTLE_MS, FAVORITE_TYPES_BY_KIND, FAVORITE_ID_PATTERN, FAVORITE_DEFAULT_COLORS, FAVORITE_ICON_BADGES, FAVORITE_CONTROL_CHARS, favoritesState };
+Object.assign(globalThis, { getFavoriteKey, cleanFavoriteText, readFavoriteCoordinate, sanitizeFavoriteEndpoint, shortTripLabel, sanitizeFavorite, parseFavoritesPayload, loadFavorites, saveFavorites, setFavoriteItems, isFavorite, getSavedTrips, getTripFavoriteTarget, getPlaceFavoriteTarget, getBusLineFavoriteTarget, getStationFavoriteTarget, toFavoriteTarget, buildFavoriteStarHtml, readFavoriteFromElement, syncFavoriteStars, syncFavoritesCountBadge, toggleFavorite, removeFavorite, formatFavoriteDistance, getBusLineFavoriteInfo, getSubteStationFavoriteInfo, getTrainStationFavoriteInfo, getBikeStationFavoriteInfo, getTripFavoriteInfo, getFavoriteInfo, getFavoriteBadge, closeFavoritesPanel, openFavoritesPanel, toggleFavoritesPanel, openFavoriteItem, buildFavoriteElement, renderFavoriteListGroup, renderFavorites, scheduleFavoritesRender, setFavoritesEditing, handleFavoritesListClick, handleFavoriteStarClick, initFavorites, FAVORITES_STORAGE_KEY, FAVORITES_VERSION, FAVORITES_MAX, FAVORITES_RENDER_THROTTLE_MS, FAVORITE_TYPES_BY_KIND, FAVORITE_ID_PATTERN, FAVORITE_DEFAULT_COLORS, FAVORITE_ICON_BADGES, FAVORITE_CONTROL_CHARS, FAVORITE_VALID_WALK_BLOCKS, favoritesState });
+export { getFavoriteKey, cleanFavoriteText, readFavoriteCoordinate, sanitizeFavoriteEndpoint, shortTripLabel, sanitizeFavorite, parseFavoritesPayload, loadFavorites, saveFavorites, setFavoriteItems, isFavorite, getSavedTrips, getTripFavoriteTarget, getPlaceFavoriteTarget, getBusLineFavoriteTarget, getStationFavoriteTarget, toFavoriteTarget, buildFavoriteStarHtml, readFavoriteFromElement, syncFavoriteStars, syncFavoritesCountBadge, toggleFavorite, removeFavorite, formatFavoriteDistance, getBusLineFavoriteInfo, getSubteStationFavoriteInfo, getTrainStationFavoriteInfo, getBikeStationFavoriteInfo, getTripFavoriteInfo, getFavoriteInfo, getFavoriteBadge, closeFavoritesPanel, openFavoritesPanel, toggleFavoritesPanel, openFavoriteItem, buildFavoriteElement, renderFavoriteListGroup, renderFavorites, scheduleFavoritesRender, setFavoritesEditing, handleFavoritesListClick, handleFavoriteStarClick, initFavorites, FAVORITES_STORAGE_KEY, FAVORITES_VERSION, FAVORITES_MAX, FAVORITES_RENDER_THROTTLE_MS, FAVORITE_TYPES_BY_KIND, FAVORITE_ID_PATTERN, FAVORITE_DEFAULT_COLORS, FAVORITE_ICON_BADGES, FAVORITE_CONTROL_CHARS, FAVORITE_VALID_WALK_BLOCKS, favoritesState };

@@ -1,17 +1,21 @@
 import { test, expect } from '@playwright/test';
 import { bootApp, trackPageErrors, dismissLocationPrompt, CONSENT_KEY, MAIN_BUS_CHIPS } from './helpers.mjs';
 
-test('arranca limpio en Cómo llegar sin errores de consola ni colectivos amontonados', async ({ page }) => {
+test('arranca limpio estilo Google Maps: mapa 100% libre, barra flotante y sin colectivos amontonados', async ({ page }) => {
     const errors = trackPageErrors(page);
-    const mock = await bootApp(page, { keepDirectionsOpen: true, waitForBuses: false, zoom: null });
+    const mock = await bootApp(page, { waitForBuses: false, zoom: null });
 
     await expect(page.locator('#status-dot')).toHaveAttribute('data-status', 'LIVE');
     await expect(page.locator('#status-text')).toHaveText('EN VIVO');
-    await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
-    await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'origin');
-    await expect(page.locator('#unit-count')).toHaveText('¿Dónde estás?');
+    await expect(page.locator('#top-shell')).toBeVisible();
+    await expect(page.locator('#search')).toBeVisible();
+    await expect(page.locator('#action-directions')).toBeVisible();
+    await expect(page.locator('#quick-chips')).toBeVisible();
+    await expect(page.locator('#app-sheet')).toHaveAttribute('data-view', 'main');
+    await expect(page.locator('#app-sheet')).toBeHidden();
+    await expect(page.locator('#directions-panel')).not.toHaveClass(/is-open/);
     expect(await page.locator(MAIN_BUS_CHIPS).count()).toBe(0);
-    // Arranque enfocado en cómo llegar: no dispara peticiones innecesarias de colectivos en vivo.
+    // Arranque enfocado y liviano: no dispara peticiones innecesarias de colectivos en vivo hasta que se pide.
     expect(mock.count('/colectivos/vehiclePositionsKV')).toBe(0);
     expect(mock.count('/colectivos/vehiclePositionsSimple')).toBe(0);
     // Fuente autoalojada: nada de Google Fonts.
@@ -112,24 +116,25 @@ test.describe('modal de ubicación (modo explorar)', () => {
     });
 });
 
-test.describe('ubicación automática en Cómo llegar con GPS preciso', () => {
+test.describe('ubicación silenciosa al arrancar con GPS preciso', () => {
     test.use({ geolocation: { latitude: -34.6037, longitude: -58.3816 }, permissions: ['geolocation'] });
 
-    test('el GPS preciso marca el pin A, precarga servicios y pasa solo a preguntar qué querés hacer', async ({ page }) => {
+    test('ubica el punto azul sin tapar el mapa con modales y al abrir Cómo llegar precarga origen', async ({ page }) => {
         await page.route('https://photon.komoot.io/**', route => route.fulfill({
             status: 200,
             contentType: 'application/json',
             body: JSON.stringify({ features: [] })
         }));
-        const mock = await bootApp(page, { keepDirectionsOpen: true, waitForBuses: false, zoom: null });
+        await bootApp(page, { waitForBuses: false, zoom: null });
         await expect(page.locator('#location-prompt-overlay')).toHaveClass(/hidden/);
+        await expect(page.locator('#app-sheet')).toBeHidden();
+        await expect(page.locator('.user-location-icon')).toHaveCount(1, { timeout: 8000 });
+        await expect(page.locator('#nearby-panel')).not.toHaveClass(/is-open/);
+
+        // Al abrir Cómo llegar, toma la ubicación detectada como salida A automáticamente.
+        await page.locator('#action-directions').click();
+        await expect(page.locator('#directions-top-bar')).toBeVisible();
         await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
         await expect(page.locator('.directions-pin-origin')).toHaveCount(1, { timeout: 8000 });
-        await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'intent', { timeout: 4000 });
-        await expect(page.locator('#directions-intent-nearby')).toBeVisible();
-        await expect(page.locator('#directions-intent-live')).toBeVisible();
-        await expect(page.locator('#directions-intent-directions')).toBeVisible();
-        await expect.poll(() => mock.count('/paradas-cercanas')).toBeGreaterThanOrEqual(1);
-        await expect(page.locator('#nearby-panel')).not.toHaveClass(/is-open/);
     });
 });

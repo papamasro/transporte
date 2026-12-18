@@ -151,9 +151,14 @@ function attachInteractiveMapPick(field) {
 
     directionsState.mapPickHandler = (e) => {
         if (!directionsState.isOpen) return;
-        if (directionsState.step !== field) return;
+        if (directionsState.mapPickField !== field) return;
         if (!e?.latlng) return;
         applyMapPickedPoint(field, e.latlng.lat, e.latlng.lng);
+        stopDirectionsMapPick();
+        directionsState.mapPickExplicit = false;
+        if (directionsState.origin && directionsState.destination && typeof calculateDirectionsRoutes === 'function') {
+            calculateDirectionsRoutes();
+        }
     };
 
     mapInstance.on('click', directionsState.mapPickHandler);
@@ -766,6 +771,117 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
     return routeTiming;
 }
 
+const COMPARE_ROUTE_PALETTE = ['#2563eb', '#dc2626', '#059669', '#9333ea', '#ea580c'];
+
+function buildRouteMapChipText(route) {
+    if (!route) return '';
+    const dur = Number.isFinite(Number(route.durationMin)) ? `${Math.round(Number(route.durationMin))}'` : '';
+    const transitPills = (route.summaryPills || [])
+        .filter(p => p && p.icon !== '🚶')
+        .map(p => String(p.text || '').replace(/^Línea\s*/i, '').trim())
+        .filter(Boolean);
+    const shortLine = transitPills.length > 0
+        ? transitPills.slice(0, 2).join('→')
+        : (route.type === 'walk' ? 'A pie' : (route.type === 'bike' ? 'Bici' : ''));
+    return [dur, shortLine].filter(Boolean).join(' · ');
+}
+
+function getRouteLabelAnchor(route, offsetRank = 0) {
+    const transitLegs = (route?.legs || []).filter(l => l && l.mode !== 'walk' && Array.isArray(l.coords) && l.coords.length >= 2);
+    const primaryLeg = transitLegs[0] || (route?.legs || []).find(l => Array.isArray(l?.coords) && l.coords.length >= 2);
+    if (!primaryLeg) return null;
+    const coords = primaryLeg.coords;
+    // Distribuir las etiquetas a lo largo del recorrido (35%, 52%, 68%) para evitar que se tapen entre sí
+    const fractions = [0.5, 0.34, 0.66, 0.24, 0.76];
+    const frac = fractions[offsetRank % fractions.length];
+    const idx = Math.min(coords.length - 1, Math.max(0, Math.floor((coords.length - 1) * frac)));
+    return coords[idx] || getPolylineMidpoint(coords);
+}
+
+function drawAlternativeDirectionsRoutes(layer, activeRoute, safeHtml, allLatLngs) {
+    const allRoutes = Array.isArray(directionsState.routes) ? directionsState.routes : [];
+    if (allRoutes.length <= 1 || typeof L?.polyline !== 'function') return;
+
+    const activeIdx = directionsState.selectedRouteIndex;
+    const comparedSet = directionsState.comparedRouteIndices instanceof Set ? directionsState.comparedRouteIndices : new Set();
+    const filteredEntries = typeof getFilteredDirectionsEntries === 'function'
+        ? getFilteredDirectionsEntries()
+        : allRoutes.map((r, i) => ({ route: r, index: i }));
+
+    // Primero alternativas atenuadas (top 3 no activas ni fijadas), luego las fijadas en color pleno
+    const mutedList = [];
+    const pinnedList = [];
+    for (const entry of filteredEntries) {
+        if (entry.index === activeIdx || entry.route === activeRoute) continue;
+        if (comparedSet.has(entry.index)) {
+            pinnedList.push(entry);
+        } else if (mutedList.length < 3) {
+            mutedList.push(entry);
+        }
+    }
+    // También incluir fijadas aunque no pertenezcan al filtro actual
+    for (const idx of comparedSet) {
+        if (idx === activeIdx || pinnedList.some(p => p.index === idx)) continue;
+        const r = allRoutes[idx];
+        if (r) pinnedList.push({ route: r, index: idx });
+    }
+
+    const drawAlt = ({ route: altRoute, index: altIdx }, isPinned, pinnedOrdinal, totalRank) => {
+        const pinColor = isPinned
+            ? COMPARE_ROUTE_PALETTE[pinnedOrdinal % COMPARE_ROUTE_PALETTE.length]
+            : '#64748b';
+        for (const leg of (altRoute.legs || [])) {
+            const coords = leg?.coords;
+            if (!Array.isArray(coords) || coords.length < 2) continue;
+            if (isPinned) coords.forEach(pt => allLatLngs.push(pt));
+            const isWalk = leg.mode === 'walk';
+            if (isPinned && !isWalk) {
+                L.polyline(coords, {
+                    color: '#ffffff',
+                    weight: 8,
+                    opacity: 0.72,
+                    interactive: false,
+                    className: 'dir-alt-route-halo'
+                }).addTo(layer);
+            }
+            const poly = L.polyline(coords, {
+                color: isWalk ? '#94a3b8' : pinColor,
+                weight: isWalk ? 3 : (isPinned ? 5 : 4.5),
+                dashArray: isWalk ? '5, 7' : undefined,
+                opacity: isWalk ? (isPinned ? 0.65 : 0.3) : (isPinned ? 0.9 : 0.42),
+                interactive: true,
+                className: `dir-alt-route-line${isPinned ? ' is-compared' : ''}`
+            }).addTo(layer);
+            if (typeof poly.on === 'function') {
+                poly.on('click', () => {
+                    if (typeof selectDirectionsRoute === 'function') selectDirectionsRoute(altIdx, { fitBounds: false });
+                });
+            }
+        }
+        const anchor = getRouteLabelAnchor(altRoute, totalRank + 1);
+        const chipText = buildRouteMapChipText(altRoute);
+        if (anchor && chipText && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+            const labelMarker = L.marker(anchor, {
+                zIndexOffset: isPinned ? 465 : 430,
+                icon: L.divIcon({
+                    className: 'dir-alt-pill-wrap',
+                    html: `<button type="button" class="dir-alt-route-pill${isPinned ? ' is-compared' : ''}" style="${isPinned ? `--alt-color:${safeHtml(pinColor)}` : ''}">${safeHtml(chipText)}</button>`,
+                    iconSize: [0, 0],
+                    iconAnchor: [0, 0]
+                })
+            }).addTo(layer);
+            if (typeof labelMarker.on === 'function') {
+                labelMarker.on('click', () => {
+                    if (typeof selectDirectionsRoute === 'function') selectDirectionsRoute(altIdx, { fitBounds: false });
+                });
+            }
+        }
+    };
+
+    mutedList.forEach((entry, i) => drawAlt(entry, false, 0, i));
+    pinnedList.forEach((entry, i) => drawAlt(entry, true, i, mutedList.length + i));
+}
+
 function drawDirectionsRoute(route, { fitBounds = true } = {}) {
     const layer = getDirectionsLayer();
     if (!layer) return;
@@ -790,6 +906,9 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
         ? formatDistanceText
         : m => (m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`);
     const allLatLngs = [];
+
+    // 0. Dibujar alternativas atenuadas + recorridos fijados para comparar (debajo de la ruta activa)
+    drawAlternativeDirectionsRoutes(layer, route, safeHtml, allLatLngs);
 
     // 1. Dibujar piernas de ruta
     route.legs.forEach(leg => {
@@ -859,9 +978,20 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
                 }
             } else {
                 L.polyline(coords, {
+                    color: '#ffffff',
+                    weight: 9.5,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    opacity: 0.82,
+                    interactive: false,
+                    className: 'dir-active-route-halo'
+                }).addTo(layer);
+                L.polyline(coords, {
                     color,
                     weight: 6,
-                    opacity: 0.95
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    opacity: 0.96
                 }).addTo(layer);
             }
 

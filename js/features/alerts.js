@@ -131,6 +131,12 @@
             }
 
             const willOpen = !isAlertsOpen;
+            if (willOpen && typeof closeFavoritesPanel === 'function') {
+                closeFavoritesPanel();
+            }
+            if (willOpen && typeof closePlaceCard === 'function') {
+                closePlaceCard();
+            }
             if (willOpen && typeof closeNearbyPanel === 'function') {
                 closeNearbyPanel();
             }

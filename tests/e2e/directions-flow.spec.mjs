@@ -3,23 +3,46 @@ import { installBackendMocks } from '../fixtures/mock-backend.mjs';
 import { trackPageErrors, CONSENT_KEY, MAIN_BUS_CHIPS } from './helpers.mjs';
 
 async function stubExternalGeocodingAndWalk(page) {
-    await page.route('https://servicios.usig.buenosaires.gob.ar/**', route => route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-            direccionesNormalizadas: [
-                {
-                    tipo: 'calle_altura',
-                    altura: 535,
-                    cod_partido: 'caba',
-                    nombre_calle: 'FREIRE, RAMON, CAP. GRAL.',
-                    nombre_localidad: 'CABA',
-                    nombre_partido: 'CABA',
-                    coordenadas: { x: '-58.447544', y: '-34.577537' }
-                }
-            ]
-        })
-    }));
+    await page.route('https://servicios.usig.buenosaires.gob.ar/**', route => {
+        const url = new URL(route.request().url());
+        const q = (url.searchParams.get('direccion') || '').toLowerCase();
+        if (q.includes('santa fe')) {
+            return route.fulfill({
+                status: 200,
+                contentType: 'application/json',
+                body: JSON.stringify({
+                    direccionesNormalizadas: [
+                        {
+                            tipo: 'calle_altura',
+                            altura: 2400,
+                            cod_partido: 'caba',
+                            nombre_calle: 'SANTA FE AV.',
+                            nombre_localidad: 'CABA',
+                            nombre_partido: 'CABA',
+                            coordenadas: { x: '-58.401', y: '-34.595' }
+                        }
+                    ]
+                })
+            });
+        }
+        return route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+                direccionesNormalizadas: [
+                    {
+                        tipo: 'calle_altura',
+                        altura: 535,
+                        cod_partido: 'caba',
+                        nombre_calle: 'FREIRE, RAMON, CAP. GRAL.',
+                        nombre_localidad: 'CABA',
+                        nombre_partido: 'CABA',
+                        coordenadas: { x: '-58.447544', y: '-34.577537' }
+                    }
+                ]
+            })
+        });
+    });
 
     await page.route('https://photon.komoot.io/**', route => {
         const url = new URL(route.request().url());
@@ -65,90 +88,117 @@ async function openFreshApp(page, extraInit = null) {
     return mock;
 }
 
-test('flujo interactivo guiado: dónde estás -> qué querés hacer -> a dónde vas -> cuánto caminás -> opciones -> recorrido', async ({ page }, testInfo) => {
+test('flujo directo A -> B con acordeón inline, filtros por modo, opciones plegables y comparación simultánea en mapa', async ({ page }, testInfo) => {
     const errors = trackPageErrors(page);
     const isMobile = testInfo.project.name === 'mobile';
 
     await openFreshApp(page);
 
-    // 1. Arranque limpio: abre directo en Pregunta 1 con bajada clara de para qué sirve la app
-    const panel = page.locator('#directions-panel');
-    await expect(panel).toHaveClass(/is-open/);
-    await expect(panel).toHaveAttribute('data-step', 'origin');
-    await expect(page.locator('.dir-question-sub')).toBeVisible();
+    // 1. Arranque estilo Google Maps: mapa 100% visible, barra flotante y sin modal tapando el centro
+    await expect(page.locator('#top-shell')).toBeVisible();
+    await expect(page.locator('#app-sheet')).toBeHidden();
     await expect(page.locator('#location-prompt-overlay')).toHaveClass(/hidden/);
     await expect(page.locator(MAIN_BUS_CHIPS)).toHaveCount(0);
-    await expect(page.locator('#directions-map-banner')).toBeHidden();
-    await expect(page.locator('#directions-next-dest')).toBeHidden();
-    await expect(page.locator('#directions-origin-gps-btn')).toBeInViewport();
-    await expect(page.locator('#directions-origin-map-btn')).toBeInViewport();
+
+    // 2. Tocar "Cómo llegar" abre el header A -> B directo (sin wizard de 4 pasos)
+    await page.locator('#action-directions').click();
+    await expect(page.locator('#top-shell')).toHaveAttribute('data-hidden', 'true');
+    await expect(page.locator('#directions-top-bar')).toBeVisible();
+    await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
+    await expect(page.locator('#directions-origin')).toBeVisible();
+    await expect(page.locator('#directions-dest')).toBeVisible();
     if (isMobile) {
-        await expect(page.locator('#app-sheet')).toHaveAttribute('data-wizard', 'true');
-        await expect(page.locator('#app-sheet')).toHaveAttribute('data-sheet-state', 'half');
+        await expect(page.locator('#app-sheet')).not.toHaveAttribute('data-wizard', 'true');
     }
 
-    // Elegir origen en el mapa: baja la hoja en celu, muestra aviso y botón "Estoy acá"
+    // 3. Elegir origen en el mapa -> marca pin A y cierra el banner sin obligar a un wizard
     await page.locator('#directions-origin-map-btn').click();
     await expect(page.locator('#directions-map-banner')).toBeVisible();
-    const freePoint1 = await page.evaluate(() => {
+    const freePoint = await page.evaluate(() => {
+        const topBar = document.getElementById('directions-top-bar').getBoundingClientRect();
         const sheet = document.getElementById('app-sheet').getBoundingClientRect();
         const mobile = matchMedia('(max-width: 767px)').matches;
         const left = mobile ? 40 : sheet.right + 80;
+        const top = mobile ? topBar.bottom + 40 : 120;
         const bottom = mobile ? sheet.top - 40 : window.innerHeight - 100;
-        return { x: Math.round((left + window.innerWidth - 40) / 2), y: Math.round((90 + bottom) / 2) };
+        return { x: Math.round((left + window.innerWidth - 40) / 2), y: Math.round((top + bottom) / 2) };
     });
-    await page.mouse.click(freePoint1.x, freePoint1.y);
-
+    await page.mouse.click(freePoint.x, freePoint.y);
     await expect(page.locator('.directions-pin-origin')).toHaveCount(1);
-    await expect(page.locator('#directions-map-banner-action')).toHaveText('Estoy acá');
-    await page.locator('#directions-map-banner-action').click();
 
-    // 2. Pregunta 2: ¿Qué querés hacer? -> 3 opciones visibles (cerca / en vivo / ir a un destino)
-    await expect(panel).toHaveAttribute('data-step', 'intent');
-    await expect(page.locator('#directions-intent-nearby')).toBeInViewport();
-    await expect(page.locator('#directions-intent-live')).toBeInViewport();
-    await expect(page.locator('#directions-intent-directions')).toBeInViewport();
-    await page.locator('#directions-intent-directions').click();
-
-    // 3. Pregunta 3: ¿A dónde vas? -> tocar una sugerencia pasa sola a la pregunta 4
-    await expect(panel).toHaveAttribute('data-step', 'destination');
-    await expect(page.locator('#directions-dest')).toBeInViewport();
+    // 4. Escribir destino y elegir sugerencia -> calcula automáticamente sin paso intermedio
     await page.locator('#directions-dest').fill('Santa Fe 2400');
     const firstSuggestion = page.locator('#directions-suggestions .directions-suggestion-item').first();
     await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
     await firstSuggestion.click();
 
-    // 4. Pregunta 4: ¿Cuánto querés caminar? -> 3 botones grandes; tocar uno busca viajes enseguida
-    await expect(panel).toHaveAttribute('data-step', 'walk');
-    await expect(page.locator('#directions-walk-group .dir-walk-option')).toHaveCount(3);
-    await page.locator('#directions-walk-group [data-blocks="20"]').click();
-
-    // Opciones de viaje
-    await expect(panel).toHaveAttribute('data-step', 'options');
-    await expect(page.locator('#directions-trip-summary')).toContainText('20 cuadras');
+    // 5. Resultados en acordeón inline: opción 0 ya seleccionada y desplegada; las demás visibles en la lista
     const cards = page.locator('#directions-results .directions-card');
     await expect(cards.first()).toBeVisible({ timeout: 10000 });
-    expect(await cards.count()).toBeGreaterThanOrEqual(1);
-    expect(await cards.count()).toBeLessThanOrEqual(3);
+    const count = await cards.count();
+    expect(count).toBeGreaterThanOrEqual(1);
+    await expect(cards.first()).toHaveClass(/is-active/);
+    await expect(cards.first().locator('.dir-accordion-body')).toBeVisible();
+    await expect(cards.first().locator('.dir-timeline')).toBeVisible();
 
-    const selectedBefore = await page.evaluate(() => globalThis.directionsState.selectedRouteIndex);
-    expect(selectedBefore).toBeNull();
+    // 6. Drawer plegable de caminata ("Hasta 10 cuadras" -> "Hasta 20 cuadras") recalcula en vivo
+    await page.locator('#directions-options-toggle').click();
+    await expect(page.locator('#directions-options-drawer')).toBeVisible();
+    await expect(page.locator('#directions-walk-group [role="radio"]')).toHaveCount(3);
+    await page.locator('#directions-walk-group [data-blocks="20"]').click();
+    await expect(page.locator('#directions-options-label')).toContainText('20 cuadras');
+    await expect(cards.first()).toBeVisible({ timeout: 10000 });
 
-    // Elegir la primera opción -> pasa al recorrido en el mapa
-    await cards.first().click();
-    await expect(panel).toHaveAttribute('data-step', 'route');
-    await expect(page.locator('.dir-route-detail')).toBeVisible();
-    await expect(page.locator('.dir-timeline')).toBeVisible();
+    // 7. Comparación multi-recorrido: si hay >= 2 opciones, se puede fijar otra en el mapa y cambiar de activa
+    if (await cards.count() >= 2) {
+        const secondCard = cards.nth(1);
+        const compareBtn = secondCard.locator('.dir-compare-toggle');
+        await expect(compareBtn).toBeVisible();
+        await compareBtn.click();
+        await expect(compareBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(secondCard).toHaveClass(/is-compared/);
+        // Al tocar la fila de la segunda opción se expande inline en el acordeón
+        await secondCard.locator('.dir-accordion-head').click();
+        await expect(secondCard).toHaveClass(/is-active/);
+        await expect(secondCard.locator('.dir-accordion-body')).toBeVisible();
+    }
 
-    // Volver a las opciones
-    await page.locator('#directions-back-options').click();
-    await expect(panel).toHaveAttribute('data-step', 'options');
+    // 8. Tabs de filtro por modo ("Caminando" filtra la lista y "Todos" restaura)
+    await page.locator('#directions-mode-tabs [data-dir-mode="walk"]').click();
+    await expect(page.locator('#directions-mode-tabs [data-dir-mode="walk"]')).toHaveAttribute('aria-selected', 'true');
+    await page.locator('#directions-mode-tabs [data-dir-mode="all"]').click();
     await expect(cards.first()).toBeVisible();
 
     expect(errors).toEqual([]);
 });
 
-test('GPS automático impreciso no pone un pin erróneo ni avanza solo', async ({ page }) => {
+test('buscador universal: buscar una dirección abre Place Card y "Cómo llegar" precarga destino B', async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await openFreshApp(page);
+
+    const searchInput = page.locator('#search');
+    await searchInput.click();
+    await searchInput.fill('Freire 535');
+
+    const placeOption = page.locator('#search-results').getByRole('group', { name: 'Lugares y direcciones' }).getByRole('option').first();
+    await expect(placeOption).toBeVisible({ timeout: 6000 });
+    await placeOption.click();
+
+    // Se abre la tarjeta del lugar (Place Card) con botón "Cómo llegar" y "Ver qué hay cerca"
+    await expect(page.locator('#place-panel')).toHaveClass(/is-open/);
+    await expect(page.locator('#place-title')).toContainText(/Freire/i);
+    await expect(page.locator('#place-directions-btn')).toBeVisible();
+    await expect(page.locator('#place-nearby-btn')).toBeVisible();
+
+    // Tocar "Cómo llegar" abre el header A -> B con destino B ya precargado
+    await page.locator('#place-directions-btn').click();
+    await expect(page.locator('#directions-top-bar')).toBeVisible();
+    await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
+    await expect(page.locator('#directions-dest')).toHaveValue(/Freire/i);
+    expect(errors).toEqual([]);
+});
+
+test('GPS impreciso en Cómo llegar muestra advertencia sin poner un pin erróneo', async ({ page }) => {
     const errors = trackPageErrors(page);
     await openFreshApp(page, `
         navigator.geolocation.watchPosition = (onPos) => {
@@ -158,125 +208,63 @@ test('GPS automático impreciso no pone un pin erróneo ni avanza solo', async (
         navigator.geolocation.clearWatch = () => {};
     `);
 
-    await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
-    await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'origin');
+    await page.locator('#action-directions').click();
+    await expect(page.locator('#directions-top-bar')).toBeVisible();
     await expect(page.locator('#directions-origin-status')).toContainText(/aproximada/i, { timeout: 8000 });
     await expect(page.locator('.directions-pin-origin')).toHaveCount(0);
-    await expect(page.locator('#directions-next-dest')).toBeHidden();
     expect(errors).toEqual([]);
 });
 
-test.describe('arranque rápido con GPS preciso y precarga inmediata de servicios', () => {
+test.describe('arranque con GPS preciso y cálculo directo al elegir destino', () => {
     test.use({ geolocation: { latitude: -34.6037, longitude: -58.3816 }, permissions: ['geolocation'] });
 
-    test('GPS ok precarga servicios, pregunta qué hacer y al elegir destino completa el viaje', async ({ page }) => {
+    test('GPS ok precarga origen A al abrir Cómo llegar y calcula opciones al elegir destino B', async ({ page }) => {
         const errors = trackPageErrors(page);
         const mock = await openFreshApp(page);
 
-        const panel = page.locator('#directions-panel');
-        await expect(panel).toHaveAttribute('data-step', 'intent', { timeout: 8000 });
-        await expect.poll(() => mock.count('/paradas-cercanas')).toBeGreaterThanOrEqual(1);
-        await expect.poll(() => mock.count('/subtes/forecastGTFS')).toBeGreaterThanOrEqual(1);
-        await expect.poll(() => mock.count('/colectivos/vehiclePositionsKV') + mock.count('/colectivos/vehiclePositionsSimple')).toBeGreaterThanOrEqual(1);
+        await expect(page.locator('.user-location-icon')).toHaveCount(1, { timeout: 8000 });
+        await page.locator('#action-directions').click();
+        await expect(page.locator('#directions-top-bar')).toBeVisible();
+        await expect(page.locator('.directions-pin-origin')).toHaveCount(1, { timeout: 8000 });
 
-        await page.locator('#directions-intent-directions').click();
-        await expect(panel).toHaveAttribute('data-step', 'destination');
         await page.locator('#directions-dest').fill('Santa Fe 2400');
         const firstSuggestion = page.locator('#directions-suggestions .directions-suggestion-item').first();
         await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
         await firstSuggestion.click();
 
-        await expect(panel).toHaveAttribute('data-step', 'walk');
-        await page.locator('#directions-walk-group [data-blocks="10"]').click();
-
-        await expect(panel).toHaveAttribute('data-step', 'options');
         await expect(page.locator('#directions-results .directions-card').first()).toBeVisible({ timeout: 10000 });
-        expect(errors).toEqual([]);
-    });
-
-    test('desde ¿Qué querés hacer? se puede abrir Ver transportes cerca o Ver transporte en vivo', async ({ page }) => {
-        const errors = trackPageErrors(page);
-        await openFreshApp(page);
-
-        const panel = page.locator('#directions-panel');
-        await expect(panel).toHaveAttribute('data-step', 'intent', { timeout: 8000 });
-
-        await page.locator('#directions-intent-nearby').click();
-        await expect(page.locator('#nearby-panel')).toHaveClass(/is-open/);
-        await expect(page.locator('#nearby-container .nearby-section').first()).toBeVisible({ timeout: 8000 });
-
-        // Volver y probar "Ver transporte en vivo" desde el asistente
-        await page.locator('#nearby-back').click();
-        await page.evaluate(() => openDirectionsPanel({ autoLocate: false }));
-        await expect(panel).toHaveAttribute('data-step', 'intent');
-        await page.locator('#directions-intent-live').click();
-        await expect(page.locator('#live-panel')).toHaveClass(/is-open/);
-        await expect(page.locator('#t-bus')).toHaveAttribute('aria-pressed', 'true');
+        await expect.poll(() => mock.count('/planificar-colectivo')).toBeGreaterThanOrEqual(1);
         expect(errors).toEqual([]);
     });
 });
 
-test('en mobile el modal de preguntas queda centrado, marca claro dónde escribir y sube al enfocar', async ({ page }, testInfo) => {
+test('en mobile Cómo llegar NO bloquea el mapa con un modal centrado: header arriba + mapa libre + hoja abajo', async ({ page }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile', 'solo en mobile');
     const errors = trackPageErrors(page);
     await openFreshApp(page);
 
+    await page.locator('#action-directions').click();
+    const topBar = page.locator('#directions-top-bar');
     const sheet = page.locator('#app-sheet');
-    const originInput = page.locator('#directions-origin');
-    const originLabel = page.locator('label[for="directions-origin"]');
+    await expect(topBar).toBeVisible();
+    await expect(sheet).toBeVisible();
+    await expect(sheet).not.toHaveAttribute('data-wizard', 'true');
 
-    await expect(sheet).toHaveAttribute('data-wizard', 'true');
-    await expect(originLabel).toBeVisible();
-    await expect(originInput).toBeInViewport();
-
-    // Esperar que asiente la posición centrada del modal
-    const measureRect = () => sheet.evaluate(el => {
-        const r = el.getBoundingClientRect();
-        return { top: r.top, bottom: r.bottom, left: r.left, right: r.right, height: r.height };
-    });
-    await page.waitForTimeout(350);
-    const resting = await measureRect();
+    await page.waitForTimeout(300);
+    const topRect = await topBar.evaluate(el => el.getBoundingClientRect());
+    const sheetRect = await sheet.evaluate(el => el.getBoundingClientRect());
     const viewport = page.viewportSize();
 
-    // Centrado horizontal y verticalmente en el celu (con aire arriba y abajo)
-    expect(resting.left).toBeGreaterThanOrEqual(10);
-    expect(viewport.width - resting.right).toBeGreaterThanOrEqual(10);
-    expect(resting.top).toBeGreaterThan(40);
-    expect(viewport.height - resting.bottom).toBeGreaterThan(40);
-    expect(Math.abs((resting.top + resting.bottom) / 2 - viewport.height / 2)).toBeLessThan(40);
+    // Header compacto arriba y hoja abajo dejando mapa visible entre ambos
+    expect(topRect.top).toBeLessThanOrEqual(4);
+    expect(topRect.bottom).toBeLessThan(viewport.height * 0.45);
+    expect(sheetRect.top).toBeGreaterThan(topRect.bottom + 80);
 
-    // Al tocar el recuadro para escribir, el modal se eleva para dejar espacio al teclado y sugerencias
-    await originInput.focus();
-    await expect(sheet).toHaveAttribute('data-input-focused', 'true');
-    await page.waitForTimeout(350);
-    const focused = await measureRect();
-    expect(focused.top).toBeLessThan(resting.top);
-    await expect(originInput).toBeInViewport();
-
-    // Escribir muestra sugerencias visibles dentro del viewport
+    // Escribir en origen muestra sugerencias desplegables legibles en viewport
+    const originInput = page.locator('#directions-origin');
     await originInput.fill('Freire 535');
     const firstSuggestion = page.locator('#directions-suggestions .directions-suggestion-item').first();
     await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
     await expect(firstSuggestion).toBeInViewport();
-
-    // Elegir la sugerencia -> ir a "Ir a un destino" -> verificar que "¿A dónde vas?" también queda centrado y claro
-    await firstSuggestion.click();
-    await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'intent');
-    await page.locator('#directions-intent-directions').click();
-    await expect(page.locator('#directions-panel')).toHaveAttribute('data-step', 'destination');
-    await expect(page.locator('label[for="directions-dest"]')).toBeVisible();
-    const destInput = page.locator('#directions-dest');
-    await expect(destInput).toBeInViewport();
-    await page.waitForTimeout(350);
-    const destResting = await measureRect();
-    expect(Math.abs((destResting.top + destResting.bottom) / 2 - viewport.height / 2)).toBeLessThan(40);
-
-    await destInput.focus();
-    await expect(sheet).toHaveAttribute('data-input-focused', 'true');
-    await page.waitForTimeout(350);
-    const destFocused = await measureRect();
-    expect(destFocused.top).toBeLessThan(destResting.top);
-    await expect(destInput).toBeInViewport();
-
     expect(errors).toEqual([]);
 });

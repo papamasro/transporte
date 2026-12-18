@@ -5,6 +5,7 @@ function setDashboardActionActive(actionKey, isActive) {
         search: 'action-search',
         alerts: 'action-alerts',
         nearby: 'action-nearby',
+        favorites: 'action-favorites',
         refresh: 'action-refresh',
         directions: 'action-directions'
     };

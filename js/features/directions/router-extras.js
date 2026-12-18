@@ -520,24 +520,24 @@ async function enrichRouteWalkingLegs(route) {
     return updated;
 }
 
-function selectDirectionsRoute(index) {
+function selectDirectionsRoute(index, { fitBounds = true } = {}) {
     const route = directionsState.routes[index];
     if (!route) return;
     directionsState.selectedRouteIndex = index;
     directionsState.step = 'route';
     stopDirectionsMapPick();
 
-    renderSelectedRouteDetail(route, index);
+    // En la lista acordeón mantenemos todas las opciones visibles y expandimos inline la elegida.
+    renderDirectionsResults();
     syncDirectionsStepperUI();
-    const sheetBody = document.getElementById('sheet-body');
-    if (sheetBody) sheetBody.scrollTop = 0;
 
     if (isMobileSheetViewport() && typeof setSheetState === 'function') {
-        setSheetState('half', { silent: true });
+        const cur = typeof getSheetState === 'function' ? getSheetState() : 'half';
+        if (cur === 'full') setSheetState('half', { silent: true });
     }
 
-    // Dibujar el recorrido elegido en el mapa
-    drawDirectionsRoute(route);
+    // Dibujar el recorrido elegido en el mapa (junto con alternativas / comparados)
+    drawDirectionsRoute(route, { fitBounds });
     if (typeof startDirectionsTimingLoop === 'function') startDirectionsTimingLoop();
 
     // Despertar el polling en vivo para que el bondi/subte/tren se siga moviendo en tiempo real
@@ -558,9 +558,8 @@ function selectDirectionsRoute(index) {
         if (!directionsState.isOpen) return;
         if (directionsState.routingRequestId !== routingId) return;
         if (directionsState.routes[directionsState.selectedRouteIndex] !== route) return;
-        if (directionsState.step !== 'route') return;
-        if (typeof renderSelectedRouteDetail === 'function') {
-            renderSelectedRouteDetail(route, directionsState.selectedRouteIndex);
+        if (typeof renderDirectionsResults === 'function') {
+            renderDirectionsResults();
         } else {
             refreshDirectionsTimings();
         }

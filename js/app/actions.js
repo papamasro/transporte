@@ -9,6 +9,7 @@ const UI_ACTIONS = {
     'toggle-directions': () => globalThis.toggleDirectionsPanel?.({ intent: 'directions' }),
     'toggle-live': () => globalThis.toggleLivePanel?.(),
     'toggle-nearby': () => globalThis.toggleNearbyPanel?.(),
+    'toggle-favorites': () => globalThis.toggleFavoritesPanel?.(),
     'toggle-type': arg => globalThis.toggleType?.(arg),
     'nearby-refresh': () => globalThis.refreshNearbyTransport?.({ keepAreaCenter: true }),
     'nearby-area': () => globalThis.searchNearbyInMapArea?.(),
@@ -24,11 +25,19 @@ const UI_ACTIONS = {
     'directions-swap': () => globalThis.swapDirectionsLocations?.(),
     'directions-find-routes': () => globalThis.confirmDirectionsDestinationStep?.(),
     'directions-back-options': () => globalThis.backToDirectionsOptions?.(),
+    'directions-toggle-options': () => globalThis.toggleDirectionsOptionsDrawer?.(),
+    'directions-toggle-fav-trip': () => globalThis.toggleDirectionsFavoriteTrip?.(),
     'directions-focus-full': () => globalThis.focusDirectionsFullRoute?.(),
     'directions-focus-bus': arg => {
         const idx = arg !== undefined && arg !== '' && Number.isFinite(Number(arg)) ? Number(arg) : undefined;
         globalThis.focusDirectionsBusAndOrigin?.(idx);
     },
+    'close-place-panel': () => globalThis.closePlaceCard?.(),
+    'place-toggle-fav': () => globalThis.toggleSelectedPlaceFavorite?.(),
+    'place-directions': () => globalThis.startDirectionsToSelectedPlace?.(),
+    'place-nearby': () => globalThis.openNearbyAtSelectedPlace?.(),
+    'fit-filtered-buses': () => globalThis.fitMapToFilteredBuses?.(),
+    'cycle-map-theme': () => globalThis.cycleMapTheme?.(),
     'relocate-user': () => globalThis.startRelocateUser?.(),
     'locate-user': () => globalThis.locateUser?.(),
     'lp-dismiss': () => globalThis.locationPromptDismiss?.(),

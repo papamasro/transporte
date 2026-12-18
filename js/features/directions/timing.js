@@ -1167,15 +1167,18 @@ function refreshDirectionsTimings() {
     if (!container || typeof container.querySelectorAll !== 'function') return;
 
     const nowMs = Date.now();
-    const isOptionsStep = directionsState.step === 'options';
     const slots = container.querySelectorAll('[data-timing-slot]');
     slots.forEach(slot => {
         const idx = Number(slot.dataset?.timingSlot ?? slot.getAttribute?.('data-timing-slot'));
         const route = routes[idx];
         if (!route) return;
+        const expandedAttr = slot.dataset?.timingExpanded ?? slot.getAttribute?.('data-timing-expanded');
+        const compact = expandedAttr !== undefined && expandedAttr !== null
+            ? expandedAttr !== 'true'
+            : directionsState.step === 'options';
         const timing = computeRouteDepartureTiming(route, nowMs);
         route._timing = timing;
-        slot.innerHTML = buildRouteTimingHtml(timing, { routeIndex: idx, compact: isOptionsStep });
+        slot.innerHTML = buildRouteTimingHtml(timing, { routeIndex: idx, compact });
     });
 
     if (directionsState.step === 'route' && Number.isInteger(directionsState.selectedRouteIndex)) {

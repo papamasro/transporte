@@ -252,7 +252,8 @@ function initUrlState() {
     map.on('moveend', scheduleUrlStateWrite);
     map.on('popupopen', handleUrlStatePopupOpen);
     map.on('popupclose', handleUrlStatePopupClose);
-    // Capas, cercanos, búsqueda: cualquier toque en la hoja puede cambiar el estado; se compara antes de escribir.
+    // Capas, cercanos, búsqueda: cualquier toque en la barra flotante o en la hoja puede cambiar el estado; se compara antes de escribir.
+    document.getElementById('top-shell')?.addEventListener('click', scheduleUrlStateWrite);
     document.getElementById('app-sheet')?.addEventListener('click', scheduleUrlStateWrite);
     urlState.ready = true;
     urlState.lastSearch = globalThis.location.search;

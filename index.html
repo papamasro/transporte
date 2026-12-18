@@ -39,36 +39,29 @@
 
     <div id="loading-line" class="loading-bar"></div>
 
-    <!-- Mobile (< 768px): hoja inferior arrastrable. Tablet/desktop: panel flotante que crece con el contenido.
-         Cercanos y alertas se abren como vistas dentro del panel, reemplazando a la vista principal. -->
-    <aside id="app-sheet" class="app-sheet" data-sheet-state="peek" data-panel-minimized="false" data-view="main" aria-label="Panel de Radar AMBA">
-        <div id="sheet-drag-zone" class="sheet-drag-zone">
-            <button type="button" id="panel-toggle" class="sheet-handle" aria-expanded="false" aria-controls="panel-content" aria-label="Expandir panel">
-                <span class="sheet-grabber" aria-hidden="true"></span>
-            </button>
-            <header class="sheet-header">
-                <div class="brand">
-                    <span class="brand-logo" aria-hidden="true"><i data-lucide="map-pinned" class="w-5 h-5"></i></span>
-                    <div class="brand-text">
-                        <h1 id="brand-title" class="brand-title" tabindex="-1">Radar<span>Amba</span></h1>
-                        <p id="map-status" class="map-status"><span id="unit-count">Iniciando…</span><span id="last-update" class="map-status-time"></span></p>
-                    </div>
-                </div>
-                <div id="status-dot" class="status-badge is-loading">
-                    <span id="status-pulse" class="status-pulse" aria-hidden="true"></span>
-                    <span id="status-text" aria-live="polite">CARGANDO</span>
-                </div>
-                <button type="button" id="action-alerts" data-action="toggle-alert-panel" class="icon-btn header-alerts-btn" aria-label="Alertas del servicio" title="Ver demoras y cambios de servicio">
-                    <i aria-hidden="true" data-lucide="bell" class="w-5 h-5"></i>
-                </button>
-                <button type="button" id="panel-minimize" class="icon-btn panel-minimize-btn" aria-expanded="true" aria-controls="sheet-body" aria-label="Minimizar panel" title="Minimizar panel">
-                    <i aria-hidden="true" data-lucide="chevron-up" class="w-5 h-5"></i>
-                </button>
+    <!-- Barra superior flotante estilo Google Maps (visible al explorar, buscar, ver cercanos/alertas).
+         Se oculta al entrar en Cómo llegar para dejar lugar al header A -> B. -->
+    <div id="top-shell" class="top-shell" data-hidden="false">
+        <div class="top-shell-row">
+            <div class="gmaps-search-card" id="gmaps-search-card">
                 <div class="menu-wrap">
-                    <button type="button" id="app-menu-btn" class="icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu" aria-label="Más opciones" title="Más opciones">
-                        <i aria-hidden="true" data-lucide="more-horizontal" class="w-5 h-5"></i>
+                    <button type="button" id="app-menu-btn" class="gmaps-icon-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="app-menu" aria-label="Menú y opciones" title="Menú y opciones">
+                        <i aria-hidden="true" data-lucide="menu" class="w-5 h-5"></i>
                     </button>
                     <div id="app-menu" class="app-menu" role="menu" aria-labelledby="app-menu-btn" hidden>
+                        <div class="menu-brand-header">
+                            <div class="brand">
+                                <span class="brand-logo" aria-hidden="true"><i data-lucide="map-pinned" class="w-4 h-4"></i></span>
+                                <div class="brand-text">
+                                    <h1 id="brand-title" class="brand-title" tabindex="-1">Radar<span>Amba</span></h1>
+                                    <p id="map-status" class="map-status"><span id="unit-count">Listo</span><span id="last-update" class="map-status-time"></span></p>
+                                </div>
+                            </div>
+                            <div id="status-dot" class="status-badge is-loading">
+                                <span id="status-pulse" class="status-pulse" aria-hidden="true"></span>
+                                <span id="status-text" aria-live="polite">CARGANDO</span>
+                            </div>
+                        </div>
                         <div class="menu-group" role="group" aria-label="Aplicación">
                             <button type="button" role="menuitem" tabindex="-1" id="install-app-btn" data-action="install-app" class="menu-item menu-item-install">
                                 <i aria-hidden="true" data-lucide="download" class="w-4 h-4"></i>
@@ -107,108 +100,240 @@
                         </div>
                     </div>
                 </div>
-            </header>
-            <!-- Avisos de error por fuente y de conexión: visibles también con la hoja contraída. -->
-            <div id="status-banners" class="status-banners" hidden></div>
+
+                <div class="search-wrap gmaps-search-wrap">
+                    <input type="search" id="search" class="search-input gmaps-search-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" aria-label="Buscar destino, línea de colectivo o estación" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Buscar destino, línea 60 o estación…">
+                    <button type="button" id="search-clear" class="search-clear" aria-label="Borrar búsqueda" title="Borrar búsqueda" hidden>
+                        <i aria-hidden="true" data-lucide="x" class="w-4 h-4"></i>
+                    </button>
+                    <p id="search-live" class="sr-only" aria-live="polite"></p>
+                </div>
+
+                <button type="button" id="action-directions" data-action="toggle-directions" class="gmaps-directions-btn" aria-label="Cómo llegar" title="Cómo llegar (ir de A a B)">
+                    <i aria-hidden="true" data-lucide="corner-up-right" class="w-4 h-4"></i>
+                    <span class="gmaps-directions-label">Cómo llegar</span>
+                </button>
+
+                <div id="search-results" class="search-results gmaps-search-results" role="listbox" aria-label="Sugerencias de búsqueda" hidden></div>
+            </div>
+
+            <!-- Chips flotantes de acceso directo sobre el mapa (estilo Google Maps) -->
+            <div class="quick-chips-bar" id="quick-chips" role="toolbar" aria-label="Accesos rápidos y capas en vivo">
+                <button type="button" id="action-nearby" data-action="toggle-nearby" class="quick-chip quick-chip-nearby" title="Paradas, estaciones y bicis cerca tuyo">
+                    <i aria-hidden="true" data-lucide="radar" class="w-4 h-4"></i>
+                    <span>Cerca</span>
+                </button>
+                <button type="button" id="action-favorites" data-action="toggle-favorites" class="quick-chip quick-chip-favorites" aria-label="Guardados y favoritos" title="Ver viajes, lugares, líneas y paradas guardados">
+                    <i aria-hidden="true" data-lucide="star" class="w-4 h-4"></i>
+                    <span>Guardados</span>
+                    <span id="favorites-count-badge" class="quick-chip-badge" hidden></span>
+                </button>
+                <button type="button" data-action="toggle-type" data-action-arg="bus" id="t-bus" aria-pressed="false" title="Ver colectivos en vivo" class="btn-transport quick-chip quick-chip-layer">
+                    <i aria-hidden="true" data-lucide="bus" class="w-4 h-4"></i>
+                    <span>Colectivos</span>
+                </button>
+                <button type="button" data-action="toggle-type" data-action-arg="subte" id="t-subte" aria-pressed="false" title="Ver subte en vivo" class="btn-transport quick-chip quick-chip-layer">
+                    <i aria-hidden="true" data-lucide="train-front" class="w-4 h-4"></i>
+                    <span>Subte</span>
+                </button>
+                <button type="button" data-action="toggle-type" data-action-arg="train" id="t-train" aria-pressed="false" title="Ver trenes en vivo" class="btn-transport quick-chip quick-chip-layer">
+                    <i aria-hidden="true" data-lucide="train-track" class="w-4 h-4"></i>
+                    <span>Trenes</span>
+                </button>
+                <button type="button" data-action="toggle-type" data-action-arg="bike" id="t-bike" aria-pressed="false" title="Ver Ecobici y bicisendas" class="btn-transport quick-chip quick-chip-layer">
+                    <i aria-hidden="true" data-lucide="bike" class="w-4 h-4"></i>
+                    <span>Ecobici</span>
+                </button>
+                <button type="button" id="action-alerts" data-action="toggle-alert-panel" class="quick-chip quick-chip-alerts" aria-label="Alertas del servicio" title="Ver demoras y cambios de servicio">
+                    <i aria-hidden="true" data-lucide="bell" class="w-4 h-4"></i>
+                    <span>Alertas</span>
+                </button>
+            </div>
+        </div>
+
+        <!-- Aviso compacto de instalación -->
+        <div id="install-banner" class="install-banner" role="region" aria-label="Instalar Radar AMBA" hidden>
+            <span class="install-banner-icon" aria-hidden="true"><i data-lucide="map-pinned" class="w-4 h-4"></i></span>
+            <div class="install-banner-copy">
+                <span id="install-banner-title" class="install-banner-title">Instalá Radar AMBA</span>
+                <span id="install-banner-sub" class="install-banner-sub">Acceso rápido desde tu pantalla</span>
+            </div>
+            <button type="button" id="install-banner-cta" data-action="install-app" class="install-banner-cta">Instalar</button>
+            <button type="button" id="install-banner-dismiss" data-action="dismiss-install-banner" class="install-banner-close" aria-label="Ocultar aviso de instalación" title="Ocultar">
+                <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
+            </button>
+        </div>
+    </div>
+
+    <!-- Avisos de estado/error/actualización (siempre visibles tanto en Explorar como en Cómo llegar) -->
+    <div id="floating-banners-host" class="floating-banners-host">
+        <div id="status-banners" class="status-banners" hidden></div>
+    </div>
+
+    <!-- Header compacto de Cómo llegar (fijo arriba en mobile para dejar el mapa libre en el medio; arriba del panel izquierdo en desktop) -->
+    <div id="directions-top-bar" class="dir-top-bar" hidden inert>
+        <div class="dir-top-nav">
+            <button type="button" id="directions-back" data-action="directions-back" class="gmaps-icon-btn dir-top-back" aria-label="Cerrar Cómo llegar y volver al mapa" title="Volver al mapa">
+                <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i>
+            </button>
+            <div id="directions-mode-tabs" class="dir-mode-tabs" role="tablist" aria-label="Filtrar por tipo de transporte">
+                <button type="button" role="tab" aria-selected="true" class="dir-mode-tab is-active" data-dir-mode="all" title="Todas las opciones">
+                    <span class="dir-mode-label">Todos</span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" class="dir-mode-tab" data-dir-mode="bus" title="Solo colectivos">
+                    <span aria-hidden="true">🚌</span><span class="dir-mode-eta" data-mode-eta="bus"></span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" class="dir-mode-tab" data-dir-mode="subte" title="Solo subte">
+                    <span aria-hidden="true">🚇</span><span class="dir-mode-eta" data-mode-eta="subte"></span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" class="dir-mode-tab" data-dir-mode="train" title="Solo trenes">
+                    <span aria-hidden="true">🚆</span><span class="dir-mode-eta" data-mode-eta="train"></span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" class="dir-mode-tab" data-dir-mode="bike" title="Solo Ecobici">
+                    <span aria-hidden="true">🚲</span><span class="dir-mode-eta" data-mode-eta="bike"></span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" class="dir-mode-tab" data-dir-mode="walk" title="Caminando">
+                    <span aria-hidden="true">🚶</span><span class="dir-mode-eta" data-mode-eta="walk"></span>
+                </button>
+            </div>
+            <button type="button" id="directions-clear-all" data-action="directions-reset" class="gmaps-icon-btn" aria-label="Limpiar recorrido" title="Limpiar recorrido">
+                <i aria-hidden="true" data-lucide="rotate-ccw" class="w-4 h-4"></i>
+            </button>
+        </div>
+
+        <div class="dir-ab-grid">
+            <div class="dir-ab-rail" aria-hidden="true">
+                <span class="dir-rail-dot is-origin"></span>
+                <span class="dir-rail-line"></span>
+                <span class="dir-rail-dot is-dest"></span>
+            </div>
+            <div class="dir-ab-fields">
+                <div class="dir-ab-field" id="directions-origin-anchor">
+                    <input type="text" id="directions-origin" class="dir-ab-input" placeholder="Elegí punto de salida (A)" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Punto de salida">
+                    <button type="button" id="directions-origin-gps-btn" data-action="directions-gps" class="dir-inline-icon-btn" aria-label="Usar mi ubicación" title="Usar mi ubicación" aria-busy="false">
+                        <i aria-hidden="true" data-lucide="locate-fixed" class="w-4 h-4"></i>
+                    </button>
+                    <button type="button" id="directions-origin-map-btn" data-action="directions-pick" data-action-arg="origin" class="dir-inline-icon-btn" aria-label="Marcar salida en el mapa" title="Marcar salida en el mapa">
+                        <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
+                    </button>
+                    <button type="button" id="directions-origin-clear" data-action="directions-clear" data-action-arg="origin" class="dir-inline-icon-btn" aria-label="Borrar salida" title="Borrar salida" hidden>
+                        <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+                <div class="dir-ab-field" id="directions-dest-anchor">
+                    <input type="text" id="directions-dest" class="dir-ab-input" placeholder="¿A dónde vas? (B)" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Destino">
+                    <button type="button" id="directions-dest-map-btn" data-action="directions-pick" data-action-arg="destination" class="dir-inline-icon-btn" aria-label="Marcar destino en el mapa" title="Marcar destino en el mapa">
+                        <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
+                    </button>
+                    <button type="button" id="directions-dest-clear" data-action="directions-clear" data-action-arg="destination" class="dir-inline-icon-btn" aria-label="Borrar destino" title="Borrar destino" hidden>
+                        <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+            </div>
+            <button type="button" id="directions-swap" data-action="directions-swap" class="dir-swap-btn" aria-label="Invertir salida y destino" title="Invertir salida y destino">
+                <i aria-hidden="true" data-lucide="arrow-up-down" class="w-4 h-4"></i>
+            </button>
+        </div>
+
+        <div class="dir-ab-meta-row">
+            <div id="directions-origin-status" class="dir-inline-status" data-tone="info" aria-live="polite" hidden>
+                <span class="dir-status-dot" aria-hidden="true"></span>
+                <span id="directions-origin-status-text"></span>
+            </div>
+            <div id="directions-dest-status" class="dir-inline-status" data-tone="info" aria-live="polite" hidden>
+                <span class="dir-status-dot" aria-hidden="true"></span>
+                <span id="directions-dest-status-text"></span>
+            </div>
+            <button type="button" id="directions-save-trip-btn" data-action="directions-toggle-fav-trip" class="dir-save-trip-btn" aria-pressed="false" title="Guardar este viaje en favoritos" hidden>
+                <span class="dir-save-trip-star" aria-hidden="true">☆</span>
+                <span id="directions-save-trip-label">Guardar viaje</span>
+            </button>
+            <button type="button" id="directions-options-toggle" data-action="directions-toggle-options" class="dir-options-toggle-btn" aria-expanded="false" aria-controls="directions-options-drawer">
+                <i aria-hidden="true" data-lucide="sliders-horizontal" class="w-3.5 h-3.5"></i>
+                <span id="directions-options-label">Hasta 10 cuadras</span>
+                <i aria-hidden="true" data-lucide="chevron-down" class="w-3.5 h-3.5 dir-options-chevron"></i>
+            </button>
+        </div>
+
+        <div id="directions-options-drawer" class="dir-options-drawer" hidden>
+            <span class="dir-options-drawer-label">Máximo a caminar:</span>
+            <div id="directions-walk-group" class="dir-inline-walk-chips" role="radiogroup" aria-label="Cuánto caminar"></div>
+        </div>
+
+        <div id="directions-recent" class="dir-recent" role="group" aria-label="Destinos recientes" hidden></div>
+        <div id="directions-suggestions" class="directions-suggestions" hidden></div>
+    </div>
+
+    <!-- Hoja inferior arrastrable (mobile) / panel izquierdo (desktop): solo se muestra cuando hay una vista abierta (Cómo llegar, Cerca, Alertas o Lugar). -->
+    <aside id="app-sheet" class="app-sheet" data-sheet-state="half" data-panel-minimized="false" data-view="main" aria-label="Panel de detalles">
+        <div id="sheet-drag-zone" class="sheet-drag-zone">
+            <button type="button" id="panel-toggle" class="sheet-handle" aria-expanded="false" aria-controls="sheet-body" aria-label="Expandir panel">
+                <span class="sheet-grabber" aria-hidden="true"></span>
+            </button>
         </div>
 
         <div id="sheet-body" class="sheet-body">
-            <div id="install-banner" class="install-banner" role="region" aria-label="Instalar Radar AMBA" hidden>
-                <span class="install-banner-icon" aria-hidden="true"><i data-lucide="map-pinned" class="w-4 h-4"></i></span>
-                <div class="install-banner-copy">
-                    <span id="install-banner-title" class="install-banner-title">Instalá Radar AMBA</span>
-                    <span id="install-banner-sub" class="install-banner-sub">Acceso rápido desde tu pantalla</span>
-                </div>
-                <button type="button" id="install-banner-cta" data-action="install-app" class="install-banner-cta">Instalar</button>
-                <button type="button" id="install-banner-dismiss" data-action="dismiss-install-banner" class="install-banner-close" aria-label="Ocultar aviso de instalación" title="Ocultar">
-                    <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
-                </button>
-            </div>
-            <section id="view-main" class="sheet-view is-open" aria-label="Menú principal">
-                <div class="main-menu-primary" data-peek-end>
-                    <button type="button" id="action-directions" data-action="toggle-directions" class="menu-card menu-card-primary">
-                        <span class="menu-card-icon" aria-hidden="true"><i data-lucide="route" class="w-5 h-5"></i></span>
-                        <span class="menu-card-copy">
-                            <span class="menu-card-title">Ir a un destino</span>
-                            <span class="menu-card-description">Compará colectivo, subte, tren y Ecobici</span>
-                        </span>
-                        <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
-                    </button>
-                </div>
+            <!-- Vista vacía en modo explorar: en este estado #app-sheet queda oculto para dejar 100 % mapa libre -->
+            <section id="view-main" class="sheet-view is-open" aria-label="Explorar mapa"></section>
 
-                <div id="panel-content" class="panel-content">
-                    <div class="main-menu-list" role="group" aria-label="Acciones principales">
-                        <button type="button" id="action-live" data-action="toggle-live" class="menu-card menu-card-live">
-                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radio" class="w-5 h-5"></i></span>
-                            <span class="menu-card-copy">
-                                <span class="menu-card-title">Ver transporte en vivo</span>
-                                <span id="live-summary" class="menu-card-description">Colectivos, subte, trenes, bici y buscador</span>
-                            </span>
-                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
+            <!-- Tarjeta de lugar seleccionado desde el buscador universal (estilo Google Maps) -->
+            <section id="place-panel" class="sheet-view" role="region" aria-labelledby="place-title" inert>
+                <div class="view-header place-view-header" data-peek-end>
+                    <div class="place-heading">
+                        <h2 id="place-title" class="view-title">Lugar</h2>
+                        <p id="place-subtitle" class="place-subtitle"></p>
+                    </div>
+                    <div class="place-header-actions">
+                        <button type="button" id="place-fav-btn" data-action="place-toggle-fav" class="fav-star place-fav-btn" aria-pressed="false" aria-label="Guardar lugar en favoritos" title="Guardar en favoritos">
+                            <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.2L12 17.1 6.4 20l1.1-6.2L2.9 9.4l6.3-.9z"/></svg>
                         </button>
-                        <button type="button" id="action-nearby" data-action="toggle-nearby" class="menu-card menu-card-nearby" title="Ver paradas, estaciones y bicis cercanas">
-                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radar" class="w-5 h-5"></i></span>
-                            <span class="menu-card-copy">
-                                <span class="menu-card-title">Cerca tuyo</span>
-                                <span class="menu-card-description">Paradas, estaciones y bicis</span>
-                            </span>
-                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
+                        <button type="button" id="place-close" data-action="close-place-panel" class="gmaps-icon-btn" aria-label="Cerrar lugar" title="Cerrar">
+                            <i aria-hidden="true" data-lucide="x" class="w-4 h-4"></i>
                         </button>
                     </div>
+                </div>
+                <div class="place-actions">
+                    <button type="button" id="place-directions-btn" data-action="place-directions" class="place-cta-primary">
+                        <i aria-hidden="true" data-lucide="corner-up-right" class="w-4 h-4"></i>
+                        <span>Cómo llegar</span>
+                    </button>
+                    <button type="button" id="place-nearby-btn" data-action="place-nearby" class="place-cta-secondary">
+                        <i aria-hidden="true" data-lucide="radar" class="w-4 h-4"></i>
+                        <span>Ver cerca</span>
+                    </button>
                 </div>
             </section>
 
-            <section id="live-panel" class="sheet-view" role="region" aria-labelledby="live-title" inert>
+            <section id="favorites-panel" class="sheet-view" role="region" aria-labelledby="favorites-title" inert>
                 <div class="view-header" data-peek-end>
-                    <button type="button" id="live-back" data-action="toggle-live" class="back-btn" title="Cerrar transporte en vivo y volver">
-                        <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Volver</span>
+                    <button type="button" id="favorites-back" data-action="toggle-favorites" class="back-btn" title="Cerrar guardados">
+                        <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Mapa</span>
                     </button>
-                    <h2 id="live-title" class="view-title">Transporte en vivo</h2>
+                    <h2 id="favorites-title" class="view-title" tabindex="-1">Guardados</h2>
+                    <button type="button" id="favorites-edit" class="chip chip-small chip-secondary favorites-edit-btn" aria-pressed="false" hidden>Editar</button>
                 </div>
-                <div class="live-panel-body">
-                    <div class="search-wrap">
-                        <i aria-hidden="true" data-lucide="search" class="search-icon w-4 h-4"></i>
-                        <input type="search" id="search" class="search-input" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results" aria-label="Buscar línea, estación o tren" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="Ej.: línea 60 o estación Lacroze">
-                        <button type="button" id="search-clear" class="search-clear" aria-label="Borrar búsqueda" title="Borrar búsqueda" hidden>
-                            <i aria-hidden="true" data-lucide="x" class="w-4 h-4"></i>
-                        </button>
-                        <div id="search-results" class="search-results" role="listbox" aria-label="Sugerencias de búsqueda" hidden></div>
-                        <p id="search-live" class="sr-only" aria-live="polite"></p>
+                <div id="favorites-slot" class="favorites-slot">
+                    <div id="favorites-trips-section" class="favorites-section" hidden>
+                        <h3 class="favorites-section-title">Viajes guardados</h3>
+                        <ul id="favorites-trips-list" class="favorites-list"></ul>
                     </div>
-                    <div class="live-layers-section">
-                        <p id="transport-filter-help" class="panel-section-description">Capas visibles en el mapa. Podés activar varias a la vez.</p>
-                        <div class="type-toggles" role="group" aria-label="Transportes visibles en el mapa" aria-describedby="transport-filter-help">
-                            <button type="button" data-action="toggle-type" data-action-arg="bus" id="t-bus" aria-pressed="false" title="Activar o desactivar colectivos" class="btn-transport type-toggle">
-                                <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="bus" class="w-4 h-4"></i></span>
-                                <span class="type-toggle-label">Colectivos</span>
-                                <span class="type-toggle-dot" aria-hidden="true"></span>
-                            </button>
-                            <button type="button" data-action="toggle-type" data-action-arg="subte" id="t-subte" aria-pressed="false" title="Activar o desactivar subte" class="btn-transport type-toggle">
-                                <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="train-front" class="w-4 h-4"></i></span>
-                                <span class="type-toggle-label">Subte</span>
-                                <span class="type-toggle-dot" aria-hidden="true"></span>
-                            </button>
-                            <button type="button" data-action="toggle-type" data-action-arg="train" id="t-train" aria-pressed="false" title="Activar o desactivar trenes" class="btn-transport type-toggle">
-                                <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="train-track" class="w-4 h-4"></i></span>
-                                <span class="type-toggle-label">Trenes</span>
-                                <span class="type-toggle-dot" aria-hidden="true"></span>
-                            </button>
-                            <button type="button" data-action="toggle-type" data-action-arg="bike" id="t-bike" aria-pressed="false" title="Activar o desactivar Ecobici" class="btn-transport type-toggle">
-                                <span class="type-toggle-icon" aria-hidden="true"><i data-lucide="bike" class="w-4 h-4"></i></span>
-                                <span class="type-toggle-label">Ecobici</span>
-                                <span class="type-toggle-dot" aria-hidden="true"></span>
-                            </button>
-                        </div>
+                    <div id="favorites-other-section" class="favorites-section" hidden>
+                        <h3 class="favorites-section-title">Lugares, líneas y estaciones</h3>
+                        <ul id="favorites-list" class="favorites-list"></ul>
+                    </div>
+                    <div id="favorites-empty" class="nearby-empty-state favorites-empty">
+                        <p class="nearby-empty-title">Todavía no guardaste nada</p>
+                        <p class="nearby-empty-text">Tocá la estrella ☆ en un viaje A → B, en un lugar, en una línea de colectivo o en una estación para tenerlo a un toque.</p>
                     </div>
                 </div>
             </section>
 
             <section id="nearby-panel" class="sheet-view" role="region" aria-labelledby="nearby-title" inert>
                 <div class="view-header" data-peek-end>
-                    <button type="button" id="nearby-back" data-action="toggle-nearby" class="back-btn" title="Cerrar cercanos y volver">
-                        <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Volver</span>
+                    <button type="button" id="nearby-back" data-action="toggle-nearby" class="back-btn" title="Cerrar cercanos">
+                        <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Mapa</span>
                     </button>
-                    <h2 id="nearby-title" class="view-title">Cercano a vos</h2>
+                    <h2 id="nearby-title" class="view-title">Cerca tuyo</h2>
                     <button type="button" id="nearby-refresh-btn" data-action="nearby-refresh" class="icon-btn" aria-label="Actualizar cercanos" title="Actualizar cercanos">
                         <i aria-hidden="true" data-lucide="refresh-cw" class="w-4 h-4"></i>
                     </button>
@@ -229,171 +354,26 @@
 
             <section id="alerts-panel" class="sheet-view" role="region" aria-labelledby="alerts-title" inert>
                 <div class="view-header" data-peek-end>
-                    <button type="button" id="alerts-back" data-action="toggle-alert-panel" class="back-btn" title="Cerrar alertas y volver">
-                        <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Volver</span>
+                    <button type="button" id="alerts-back" data-action="toggle-alert-panel" class="back-btn" title="Cerrar alertas">
+                        <i aria-hidden="true" data-lucide="arrow-left" class="w-5 h-5"></i><span>Mapa</span>
                     </button>
                     <h2 id="alerts-title" class="view-title">Alertas del servicio</h2>
                 </div>
                 <div id="alerts-container" class="alerts-list"></div>
             </section>
 
-            <section id="directions-panel" class="sheet-view" role="region" aria-labelledby="directions-title" data-step="origin" inert>
-                <div class="view-header directions-view-header" data-peek-end>
-                    <button type="button" id="directions-back" data-action="directions-back" class="back-btn" title="Ver el mapa">
-                        <span class="dir-back-icon-explore" aria-hidden="true"><i data-lucide="map" class="w-4 h-4"></i></span>
-                        <span class="dir-back-icon-prev" aria-hidden="true"><i data-lucide="arrow-left" class="w-4 h-4"></i></span>
-                        <span id="directions-back-label">Ver mapa</span>
-                    </button>
-                    <h2 id="directions-title" class="view-title">Cómo llegar</h2>
-                    <button type="button" id="directions-clear-all" data-action="directions-reset" class="icon-btn" aria-label="Empezar de nuevo" title="Empezar de nuevo">
-                        <i aria-hidden="true" data-lucide="rotate-ccw" class="w-4 h-4"></i>
-                    </button>
-                </div>
-
-                <div id="directions-progress" class="dir-progress" role="img" aria-label="Paso 1 de 4">
-                    <span class="dir-progress-dot" data-dir-dot="origin"></span>
-                    <span class="dir-progress-dot" data-dir-dot="intent"></span>
-                    <span class="dir-progress-dot" data-dir-dot="destination"></span>
-                    <span class="dir-progress-dot" data-dir-dot="walk"></span>
-                </div>
-
-                <div id="directions-trip-summary" class="dir-trip-summary" hidden></div>
-
-                <!-- Pregunta 1: ¿Dónde estás? -->
-                <div id="directions-stage-origin" class="dir-stage" data-stage="origin">
-                    <h3 class="dir-question-title">¿Dónde estás?</h3>
-                    <p class="dir-question-sub">Colectivos, subte, tren y Ecobici del AMBA en tiempo real. Ubicá tu punto para empezar.</p>
-
-                    <div id="directions-origin-status" class="dir-location-status" data-tone="info" aria-live="polite" hidden>
-                        <span class="dir-status-dot" aria-hidden="true"></span>
-                        <span id="directions-origin-status-text"></span>
-                    </div>
-
-                    <button type="button" id="directions-next-dest" data-action="directions-next-dest" class="dir-primary-cta" hidden>
-                        <span>Seguir</span>
-                        <i aria-hidden="true" data-lucide="arrow-right" class="w-4 h-4"></i>
-                    </button>
-
-                    <button type="button" id="directions-origin-gps-btn" data-action="directions-gps" class="dir-quick-btn dir-big-btn" aria-busy="false">
-                        <span class="dir-quick-btn-icon" aria-hidden="true"><i data-lucide="locate-fixed" class="w-5 h-5"></i></span>
-                        <span class="dir-quick-btn-spinner" aria-hidden="true"></span>
-                        <span id="directions-origin-gps-label">Usar mi ubicación</span>
-                    </button>
-                    <button type="button" id="directions-origin-map-btn" data-action="directions-pick" data-action-arg="origin" class="dir-quick-btn dir-big-btn">
-                        <i aria-hidden="true" data-lucide="map-pin" class="w-5 h-5"></i>
-                        <span>Elegir en el mapa</span>
-                    </button>
-
-                    <div class="dir-or-divider" aria-hidden="true"><span>o escribí tu dirección</span></div>
-
-                    <div class="dir-autocomplete-anchor" id="directions-origin-anchor">
-                        <label for="directions-origin" class="dir-input-label">
-                            <i aria-hidden="true" data-lucide="pencil-line" class="w-3.5 h-3.5"></i>
-                            <span>Escribí acá dónde estás</span>
-                        </label>
-                        <div class="directions-inputs-box dir-single-input-box">
-                            <div class="directions-field">
-                                <span class="dir-input-icon-badge" aria-hidden="true"><i data-lucide="search" class="dir-input-icon w-4 h-4"></i></span>
-                                <div class="directions-input-wrap">
-                                    <input type="text" id="directions-origin" class="directions-input" placeholder="Ej.: Corrientes 1234 o Palermo" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="Escribir la dirección donde estás" aria-describedby="directions-origin-hint">
-                                    <button type="button" id="directions-origin-clear" data-action="directions-clear" data-action-arg="origin" class="directions-clear-btn" aria-label="Borrar" title="Borrar" hidden>
-                                        <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                        <p id="directions-origin-hint" class="dir-input-hint">Tocá el recuadro, escribí calle y altura y elegí una opción.</p>
-                        <div id="directions-suggestions" class="directions-suggestions" hidden></div>
-                    </div>
-                </div>
-
-                <!-- Pregunta 2: ¿Qué querés hacer? -->
-                <div id="directions-stage-intent" class="dir-stage" data-stage="intent" hidden>
-                    <h3 class="dir-question-title">¿Qué querés hacer?</h3>
-                    <p class="dir-stage-sub">Elegí una opción para continuar.</p>
-                    <div class="dir-intent-list" role="group" aria-label="Elegí qué querés ver">
-                        <button type="button" id="directions-intent-nearby" data-action="directions-choose-intent" data-action-arg="nearby" class="menu-card menu-card-nearby dir-intent-card">
-                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radar" class="w-5 h-5"></i></span>
-                            <span class="menu-card-copy">
-                                <span class="menu-card-title">Ver transportes cerca</span>
-                                <span class="menu-card-description">Paradas, estaciones, bicis y próximos arribos</span>
-                            </span>
-                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
-                        </button>
-                        <button type="button" id="directions-intent-live" data-action="directions-choose-intent" data-action-arg="live" class="menu-card menu-card-live dir-intent-card">
-                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="radio" class="w-5 h-5"></i></span>
-                            <span class="menu-card-copy">
-                                <span class="menu-card-title">Ver transporte en vivo</span>
-                                <span class="menu-card-description">Colectivos, subte, trenes y buscador en el mapa</span>
-                            </span>
-                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
-                        </button>
-                        <button type="button" id="directions-intent-directions" data-action="directions-choose-intent" data-action-arg="directions" class="menu-card menu-card-primary dir-intent-card">
-                            <span class="menu-card-icon" aria-hidden="true"><i data-lucide="route" class="w-5 h-5"></i></span>
-                            <span class="menu-card-copy">
-                                <span class="menu-card-title">Ir a un destino</span>
-                                <span class="menu-card-description">Compará colectivo, subte, tren y Ecobici paso a paso</span>
-                            </span>
-                            <i aria-hidden="true" data-lucide="chevron-right" class="menu-card-arrow w-4 h-4"></i>
-                        </button>
-                    </div>
-                </div>
-
-                <!-- Pregunta 3: ¿A dónde vas? -->
-                <div id="directions-stage-destination" class="dir-stage" data-stage="destination" hidden>
-                    <h3 class="dir-question-title">¿A dónde vas?</h3>
-                    <p class="dir-stage-sub">Escribí una dirección, barrio o estación y elegí una opción de la lista.</p>
-
-                    <div class="dir-autocomplete-anchor" id="directions-dest-anchor">
-                        <label for="directions-dest" class="dir-input-label">
-                            <i aria-hidden="true" data-lucide="pencil-line" class="w-3.5 h-3.5"></i>
-                            <span>Escribí acá tu destino</span>
-                        </label>
-                        <div class="directions-inputs-box dir-single-input-box">
-                            <div class="directions-field">
-                                <span class="dir-input-icon-badge" aria-hidden="true"><i data-lucide="search" class="dir-input-icon w-4 h-4"></i></span>
-                                <div class="directions-input-wrap">
-                                    <input type="text" id="directions-dest" class="directions-input" placeholder="Ej.: Santa Fe 2400 o Retiro" autocomplete="off" spellcheck="false" enterkeyhint="search" aria-label="A dónde vas" aria-describedby="directions-dest-hint">
-                                    <button type="button" id="directions-dest-clear" data-action="directions-clear" data-action-arg="destination" class="directions-clear-btn" aria-label="Borrar" title="Borrar" hidden>
-                                        <i aria-hidden="true" data-lucide="x" class="w-3.5 h-3.5"></i>
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                        <p id="directions-dest-hint" class="dir-input-hint">Tocá el recuadro para escribir calle y altura, lugar o estación.</p>
-                    </div>
-
-                    <div id="directions-recent" class="dir-recent" role="group" aria-label="Destinos recientes" hidden></div>
-
-                    <div id="directions-dest-status" class="dir-location-status" data-tone="info" aria-live="polite" hidden>
-                        <span class="dir-status-dot" aria-hidden="true"></span>
-                        <span id="directions-dest-status-text"></span>
-                    </div>
-
-                    <button type="button" id="directions-next-walk" data-action="directions-next-walk" class="dir-primary-cta" hidden>
-                        <span>Seguir</span>
-                        <i aria-hidden="true" data-lucide="arrow-right" class="w-4 h-4"></i>
-                    </button>
-
-                    <div class="dir-or-divider" aria-hidden="true"><span>o también podés</span></div>
-
-                    <button type="button" id="directions-dest-map-btn" data-action="directions-pick" data-action-arg="destination" class="dir-quick-btn dir-big-btn">
-                        <i aria-hidden="true" data-lucide="map-pin" class="w-5 h-5"></i>
-                        <span>Elegir en el mapa</span>
-                    </button>
-                </div>
-
-                <!-- Pregunta 4: ¿Cuánto querés caminar? -->
-                <div id="directions-stage-walk" class="dir-stage" data-stage="walk" hidden>
-                    <h3 id="directions-walk-label" class="dir-question-title">¿Cuánto querés caminar?</h3>
-                    <p class="dir-stage-sub">Tocá una opción para buscar tus mejores viajes.</p>
-                    <div id="directions-walk-group" class="dir-walk-options" role="radiogroup" aria-labelledby="directions-walk-label"></div>
-                </div>
-
-                <div id="directions-results" class="directions-results" hidden></div>
+            <section id="directions-panel" class="sheet-view" role="region" aria-label="Opciones de viaje" data-step="options" inert>
+                <div id="directions-results" class="directions-results"></div>
             </section>
         </div>
     </aside>
+
+    <!-- Pill flotante cuando los colectivos de la línea buscada están fuera del encuadre actual -->
+    <button type="button" id="map-offscreen-pill" data-action="fit-filtered-buses" class="map-offscreen-pill" hidden>
+        <span aria-hidden="true">🚌</span>
+        <span id="map-offscreen-pill-text"></span>
+        <span class="map-offscreen-pill-cta">Ver todos</span>
+    </button>
 
     <div id="map-hint" class="map-hint" aria-hidden="true" hidden>
         <i data-lucide="zoom-in" class="w-4 h-4"></i><span>Acercá para ver colectivos</span>
@@ -402,8 +382,12 @@
     <div id="directions-map-banner" class="dir-map-banner" role="status" aria-live="polite" hidden>
         <span id="directions-map-banner-dot" class="dir-map-banner-dot" aria-hidden="true"></span>
         <span id="directions-map-banner-text" class="dir-map-banner-text">Tocá el mapa para marcar tu salida</span>
-        <button type="button" id="directions-map-banner-action" class="dir-map-banner-action" hidden>Continuar</button>
+        <button type="button" id="directions-map-banner-action" class="dir-map-banner-action" hidden>Listo</button>
     </div>
+
+    <button type="button" id="map-theme-fab" data-action="cycle-map-theme" class="map-fab map-fab-theme" aria-label="Cambiar tema del mapa (claro u oscuro)" title="Cambiar tema del mapa">
+        <i aria-hidden="true" data-lucide="sun-moon" class="w-5 h-5"></i>
+    </button>
 
     <button type="button" id="map-relocate-fab" data-action="relocate-user" class="map-fab map-fab-relocate" aria-label="Marcar mi ubicación en el mapa" title="Marcar mi ubicación en el mapa">
         <i aria-hidden="true" data-lucide="map-pin" class="w-5 h-5"></i>

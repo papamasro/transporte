@@ -215,6 +215,7 @@ function renderBusLayer(filter, bounds) {
 
     if (shouldRenderBuses && isBusZoomTooLow(filter) && !hasDirectionsTransit) {
         markerRenderState.busHiddenByZoom = true;
+        if (typeof setMapStatusOffscreenBuses === 'function') setMapStatusOffscreenBuses(null);
     } else if (shouldRenderBuses) {
         const filterToken = filter ? normalizeLineToken(filter) : '';
         const vehicles = Array.isArray(globalThis.cache.bus) ? globalThis.cache.bus : [];
@@ -224,6 +225,8 @@ function renderBusLayer(filter, bounds) {
         const preferExactBranch = !!(activeTransit?.busLineBranches?.size > 0)
             && vehicles.some(v => matchesDirectionsActiveBus(v, activeTransit, { requireExactBranch: true }));
 
+        let inViewCount = 0;
+        const filteredCoords = [];
         for (let index = 0; index < vehicles.length; index++) {
             const vehicle = vehicles[index];
 
@@ -235,7 +238,10 @@ function renderBusLayer(filter, bounds) {
 
             const coords = getVehicleCoordinates(vehicle);
             if (!coords) continue;
-            if (!filter && !hasDirectionsTransit && !bounds.contains([coords.lat, coords.lon])) continue;
+            const insideBounds = !bounds || bounds.contains([coords.lat, coords.lon]);
+            if (!filter && !hasDirectionsTransit && !insideBounds) continue;
+            if (insideBounds) inViewCount += 1;
+            if (filter && !hasDirectionsTransit) filteredCoords.push([coords.lat, coords.lon]);
 
             const key = getVehicleUniqueKey(vehicle) || `idx:${index}`;
             if (seenKeys.has(key)) continue;
@@ -243,7 +249,19 @@ function renderBusLayer(filter, bounds) {
             items.push({ key, vehicle, lat: coords.lat, lon: coords.lon });
         }
 
-        visibleCount = items.length;
+        visibleCount = filter && !hasDirectionsTransit ? inViewCount : items.length;
+        if (typeof setMapStatusOffscreenBuses === 'function') {
+            if (filter && !hasDirectionsTransit && items.length > 0 && inViewCount === 0) {
+                setMapStatusOffscreenBuses({
+                    total: items.length,
+                    inView: inViewCount,
+                    query: String(filter).trim(),
+                    coords: filteredCoords
+                });
+            } else {
+                setMapStatusOffscreenBuses(null);
+            }
+        }
         const grid = hasDirectionsTransit ? null : getBusClusterGrid(filter, map.getZoom(), items.length);
         const individual = grid ? clusterBusItems(items, grid, seenClusterKeys) : items;
         for (const item of individual) {

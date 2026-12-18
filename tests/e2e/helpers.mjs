@@ -47,26 +47,11 @@ export async function bootApp(page, options = {}) {
 
     await page.goto(path);
     if (dismissLocation) await dismissLocationPrompt(page);
-    if (options.keepDirectionsOpen !== true) {
+    if (options.openDirections === true || options.keepDirectionsOpen === true) {
         const isDirOpen = await page.locator('#directions-panel').evaluate(el => el.classList.contains('is-open'));
-        if (isDirOpen) {
-            await page.evaluate(() => {
-                if (typeof closeDirectionsPanel === 'function') closeDirectionsPanel();
-            });
-            await expect(page.locator('#directions-panel')).not.toHaveClass(/is-open/);
-            if (await isSheetLayout(page)) {
-                await page.evaluate(() => setSheetState('peek', { silent: true }));
-                await page.evaluate(() => new Promise(resolve => {
-                    const sheet = document.getElementById('app-sheet');
-                    let last = Number.NaN;
-                    const check = () => {
-                        const top = sheet.getBoundingClientRect().top;
-                        if (Math.abs(top - last) < 0.5) resolve();
-                        else { last = top; setTimeout(check, 60); }
-                    };
-                    check();
-                }));
-            }
+        if (!isDirOpen) {
+            await page.locator('#action-directions').click();
+            await expect(page.locator('#directions-panel')).toHaveClass(/is-open/);
         }
     }
     if (enableBus) {
@@ -103,45 +88,61 @@ export async function confirmLocationIfPrompted(page) {
 
 export const isSheetLayout = page => page.evaluate(() => matchMedia('(max-width: 767px)').matches);
 
-// Región de pantalla libre (sin hoja/barra lateral encima), con margen.
+// Región de pantalla libre (sin hoja/barra lateral ni barra superior encima), con margen.
 async function getClearMapArea(page) {
     return page.evaluate(() => {
-        const rect = document.getElementById('app-sheet').getBoundingClientRect();
+        const sheetEl = document.getElementById('app-sheet');
+        const sheetVisible = sheetEl && sheetEl.getAttribute('data-view') !== 'main' && getComputedStyle(sheetEl).display !== 'none';
+        const rect = sheetVisible ? sheetEl.getBoundingClientRect() : { top: window.innerHeight, right: 0 };
+        const topShell = document.getElementById('top-shell');
+        const dirBar = document.getElementById('directions-top-bar');
+        let topClear = 40;
+        if (dirBar && !dirBar.hidden) {
+            topClear = Math.max(topClear, dirBar.getBoundingClientRect().bottom + 24);
+        } else if (topShell && topShell.getAttribute('data-hidden') !== 'true') {
+            topClear = Math.max(topClear, topShell.getBoundingClientRect().bottom + 24);
+        }
         const sheet = matchMedia('(max-width: 767px)').matches;
         return {
-            left: (sheet ? 0 : rect.right) + 40,
+            left: (sheet || !sheetVisible ? 0 : rect.right) + 40,
             right: window.innerWidth - 40,
-            top: 40,
-            bottom: (sheet ? rect.top : window.innerHeight) - 60
+            top: topClear,
+            bottom: (sheet && sheetVisible ? rect.top : window.innerHeight) - 60
         };
     });
 }
 
-// Mobile: lleva la hoja a "media" si está contraída. Desktop/tablet: la barra lateral siempre está abierta.
+// Mobile: si hay hoja abierta y está contraída, la lleva a "media". En modo explorar (sin hoja), es no-op.
 export async function openPanel(page) {
     if (!(await isSheetLayout(page))) return;
+    const view = await page.locator('#app-sheet').getAttribute('data-view');
+    if (view === 'main') return;
     const toggle = page.locator('#panel-toggle');
-    if ((await toggle.getAttribute('aria-expanded')) !== 'true') await toggle.click();
-    await expect(page.locator('#panel-content')).not.toHaveAttribute('inert', '');
+    if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) !== 'true') {
+        await toggle.click();
+    }
+    await expect(page.locator('#sheet-body')).not.toHaveAttribute('inert', '');
 }
 
 export async function closePanel(page) {
     if (!(await isSheetLayout(page))) return;
+    const view = await page.locator('#app-sheet').getAttribute('data-view');
+    if (view === 'main') return;
     const toggle = page.locator('#panel-toggle');
-    if ((await toggle.getAttribute('aria-expanded')) === 'true') await toggle.click();
+    if (await toggle.isVisible() && (await toggle.getAttribute('aria-expanded')) === 'true') {
+        await toggle.click();
+    }
 }
 
 export async function openLivePanel(page) {
-    const panel = page.locator('#live-panel');
-    if (await panel.evaluate(el => el.classList.contains('is-open'))) return;
-    if (await page.locator('#view-main').evaluate(el => !el.classList.contains('is-open'))) {
-        await page.evaluate(() => toggleLivePanel());
-    } else {
-        await openPanel(page);
-        await page.locator('#action-live').click();
+    // En la UX estilo Google Maps, el buscador y los chips de capas (#t-bus/subte/train/bike)
+    // están siempre visibles arriba del mapa en #top-shell cuando no está abierto Cómo llegar.
+    const isDirOpen = await page.locator('#directions-panel').evaluate(el => el.classList.contains('is-open'));
+    if (isDirOpen) {
+        await page.locator('#directions-back').click();
     }
-    await expect(panel).toHaveClass(/is-open/);
-    await expect(panel).not.toHaveAttribute('inert', '');
+    await expect(page.locator('#top-shell')).toHaveAttribute('data-hidden', 'false');
+    await expect(page.locator('#search')).toBeVisible();
 }
 
 export async function openSearchPanel(page) {

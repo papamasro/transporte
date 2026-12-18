@@ -95,8 +95,8 @@ test.describe('service worker', () => {
         await expect.poll(() => page.evaluate(() => !!navigator.serviceWorker.controller)).toBe(true);
         await context.setOffline(true);
         await page.reload();
-        await expect(page.locator('#app-sheet')).toBeVisible();
-        await expect(page.locator('#directions-panel')).toBeVisible();
+        await expect(page.locator('#top-shell')).toBeVisible();
+        await expect(page.locator('#search')).toBeVisible();
         await expect(page.locator('#map.leaflet-container')).toBeVisible();
         expect(await page.evaluate(() => typeof L === 'object' && typeof busAnimGetStats === 'function')).toBe(true);
         expect(await page.evaluate(() => document.fonts.check('700 16px Outfit'))).toBe(true);
