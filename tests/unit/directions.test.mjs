@@ -2261,3 +2261,121 @@ test('renderDirectionsResults y renderSelectedRouteDetail muestran destinos del 
     assert.match(detailHtml, /También desde/);
     assert.doesNotMatch(detailHtml, />60Q<|>60V<|>60W<|>60K<|>60L</);
 });
+
+test('selectTopDirectionsRoutes prioriza colectivo/subte/tren como #1 en viajes > 2.2 km por sobre pedalear en Ecobici', () => {
+    const { app } = createDirectionsApp();
+    const longBike = {
+        id: 'ecobici-long',
+        type: 'bike',
+        title: 'Ecobici',
+        durationMin: 36,
+        distanceMeters: 6800,
+        legs: [
+            { mode: 'walk', distanceMeters: 200 },
+            { mode: 'bike', distanceMeters: 6400 },
+            { mode: 'walk', distanceMeters: 200 }
+        ]
+    };
+    const directBus = {
+        id: 'bus-151',
+        type: 'bus',
+        title: 'Línea 151',
+        durationMin: 41,
+        distanceMeters: 6300,
+        legs: [
+            { mode: 'walk', distanceMeters: 350 },
+            { mode: 'bus', lineName: 'Línea 151', distanceMeters: 5600 },
+            { mode: 'walk', distanceMeters: 350 }
+        ]
+    };
+
+    const ranked = app.selectTopDirectionsRoutes([longBike, directBus], 5);
+    assert.equal(ranked[0].id, 'bus-151', 'El colectivo debe auto-seleccionarse primero en viajes de ~6.5 km');
+    assert.equal(ranked[1].id, 'ecobici-long', 'Ecobici sigue disponible como alternativa');
+});
+
+test('cámara inteligente enfoca Dónde subo (maxZoom 17) sin alejar a destino lejano, mantiene A/B arrastrables y permite alternar a Ruta completa / Bajada', () => {
+    const fitCalls = [];
+    const createdMarkers = [];
+    const { app, mockElements } = createDirectionsApp({ bus: [] }, {
+        layers: { directionsRoute: { clearLayers() {} } },
+        map: {
+            fitBounds(bounds, opts) {
+                fitCalls.push({ points: bounds.points, maxZoom: opts?.maxZoom });
+            },
+            on() {},
+            getSize: () => ({ x: 1200, y: 800 })
+        },
+        L: {
+            polyline: () => ({ addTo() { return this; } }),
+            circleMarker: () => ({ addTo() { return this; }, bindTooltip() { return this; } }),
+            marker: (coords, opts) => {
+                const m = { coords, opts, addTo() { return this; }, bindTooltip() { return this; }, on() { return this; } };
+                createdMarkers.push(m);
+                return m;
+            },
+            divIcon: opts => opts,
+            latLngBounds: pts => ({ points: pts })
+        }
+    });
+
+    app.directionsState.isOpen = true;
+    app.directionsState.origin = { lat: -34.5605, lon: -58.4620, label: 'Moldes 2431' };
+    app.directionsState.destination = { lat: -34.5895, lon: -58.4250, label: 'Scalabrini Ortiz 1500' };
+    const route = {
+        id: 'bus-151',
+        type: 'bus',
+        title: 'Línea 151',
+        durationMin: 40,
+        distanceMeters: 6400,
+        summaryPills: [{ icon: '🚌', text: 'Línea 151', color: '#7c3aed' }],
+        steps: [
+            { icon: '🚶', text: 'Caminar 280 m hasta Av. Cabildo 2100' },
+            { icon: '🚌', text: 'Tomar Línea 151' },
+            { icon: '🚶', text: 'Bajar en Scalabrini Ortiz 1480 y caminar al destino' }
+        ],
+        legs: [
+            { mode: 'walk', distanceMeters: 280, durationMin: 4, coords: [[-34.5605, -58.4620], [-34.5618, -58.4590]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 151',
+                color: '#7c3aed',
+                fromName: '2100 CABILDO AV.',
+                toName: '1480 SCALABRINI ORTIZ RAUL AV.',
+                coords: [[-34.5618, -58.4590], [-34.5630, -58.4575], [-34.5890, -58.4255]],
+                stops: [
+                    { name: '2100 CABILDO AV.', lat: -34.5618, lon: -58.4590, role: 'board' },
+                    { name: '1480 SCALABRINI ORTIZ RAUL AV.', lat: -34.5890, lon: -58.4255, role: 'alight' }
+                ]
+            },
+            { mode: 'walk', distanceMeters: 90, durationMin: 1, coords: [[-34.5890, -58.4255], [-34.5895, -58.4250]] }
+        ]
+    };
+    app.directionsState.routes = [route];
+    app.selectDirectionsRoute(0);
+
+    // 1. Encuadre inicial en modo 'boarding': maxZoom 17 y NO incluye el destino lejano (-34.5895)
+    assert.equal(fitCalls.length, 1);
+    assert.equal(fitCalls[0].maxZoom, 17);
+    assert.ok(!fitCalls[0].points.some(pt => Math.abs(pt[0] - (-34.5895)) < 1e-4), 'No debe alejar la cámara hasta el destino lejano al abrir');
+
+    // 2. Pines A y B siguen siendo arrastrables aun con ruta calculada
+    const pinOrigin = createdMarkers.find(m => m.opts?.icon?.className === 'directions-pin-origin');
+    const pinDest = createdMarkers.find(m => m.opts?.icon?.className === 'directions-pin-dest');
+    assert.equal(pinOrigin?.opts?.draggable, true);
+    assert.equal(pinDest?.opts?.draggable, true);
+
+    // 3. La tarjeta muestra directamente dónde subís y pasos clicables
+    const resultsHtml = mockElements.get('directions-results').innerHTML;
+    assert.match(resultsHtml, /Subís en <strong>/);
+    assert.match(resultsHtml, /data-action="directions-focus-step"/);
+
+    // 4. Alternar a 'full' incluye todo el viaje; tocar el último paso enfoca la bajada (-34.5895) con maxZoom 17
+    app.setDirectionsCameraMode('full', { collapseMobileSheet: false });
+    assert.equal(fitCalls.at(-1).maxZoom, 16);
+    assert.ok(fitCalls.at(-1).points.some(pt => Math.abs(pt[0] - (-34.5895)) < 1e-4));
+
+    app.focusDirectionsStepOnMap(0, 2);
+    assert.equal(fitCalls.at(-1).maxZoom, 17);
+    assert.ok(fitCalls.at(-1).points.some(pt => Math.abs(pt[0] - (-34.5895)) < 1e-4));
+});

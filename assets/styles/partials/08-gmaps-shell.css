@@ -544,6 +544,8 @@ html[data-map-theme="dark"] .dir-mode-tab.is-active {
 .dir-recent[hidden],
 .dir-save-trip-btn[hidden],
 .dir-detail-panel[hidden],
+.dir-camera-bar[hidden],
+.dir-camera-chip[hidden],
 .quick-chip-badge[hidden],
 .favorites-section[hidden],
 .favorites-list[hidden],
@@ -1289,4 +1291,352 @@ html[data-map-theme="dark"] .favorite-remove {
 .dir-accordion-card .card-timing-slot .dir-timing-box {
     padding: 6px 10px;
     border-radius: 10px;
+}
+
+/* 10. UX Orgánica Cómo llegar: cámara inteligente, etiquetas de parada, pasos clicables y hoja compacta */
+.directions-suggestions-header {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px 4px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--line-soft);
+    margin-bottom: 3px;
+}
+
+.directions-empty-compact {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    padding: 6px 10px !important;
+    font-size: 13px !important;
+    font-weight: 600;
+    color: var(--text-soft) !important;
+    text-align: left !important;
+}
+
+@media (max-width: 767px) {
+    .app-sheet[data-directions-empty="true"] .sheet-drag-zone {
+        padding-bottom: 0;
+    }
+
+    .app-sheet[data-directions-empty="true"] .sheet-handle {
+        min-height: 18px;
+        padding: 6px 0 2px;
+    }
+
+    .app-sheet[data-directions-empty="true"] .sheet-body {
+        padding-top: 2px;
+        padding-bottom: 8px;
+        overflow: hidden;
+    }
+
+    /* En mobile, al planificar un viaje ocultamos FABs secundarios para despejar el mapa */
+    body[data-app-view="directions"] #map-theme-fab,
+    body[data-app-view="directions"] #map-relocate-fab {
+        display: none !important;
+    }
+}
+
+@media (min-width: 768px) {
+    .app-sheet[data-directions-empty="true"] .sheet-body {
+        padding: 8px 14px 10px;
+    }
+}
+
+/* Barra flotante de foco rápido sobre el mapa (Dónde subo · Ver bondis · Ruta completa · Dónde bajo) */
+.dir-camera-bar {
+    position: fixed;
+    z-index: 1180;
+    top: calc(var(--dir-top-bar-h, 176px) + 8px);
+    left: 10px;
+    right: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    pointer-events: none;
+    padding: 2px 2px 6px;
+}
+
+.dir-camera-bar::-webkit-scrollbar {
+    display: none;
+}
+
+@media (max-width: 480px) {
+    .dir-camera-bar {
+        justify-content: flex-start;
+    }
+}
+
+@media (min-width: 768px) {
+    .dir-camera-bar {
+        top: 16px;
+        left: 432px;
+        right: 16px;
+        justify-content: flex-start;
+    }
+}
+
+.dir-camera-chip {
+    pointer-events: auto;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 33px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-popover);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+html[data-map-theme="dark"] .dir-camera-chip {
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+}
+
+.dir-camera-chip:hover {
+    background: var(--surface-raised);
+    border-color: var(--accent-border);
+}
+
+.dir-camera-chip:active {
+    transform: scale(0.96);
+}
+
+.dir-camera-chip.is-active,
+.dir-camera-chip[aria-pressed="true"] {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+    box-shadow: 0 6px 16px rgba(79, 70, 229, 0.38);
+}
+
+/* Etiquetas claras en el mapa para la esquina de subida y la de bajada */
+.dir-stop-callout-wrap,
+.dir-route-arrow-wrap {
+    pointer-events: none;
+    background: transparent;
+    border: 0;
+}
+
+.dir-stop-callout {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3.5px 9px 3.5px 6px;
+    border-radius: 999px;
+    background: var(--surface-popover);
+    color: var(--text);
+    border: 1.5px solid var(--stop-color, #4f46e5);
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.25);
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: 11.5px;
+    line-height: 1.15;
+    white-space: nowrap;
+}
+
+html[data-map-theme="dark"] .dir-stop-callout {
+    background: rgba(15, 23, 42, 0.94);
+    color: #f8fafc;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+}
+
+.dir-stop-callout-tag {
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    background: var(--stop-color, #4f46e5);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+}
+
+.dir-stop-callout.is-alight .dir-stop-callout-tag {
+    background: #e11d48;
+}
+
+.dir-stop-callout.is-alight {
+    border-color: #e11d48;
+}
+
+.dir-stop-callout-name {
+    font-weight: 800;
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dir-route-arrow {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #ffffff;
+    color: var(--arrow-color, #4f46e5);
+    border: 1.5px solid var(--arrow-color, #4f46e5);
+    font-size: 8px;
+    line-height: 1;
+    font-weight: 900;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.24);
+}
+
+/* Línea directa "Subís en <Parada>" en las tarjetas + botón Comparar claro + pasos clicables */
+.dir-card-board-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-soft);
+}
+
+.dir-card-board-line > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dir-card-board-line strong {
+    color: var(--text);
+    font-weight: 700;
+}
+
+.dir-compare-toggle {
+    width: auto !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin-top: 2px;
+}
+
+.dir-compare-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-sunken);
+    color: var(--text-muted);
+    font-size: 10.5px;
+    font-weight: 800;
+    white-space: nowrap;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.dir-compare-toggle:hover .dir-compare-pill {
+    border-color: var(--accent-border);
+    color: var(--accent-text);
+}
+
+.dir-compare-toggle.is-checked .dir-compare-pill {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.dir-compare-toggle.is-primary-active.is-checked .dir-compare-pill {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
+.dir-timeline-step.is-clickable {
+    cursor: pointer;
+    border-radius: 11px;
+    padding: 6px 8px 14px 6px;
+    margin: -4px -6px 0;
+    transition: background-color 0.14s ease;
+}
+
+.dir-timeline-step.is-clickable:last-child {
+    padding-bottom: 6px;
+}
+
+.dir-timeline-step.is-clickable:not(:last-child)::before {
+    left: 20px;
+    top: 36px;
+}
+
+.dir-timeline-step.is-clickable:hover,
+.dir-timeline-step.is-clickable:focus-visible {
+    background: var(--accent-bg);
+    outline: none;
+}
+
+.dir-timeline-focus-hint {
+    flex: none;
+    align-self: center;
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--accent-text);
+    opacity: 0.78;
+    padding-left: 4px;
+}
+
+.dir-timeline-step.is-clickable:hover .dir-timeline-focus-hint {
+    opacity: 1;
+}
+
+/* CTA "Cómo llegar acá" dentro de popups de estaciones y paradas */
+.popup-directions-footer {
+    margin-top: 6px;
+    display: flex;
+}
+
+.popup-directions-cta {
+    width: 100%;
+    margin-top: 6px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(129, 140, 248, 0.45);
+    background: rgba(79, 70, 229, 0.88);
+    color: #ffffff;
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: 11.5px;
+    font-weight: 800;
+    text-align: center;
+    cursor: pointer;
+    transition: background-color 0.14s ease, transform 0.1s ease;
+}
+
+.popup-directions-footer .popup-directions-cta {
+    margin-top: 0;
+}
+
+.popup-directions-cta:hover {
+    background: #4338ca;
+}
+
+.popup-directions-cta:active {
+    transform: scale(0.98);
 }

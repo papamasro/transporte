@@ -330,6 +330,14 @@ function handleDirectionsInput(field, query, { immediate = false } = {}) {
     }
 
     const runSearch = async () => {
+        const container = document.getElementById('directions-suggestions');
+        if (container && container.hidden) {
+            ensureSuggestionsContainerInTopBar(container, field);
+            const safeQ = typeof escapeHtml === 'function' ? escapeHtml(trimmed) : trimmed;
+            container.innerHTML = `<p class="directions-suggestions-empty is-loading" role="status">🔎 Buscando “${safeQ}”…</p>`;
+            container.hidden = false;
+            if (typeof measureDirectionsTopBarHeight === 'function') measureDirectionsTopBarHeight();
+        }
         const result = await searchLocations(trimmed);
         if (requestId !== directionsState.searchRequestId || field !== directionsState.activeField) return;
         directionsState.searchDebounceTimer = null;
@@ -457,18 +465,23 @@ async function searchLocations(query) {
     };
 }
 
+function ensureSuggestionsContainerInTopBar(container, field) {
+    if (!container) return;
+    if (container.dataset) container.dataset.field = field || '';
+    // Mantener siempre #directions-suggestions como hijo directo de #directions-top-bar (debajo de los campos A/B),
+    // nunca dentro de .dir-ab-field (que es una fila flex horizontal de 38px y aplasta el input).
+    const topBar = document.getElementById('directions-top-bar');
+    if (topBar && typeof topBar.appendChild === 'function' && container.parentElement !== topBar) {
+        topBar.appendChild(container);
+    }
+}
+
 function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
     const container = document.getElementById('directions-suggestions');
     if (!container) return;
 
     directionsState.lastSuggestions = Array.isArray(suggestions) ? suggestions : [];
-
-    // Ubicar el desplegable justo debajo del campo activo (paso 1 o paso 2).
-    const anchorId = field === 'origin' ? 'directions-origin-anchor' : 'directions-dest-anchor';
-    const anchor = document.getElementById(anchorId);
-    if (anchor && typeof anchor.appendChild === 'function' && container.parentElement !== anchor) {
-        anchor.appendChild(container);
-    }
+    ensureSuggestionsContainerInTopBar(container, field);
 
     if (!suggestions || suggestions.length === 0) {
         const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
@@ -477,6 +490,7 @@ function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
             : `No encontramos “${safeHtml(query)}” en el AMBA. Probá con una esquina o elegí el punto en el mapa.`;
         container.innerHTML = `<p class="directions-suggestions-empty" role="status">${message}</p>`;
         container.hidden = false;
+        if (typeof measureDirectionsTopBarHeight === 'function') measureDirectionsTopBarHeight();
         if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
         if (typeof ensureWizardInputVisible === 'function' && isMobileSheetViewport() && typeof requestAnimationFrame === 'function') {
             const activeInput = document.getElementById(field === 'origin' ? 'directions-origin' : 'directions-dest');
@@ -486,6 +500,9 @@ function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
     }
 
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
+    const fieldBadge = field === 'origin'
+        ? '<div class="directions-suggestions-header"><span class="directions-dot origin-dot" aria-hidden="true"></span><span>Elegir punto de salida (A)</span></div>'
+        : '<div class="directions-suggestions-header"><span class="directions-dot dest-dot" aria-hidden="true"></span><span>Elegir destino (B)</span></div>';
 
     const suggestionHtml = suggestions.map((item, index) => `
         <button type="button" class="directions-suggestion-item ${item.type === 'street_prompt' ? 'is-street-prompt' : ''}" data-index="${index}">
@@ -499,9 +516,10 @@ function renderDirectionsSuggestions(suggestions, field, query, lookupError) {
     const lookupNotice = lookupError
         ? '<p class="directions-suggestions-empty" role="status">No se pudieron buscar direcciones en OpenStreetMap.</p>'
         : '';
-    container.innerHTML = suggestionHtml + lookupNotice;
+    container.innerHTML = fieldBadge + suggestionHtml + lookupNotice;
 
     container.hidden = false;
+    if (typeof measureDirectionsTopBarHeight === 'function') measureDirectionsTopBarHeight();
     if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
     if (typeof ensureWizardInputVisible === 'function' && isMobileSheetViewport() && typeof requestAnimationFrame === 'function') {
         const activeInput = document.getElementById(field === 'origin' ? 'directions-origin' : 'directions-dest');
@@ -558,7 +576,10 @@ function selectSuggestion(field, item) {
         if (directionsState.origin && directionsState.destination) {
             if (typeof calculateDirectionsRoutes === 'function') calculateDirectionsRoutes();
         } else {
+            directionsState.step = 'destination';
+            if (typeof attachInteractiveMapPick === 'function') attachInteractiveMapPick('destination');
             syncDirectionsStepperUI();
+            if (typeof renderDirectionsInitialPrompt === 'function') renderDirectionsInitialPrompt();
             document.getElementById('directions-dest')?.focus?.();
         }
     } else {
@@ -570,7 +591,10 @@ function selectSuggestion(field, item) {
         if (directionsState.origin && directionsState.destination) {
             if (typeof calculateDirectionsRoutes === 'function') calculateDirectionsRoutes();
         } else {
+            directionsState.step = 'origin';
+            if (typeof attachInteractiveMapPick === 'function') attachInteractiveMapPick('origin');
             syncDirectionsStepperUI();
+            if (typeof renderDirectionsInitialPrompt === 'function') renderDirectionsInitialPrompt();
             document.getElementById('directions-origin')?.focus?.();
         }
     }

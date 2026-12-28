@@ -9,8 +9,8 @@ import { directionsState } from './state.js';
 const BUS_COMMERCIAL_SPEED_MS = 220 / 60; // ~13.2 km/h promedio AMBA (consistente con el planificador)
 const BUS_APPROACH_MAX_OFFSET_M = 250;
 const BUS_APPROACH_MAX_DISTANCE_M = 6000;
-const BUS_NEAR_FOCUS_DISTANCE_M = 2500;
-const BUS_NEAR_FOCUS_MAX_ETA_MIN = 10;
+const BUS_NEAR_FOCUS_DISTANCE_M = 1400;
+const BUS_NEAR_FOCUS_MAX_ETA_MIN = 7;
 const BUS_PASSED_TOLERANCE_M = 60;
 const BUS_MAX_BEARING_DIFF_DEG = 90;
 const BUS_TRACKED_VEHICLES_LIMIT = 2;
@@ -1025,8 +1025,8 @@ function isTrackedBusNearForFocus(timing) {
     if (!tv || !Number.isFinite(tv.lat) || !Number.isFinite(tv.lon)) return false;
     const dist = Number(tv.remainingMeters);
     const eta = Number(tv.etaMin);
-    return (Number.isFinite(dist) && dist <= BUS_NEAR_FOCUS_DISTANCE_M)
-        || (Number.isFinite(eta) && eta <= BUS_NEAR_FOCUS_MAX_ETA_MIN);
+    if (Number.isFinite(dist)) return dist <= BUS_NEAR_FOCUS_DISTANCE_M;
+    return Number.isFinite(eta) && eta <= BUS_NEAR_FOCUS_MAX_ETA_MIN;
 }
 
 function buildRouteTimingHtml(timing, options = {}) {
@@ -1186,6 +1186,9 @@ function refreshDirectionsTimings() {
         if (selectedRoute && typeof renderDirectionsLiveOverlay === 'function') {
             renderDirectionsLiveOverlay(selectedRoute);
         }
+    }
+    if (typeof globalThis.syncDirectionsCameraBar === 'function') {
+        globalThis.syncDirectionsCameraBar();
     }
 }
 

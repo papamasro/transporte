@@ -123,9 +123,10 @@ function preloadServicesForLocation(point) {
         tasks.push(Promise.resolve(refreshBikeRoutesNow()).catch(() => {}));
     }
     const busAge = now - Number(globalThis.cache?.busFetchedAt || 0);
-    if ((!Array.isArray(globalThis.cache?.bus) || globalThis.cache.bus.length === 0 || busAge > 30_000)
+    const busEmpty = !Array.isArray(globalThis.cache?.bus) || globalThis.cache.bus.length === 0;
+    if ((busEmpty || busAge > 30_000)
         && typeof fetchBusSnapshot === 'function' && typeof updateBusCache === 'function') {
-        tasks.push(fetchBusSnapshot().then(snapshot => {
+        tasks.push(fetchBusSnapshot({ fastSimple: busEmpty }).then(snapshot => {
             if (snapshot) updateBusCache(snapshot);
         }).catch(() => {}));
     }
@@ -227,9 +228,27 @@ function renderDirectionsTripSummary() {
     container.hidden = false;
 }
 
+function isDirectionsEmptyState() {
+    return !!(
+        directionsState.isOpen
+        && !directionsState.isRouting
+        && (!Array.isArray(directionsState.routes) || directionsState.routes.length === 0)
+        && (!directionsState.origin || !directionsState.destination)
+    );
+}
+
+function syncDirectionsEmptySheetState() {
+    const empty = isDirectionsEmptyState();
+    const panel = typeof document !== 'undefined' ? document.getElementById?.('directions-panel') : null;
+    const sheet = typeof document !== 'undefined' ? document.getElementById?.('app-sheet') : null;
+    if (panel?.dataset) panel.dataset.emptyPrompt = String(empty);
+    if (sheet?.dataset) sheet.dataset.directionsEmpty = String(empty);
+}
+
 function syncDirectionsStepperUI() {
     const step = directionsState.step;
     const panel = document.getElementById('directions-panel');
+    syncDirectionsEmptySheetState();
     if (panel?.dataset) {
         panel.dataset.step = step;
         // En mobile, las preguntas y la lista de opciones se muestran centradas y ajustadas al contenido.
@@ -258,7 +277,7 @@ function syncDirectionsStepperUI() {
     if (stageIntent) stageIntent.hidden = step !== 'intent';
     if (stageDest) stageDest.hidden = step !== 'destination';
     if (stageWalk) stageWalk.hidden = step !== 'walk';
-    if (resultsEl) resultsEl.hidden = !(step === 'options' || step === 'route');
+    if (resultsEl) resultsEl.hidden = !(step === 'options' || step === 'route' || isDirectionsEmptyState());
 
     const titleEl = document.getElementById('directions-title');
     if (titleEl) {
@@ -597,18 +616,22 @@ function setDirectionsModeFilter(mode) {
         directionsState.selectedRouteIndex = null;
         directionsState.comparedRouteIndices?.clear?.();
         renderDirectionsResults();
+        if (typeof syncDirectionsCameraBar === 'function') syncDirectionsCameraBar();
         if (typeof drawDirectionsPreviewMarkers === 'function') drawDirectionsPreviewMarkers();
         return;
     }
-    if (!filtered.some(e => e.index === directionsState.selectedRouteIndex)) {
+    const selectionChanged = !filtered.some(e => e.index === directionsState.selectedRouteIndex);
+    if (selectionChanged) {
         directionsState.selectedRouteIndex = filtered[0].index;
+        directionsState.cameraMode = 'boarding';
+        directionsState.userMovedCamera = false;
     }
     renderDirectionsResults();
     const activeRoute = Number.isInteger(directionsState.selectedRouteIndex)
         ? directionsState.routes[directionsState.selectedRouteIndex]
         : null;
     if (activeRoute && typeof drawDirectionsRoute === 'function') {
-        drawDirectionsRoute(activeRoute, { fitBounds: false });
+        drawDirectionsRoute(activeRoute, { fitBounds: selectionChanged });
     }
 }
 
@@ -633,6 +656,7 @@ function toggleDirectionsCompareRoute(index) {
             directionsState.step = 'options';
             stopDirectionsTimingLoop();
             renderDirectionsResults();
+            if (typeof syncDirectionsCameraBar === 'function') syncDirectionsCameraBar();
             if (typeof drawDirectionsPreviewMarkers === 'function') drawDirectionsPreviewMarkers();
             else clearDirectionsMapOverlay();
         }
@@ -1043,13 +1067,20 @@ async function openDirectionsPanel(options = {}) {
     }
 
     directionsState.step = directionsState.origin ? 'destination' : 'origin';
+    if (typeof attachInteractiveMapPick === 'function') {
+        attachInteractiveMapPick(directionsState.step);
+    }
     syncDirectionsStepperUI();
     renderDirectionsInitialPrompt();
+    if (typeof syncDirectionsCameraBar === 'function') syncDirectionsCameraBar();
     if ((directionsState.origin || directionsState.destination) && typeof drawDirectionsPreviewMarkers === 'function') {
         drawDirectionsPreviewMarkers();
     }
     if (directionsState.origin) {
         preloadServicesForLocation(directionsState.origin);
+        if (!isMobileSheetViewport() && !directionsState.destination && typeof setTimeout === 'function') {
+            setTimeout(() => document.getElementById('directions-dest')?.focus?.({ preventScroll: true }), 60);
+        }
     }
 
     if (usedCached && directionsState.origin) {
@@ -1089,13 +1120,19 @@ function closeDirectionsPanel() {
     if (panel) {
         panel.classList.remove('is-open');
         panel.inert = true;
-        if (panel.dataset) panel.dataset.sheetFit = 'false';
+        if (panel.dataset) {
+            panel.dataset.sheetFit = 'false';
+            panel.dataset.emptyPrompt = 'false';
+        }
     }
+    const sheet = document.getElementById('app-sheet');
+    if (sheet?.dataset) delete sheet.dataset.directionsEmpty;
 
     globalThis._directionsActiveTransit = null;
     hideSuggestions();
     stopDirectionsMapPick();
     clearDirectionsMapOverlay();
+    if (typeof syncDirectionsCameraBar === 'function') syncDirectionsCameraBar();
     updateDirectionsMapBanner();
     syncDirectionsHeaderStatus();
     if (typeof scheduleRenderMarkers === 'function') {
@@ -1167,9 +1204,12 @@ function swapDirectionsLocations() {
     if (directionsState.origin && directionsState.destination) {
         calculateDirectionsRoutes();
     } else {
+        directionsState.step = directionsState.origin ? 'destination' : 'origin';
+        if (typeof attachInteractiveMapPick === 'function') attachInteractiveMapPick(directionsState.step);
         drawDirectionsPreviewMarkers();
         syncDirectionsStepperUI();
         renderDirectionsInitialPrompt();
+        if (typeof syncDirectionsCameraBar === 'function') syncDirectionsCameraBar();
     }
 }
 
@@ -1193,13 +1233,18 @@ function clearDirectionsField(field) {
     directionsState.routes = [];
     directionsState.selectedRouteIndex = null;
     directionsState.comparedRouteIndices?.clear?.();
+    directionsState.step = field === 'origin' ? 'origin' : (directionsState.origin ? 'destination' : 'origin');
     stopDirectionsTimingLoop();
     globalThis._directionsActiveTransit = null;
     renderDirectionsInputs();
     hideSuggestions();
+    if (directionsState.isOpen && typeof attachInteractiveMapPick === 'function') {
+        attachInteractiveMapPick(directionsState.step);
+    }
     drawDirectionsPreviewMarkers();
     syncDirectionsStepperUI();
     renderDirectionsInitialPrompt();
+    if (typeof syncDirectionsCameraBar === 'function') syncDirectionsCameraBar();
 }
 
 function resetDirectionsForm() {
@@ -1215,6 +1260,8 @@ function resetDirectionsForm() {
     directionsState.comparedRouteIndices?.clear?.();
     directionsState.originManualEdited = true;
     directionsState.mapPickExplicit = false;
+    directionsState.cameraMode = 'boarding';
+    directionsState.userMovedCamera = false;
     directionsState.step = 'origin';
     stopDirectionsTimingLoop();
     globalThis._directionsActiveTransit = null;
@@ -1227,6 +1274,7 @@ function resetDirectionsForm() {
     renderDirectionsInputs();
     hideSuggestions();
     clearDirectionsMapOverlay();
+    if (typeof syncDirectionsCameraBar === 'function') syncDirectionsCameraBar();
     renderDirectionsInitialPrompt();
     if (directionsState.isOpen) {
         goToDirectionsStep('origin', { skipFocus: true });
@@ -1252,7 +1300,10 @@ function hideSuggestions() {
         sugg.innerHTML = '';
     }
     directionsState.lastSuggestions = [];
-    if (wasOpen && typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
+    if (wasOpen) {
+        if (typeof measureDirectionsTopBarHeight === 'function') measureDirectionsTopBarHeight();
+        if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) remeasureSheet();
+    }
 }
 
 
@@ -1261,9 +1312,21 @@ function hideSuggestions() {
 function renderDirectionsInitialPrompt() {
     const container = document.getElementById('directions-results');
     if (!container) return;
+    syncDirectionsEmptySheetState();
+    const missingOrigin = !directionsState.origin;
+    const dotCls = missingOrigin ? 'origin-dot' : 'dest-dot';
+    const copy = missingOrigin
+        ? `${mapTapVerb()} para marcar tu salida o escribila arriba.`
+        : `${mapTapVerb()} para marcar tu destino o escribilo arriba.`;
     container.innerHTML = `
-        <p class="directions-empty">Ingresá un destino o tocá el mapa para calcular cómo llegar.</p>
+        <div class="directions-empty directions-empty-compact" data-peek-end>
+            <span class="directions-dot ${dotCls}" aria-hidden="true"></span>
+            <span>${copy}</span>
+        </div>
     `;
+    if (typeof remeasureSheet === 'function' && isMobileSheetViewport()) {
+        remeasureSheet();
+    }
 }
 
 function renderDirectionsLoading() {
@@ -1391,9 +1454,27 @@ function buildBusCartelDetailHtml(route, safeHtml) {
         }).join('');
 }
 
+function buildCardBoardStopHtml(route, safeHtml) {
+    if (!route || route.type === 'walk') return '';
+    const firstTransit = (route.legs || []).find(leg => leg && leg.mode !== 'walk');
+    if (!firstTransit) return '';
+    const rawStop = firstTransit.boardStopName
+        || firstTransit.stops?.find(s => s.role === 'board')?.name
+        || firstTransit.fromName
+        || '';
+    if (!rawStop) return '';
+    const cleanStop = (firstTransit.mode === 'bus' && typeof formatBusStopName === 'function')
+        ? formatBusStopName(rawStop)
+        : String(rawStop).replace(/^\d+\s*[-–:]\s*/, '').trim();
+    if (!cleanStop || /^Origen$/i.test(cleanStop)) return '';
+    const actionVerb = firstTransit.mode === 'bike' ? 'Retirás en' : 'Subís en';
+    return `<div class="dir-card-board-line"><span aria-hidden="true">📍</span><span>${actionVerb} <strong>${safeHtml(cleanStop)}</strong></span></div>`;
+}
+
 function renderDirectionsResults() {
     const container = document.getElementById('directions-results');
     if (!container) return;
+    syncDirectionsEmptySheetState();
 
     const allRoutes = directionsState.routes || [];
     if (allRoutes.length === 0) {
@@ -1427,11 +1508,15 @@ function renderDirectionsResults() {
     const comparedSet = directionsState.comparedRouteIndices instanceof Set ? directionsState.comparedRouteIndices : new Set();
 
     const activeCount = Number.isInteger(directionsState.selectedRouteIndex) ? 1 : 0;
-    const onMapCount = activeCount + [...comparedSet].filter(i => i !== directionsState.selectedRouteIndex && !!allRoutes[i]).length;
+    const extraComparedCount = [...comparedSet].filter(i => i !== directionsState.selectedRouteIndex && !!allRoutes[i]).length;
+    const onMapCount = activeCount + extraComparedCount;
+    const subtitleText = extraComparedCount > 0
+        ? `${onMapCount} comparados en el mapa`
+        : (activeCount > 0 ? 'Tocá otra opción para cambiar' : 'Tocá una opción para ver dónde subís');
     const headerHtml = `
         <div class="dir-options-header" data-peek-end>
             <h3 class="dir-options-title">${filteredEntries.length} ${filteredEntries.length === 1 ? 'recorrido' : 'recorridos'}</h3>
-            <span class="dir-options-subtitle">${onMapCount > 0 ? `${onMapCount} en el mapa · ☑ para mostrar/ocultar` : 'Tocá ☑ para ver en el mapa'}</span>
+            <span class="dir-options-subtitle">${subtitleText}</span>
         </div>
     `;
 
@@ -1453,6 +1538,7 @@ function renderDirectionsResults() {
                 <span>${safeHtml(pill.text)}</span>
             </span>
         `).join('');
+        const boardStopHtml = buildCardBoardStopHtml(route, safeHtml);
         const cartelMeta = buildBusCartelSummaryLine(route, safeHtml);
         const cartelCompactHtml = !isActive && cartelMeta ? cartelMeta.compactHtml : '';
 
@@ -1460,10 +1546,11 @@ function renderDirectionsResults() {
         if (isActive) {
             const validBranchesHtml = buildBusCartelDetailHtml(route, safeHtml);
             const steps = route.steps || [];
-            const stepsHtml = steps.map(step => `
-                <li class="dir-timeline-step">
+            const stepsHtml = steps.map((step, sIdx) => `
+                <li class="dir-timeline-step is-clickable" role="button" tabindex="0" data-action="directions-focus-step" data-route-idx="${index}" data-action-arg="${sIdx}" data-action-stop="true" title="Ver este tramo en el mapa">
                     <span class="dir-timeline-icon" aria-hidden="true">${safeHtml(step.icon)}</span>
                     <span class="dir-timeline-text">${safeHtml(step.text)}</span>
+                    <span class="dir-timeline-focus-hint" aria-hidden="true">Ver ↗</span>
                 </li>
             `).join('');
             const expandedSections = directionsState.expandedCardSections instanceof Set
@@ -1493,7 +1580,7 @@ function renderDirectionsResults() {
                 <div class="dir-collapsible-block${stepsOpen ? ' is-open' : ''}">
                     <button type="button" class="dir-detail-toggle" data-toggle-section="steps" data-route-idx="${index}" data-action-stop="true" aria-expanded="${stepsOpen}">
                         <span class="dir-detail-toggle-main">
-                            <span class="dir-detail-toggle-title">📍 Paso a paso (${steps.length})</span>
+                            <span class="dir-detail-toggle-title">📍 Paso a paso (${steps.length}) · tocá un paso para acercar</span>
                         </span>
                         <span class="dir-detail-toggle-cta">${stepsOpen ? 'Ocultar ▴' : 'Ver ▾'}</span>
                     </button>
@@ -1521,6 +1608,7 @@ function renderDirectionsResults() {
             `;
         }
 
+        const compareLabel = isActive ? 'En mapa' : (isCompared ? '✓ Comparando' : 'Comparar');
         return `
             <article class="directions-card dir-accordion-card${isActive ? ' is-active is-expanded' : ' is-compact'}${isCompared ? ' is-compared' : ''}" data-route-index="${index}" style="--route-accent:${safeHtml(accentColor)}">
                 <div class="dir-accordion-head" role="button" tabindex="0" aria-expanded="${isActive}" aria-label="Opción ${index + 1}, ${safeHtml(fmtDur(route.durationMin))}. ${isActive ? 'Seleccionada' : 'Ver recorrido'}">
@@ -1537,11 +1625,12 @@ function renderDirectionsResults() {
                         <div class="card-legs-flow">
                             ${pillsHtml}
                         </div>
+                        ${boardStopHtml}
                         ${cartelCompactHtml}
                         ${!isActive ? `<div class="card-timing-slot" data-timing-slot="${index}" data-timing-expanded="false">${timingHtml}</div>` : ''}
                     </div>
-                    <button type="button" class="dir-compare-toggle${isOnMap ? ' is-checked' : ''}" data-compare-index="${index}" data-action-stop="true" aria-pressed="${isOnMap}" aria-label="${isOnMap ? 'Quitar recorrido del mapa' : 'Mostrar recorrido en el mapa'}" title="${isOnMap ? 'Ocultar del mapa' : 'Mostrar en el mapa'}">
-                        <span class="dir-compare-box" aria-hidden="true">${isOnMap ? '✓' : ''}</span>
+                    <button type="button" class="dir-compare-toggle${isOnMap ? ' is-checked' : ''}${isActive ? ' is-primary-active' : ''}" data-compare-index="${index}" data-action-stop="true" aria-pressed="${isOnMap}" aria-label="${isOnMap ? 'Quitar recorrido del mapa' : 'Comparar recorrido en el mapa'}" title="${isActive ? 'Ocultar del mapa' : (isCompared ? 'Dejar de comparar en el mapa' : 'Superponer en el mapa para comparar')}">
+                        <span class="dir-compare-pill" aria-hidden="true">${compareLabel}</span>
                     </button>
                 </div>
                 ${expandedHtml}
@@ -1603,6 +1692,20 @@ function renderDirectionsResults() {
                 if (cta) cta.textContent = willOpen ? 'Ocultar ▴' : 'Ver ▾';
                 if (willOpen) directionsState.expandedCardSections.add(key);
                 else directionsState.expandedCardSections.delete(key);
+            });
+        });
+
+        container.querySelectorAll('.dir-timeline-step.is-clickable').forEach(stepEl => {
+            stepEl.addEventListener('keydown', (e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const rIdx = Number(stepEl.dataset.routeIdx);
+                    const sIdx = Number(stepEl.dataset.actionArg);
+                    if (typeof focusDirectionsStepOnMap === 'function') {
+                        focusDirectionsStepOnMap(rIdx, sIdx);
+                    }
+                }
             });
         });
     }
@@ -1892,5 +1995,5 @@ globalThis.showMoreDirectionsRoutes = showMoreDirectionsRoutes;
 globalThis.renderDirectionsModeTabs = renderDirectionsModeTabs;
 globalThis.getFilteredDirectionsEntries = getFilteredDirectionsEntries;
 
-Object.assign(globalThis, { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsOptionsDrawer, routeMatchesModeFilter, getFilteredDirectionsEntries, renderDirectionsModeTabs, setDirectionsModeFilter, toggleDirectionsCompareRoute, showMoreDirectionsRoutes, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents });
-export { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsOptionsDrawer, routeMatchesModeFilter, getFilteredDirectionsEntries, renderDirectionsModeTabs, setDirectionsModeFilter, toggleDirectionsCompareRoute, showMoreDirectionsRoutes, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents };
+Object.assign(globalThis, { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, isDirectionsEmptyState, syncDirectionsEmptySheetState, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsOptionsDrawer, routeMatchesModeFilter, getFilteredDirectionsEntries, renderDirectionsModeTabs, setDirectionsModeFilter, toggleDirectionsCompareRoute, showMoreDirectionsRoutes, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, buildCardBoardStopHtml, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents });
+export { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, isDirectionsEmptyState, syncDirectionsEmptySheetState, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsOptionsDrawer, routeMatchesModeFilter, getFilteredDirectionsEntries, renderDirectionsModeTabs, setDirectionsModeFilter, toggleDirectionsCompareRoute, showMoreDirectionsRoutes, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, buildCardBoardStopHtml, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents };

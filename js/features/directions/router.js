@@ -42,7 +42,11 @@ async function calculateDirectionsRoutes() {
     directionsState.isRouting = true;
     directionsState.step = 'options';
     directionsState.selectedRouteIndex = null;
+    directionsState.cameraMode = 'boarding';
+    directionsState.userMovedCamera = false;
     stopDirectionsMapPick();
+    if (typeof syncDirectionsEmptySheetState === 'function') syncDirectionsEmptySheetState();
+    if (typeof syncDirectionsCameraBar === 'function') syncDirectionsCameraBar();
     drawDirectionsPreviewMarkers({ fitBounds: true });
     syncDirectionsStepperUI();
     renderDirectionsLoading();
@@ -81,15 +85,22 @@ async function calculateDirectionsRoutes() {
             : null;
         // Cargar posiciones en vivo de colectivos para estimar en cuánto viene el próximo
         const busCacheAgeMs = Date.now() - Number(globalThis.cache?.busFetchedAt || 0);
-        const needsBusSnapshot = !Array.isArray(globalThis.cache?.bus)
-            || globalThis.cache.bus.length === 0
-            || busCacheAgeMs > 30000;
+        const isBusCacheEmpty = !Array.isArray(globalThis.cache?.bus) || globalThis.cache.bus.length === 0;
+        const needsBusSnapshot = isBusCacheEmpty || busCacheAgeMs > 30000;
         let busFetchPromise = null;
         if (needsBusSnapshot && typeof fetchBusSnapshot === 'function' && typeof updateBusCache === 'function') {
-            busFetchPromise = fetchBusSnapshot().then(snapshot => {
+            // Si el caché está vacío usamos fastSimple (omite el doble snapshot KV) para que los bondis aparezcan en < 1 s.
+            busFetchPromise = fetchBusSnapshot({ fastSimple: isBusCacheEmpty }).then(snapshot => {
                 if (snapshot) updateBusCache(snapshot);
                 if (directionsState.isOpen && directionsState.routingRequestId === routingId && directionsState.routes.length > 0) {
                     refreshDirectionsTimings();
+                    const activeRoute = Number.isInteger(directionsState.selectedRouteIndex)
+                        ? directionsState.routes[directionsState.selectedRouteIndex]
+                        : null;
+                    if (activeRoute && !directionsState.userMovedCamera && directionsState.cameraMode === 'boarding'
+                        && typeof applyDirectionsCameraFocus === 'function') {
+                        applyDirectionsCameraFocus(activeRoute, { mode: 'boarding' });
+                    }
                 }
             }).catch(() => {});
             // Esperar hasta 1.5 s para no demorar resultados si GCBA está lento;
@@ -173,9 +184,12 @@ async function calculateDirectionsRoutes() {
         directionsState.visibleCount = 6;
         directionsState.comparedRouteIndices = new Set();
         directionsState.selectedRouteIndex = routes.length > 0 ? 0 : null;
+        directionsState.cameraMode = 'boarding';
+        directionsState.userMovedCamera = false;
         directionsState.isRouting = false;
         directionsState.step = routes.length > 0 ? 'route' : 'options';
 
+        if (typeof syncDirectionsEmptySheetState === 'function') syncDirectionsEmptySheetState();
         syncDirectionsStepperUI();
         if (typeof renderDirectionsModeTabs === 'function') renderDirectionsModeTabs();
         renderDirectionsResults();

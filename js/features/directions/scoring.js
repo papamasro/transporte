@@ -144,10 +144,23 @@ function getRouteTransferPenaltyMin(route) {
     return transfers * 12;
 }
 
+const BIKE_LONG_TRIP_THRESHOLD_M = 2200;
+
+function getRouteBikeDistanceMeters(route) {
+    if (!route || route.type !== 'bike') return 0;
+    const bikeLeg = (route.legs || []).find(leg => leg && leg.mode === 'bike');
+    return Math.max(0, Number(bikeLeg?.distanceMeters ?? route.distanceMeters) || 0);
+}
+
 function getRouteRankingScore(route) {
     const durationMin = Number(route?.durationMin) || 0;
     if (route?.type === 'walk') return durationMin + getRouteTransferPenaltyMin(route);
     const walkMeters = getRouteTotalWalkMeters(route);
+    if (route?.type === 'bike') {
+        const bikeMeters = getRouteBikeDistanceMeters(route);
+        const bikeEffortPenalty = 4 + (bikeMeters > 2000 ? ((bikeMeters - 2000) / 1000) * 5.5 : 0);
+        return durationMin + (walkMeters / 100) * 1.2 + bikeEffortPenalty;
+    }
     return durationMin + (walkMeters / 100) * 1.2 + getRouteTransferPenaltyMin(route);
 }
 
@@ -166,9 +179,29 @@ function compareDirectionsRoutes(a, b) {
         || (Number(a?.durationMin) || 0) - (Number(b?.durationMin) || 0);
 }
 
+function isMotorizedPublicTransitRoute(route) {
+    if (!route) return false;
+    if (route.type === 'bus' || route.type === 'subte' || route.type === 'train') return true;
+    return (route.legs || []).some(leg => leg && (leg.mode === 'bus' || leg.mode === 'subte' || leg.mode === 'train'));
+}
+
 function selectTopDirectionsRoutes(routes, limit = 3) {
     const sorted = [...(Array.isArray(routes) ? routes : [])].sort(compareDirectionsRoutes);
     const topRoutes = sorted.slice(0, limit);
+
+    // En viajes medios/largos (> 2.2 km), garantizar que la recomendación #1 en "Todos" sea transporte público
+    // (colectivo / subte / tren) en vez de pedalear varios km en Ecobici, manteniendo Ecobici visible debajo.
+    if (topRoutes.length > 1 && topRoutes[0]?.type === 'bike' && getRouteBikeDistanceMeters(topRoutes[0]) > BIKE_LONG_TRIP_THRESHOLD_M) {
+        const bestTransitIdx = topRoutes.findIndex(isMotorizedPublicTransitRoute);
+        if (bestTransitIdx > 0) {
+            const bikeDur = Number(topRoutes[0].durationMin) || 0;
+            const transitDur = Number(topRoutes[bestTransitIdx].durationMin) || 0;
+            if (transitDur <= bikeDur + 30) {
+                const [bestTransit] = topRoutes.splice(bestTransitIdx, 1);
+                topRoutes.unshift(bestTransit);
+            }
+        }
+    }
 
     if (topRoutes.length > 0) {
         const fastestRoute = topRoutes.reduce((fastest, route) =>
@@ -177,7 +210,7 @@ function selectTopDirectionsRoutes(routes, limit = 3) {
         fastestRoute.tagClass = 'card-tag-fastest';
     }
     for (let i = 1; i < topRoutes.length; i++) {
-        if (topRoutes[i].type !== 'walk' && getRouteTransferCount(topRoutes[i]) === 0) {
+        if (topRoutes[i].type !== 'walk' && !topRoutes[i].tag && getRouteTransferCount(topRoutes[i]) === 0) {
             topRoutes[i].tag = 'Directo';
             topRoutes[i].tagClass = 'card-tag-direct';
             break;
@@ -186,5 +219,5 @@ function selectTopDirectionsRoutes(routes, limit = 3) {
     return topRoutes;
 }
 
-Object.assign(globalThis, { getRouteBusLinesKey, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes });
-export { getRouteBusLinesKey, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes };
+Object.assign(globalThis, { getRouteBusLinesKey, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteBikeDistanceMeters, isMotorizedPublicTransitRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes, BIKE_LONG_TRIP_THRESHOLD_M });
+export { getRouteBusLinesKey, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteBikeDistanceMeters, isMotorizedPublicTransitRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes, BIKE_LONG_TRIP_THRESHOLD_M };

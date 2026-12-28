@@ -34,7 +34,11 @@ const directionsState = {
     lastSuggestions: [],
     isRouting: false,
     walkBlocks: 10, // cuadras máximas a caminar en total (origen + destino)
-    timingRefreshTimer: null
+    timingRefreshTimer: null,
+    cameraMode: 'boarding', // 'boarding' | 'buses' | 'full' | 'alighting'
+    userMovedCamera: false,
+    programmaticMoveUntil: 0,
+    cameraGuardBound: false
 };
 
 // ─── Máximo a caminar en total (en cuadras) ───────────────────────────────────
@@ -147,14 +151,18 @@ function mapTapVerb(capitalized = true) {
     return capitalized ? text.charAt(0).toUpperCase() + text.slice(1) : text;
 }
 
-function getMapFitPadding() {
+function getMapFitPadding(options = {}) {
+    const maxZoom = Number.isFinite(Number(options?.maxZoom)) ? Number(options.maxZoom) : 16;
     const isMobile = isMobileSheetViewport();
+    const camBar = typeof document !== 'undefined' ? document.getElementById?.('directions-camera-bar') : null;
+    const hasCamBar = !!(camBar && !camBar.hidden);
     if (isMobile) {
         const insets = typeof getMapObscuredInsets === 'function' ? getMapObscuredInsets() : { top: 0, bottom: 0 };
+        const camExtra = hasCamBar ? 42 : 0;
         return {
-            paddingTopLeft: [44, 72 + (insets.top || 0)],
-            paddingBottomRight: [44, 48 + (insets.bottom || 0)],
-            maxZoom: 16
+            paddingTopLeft: [28, 18 + (insets.top || 0) + camExtra],
+            paddingBottomRight: [28, 18 + (insets.bottom || 0)],
+            maxZoom
         };
     }
     let leftPad = 50;
@@ -166,9 +174,9 @@ function getMapFitPadding() {
         }
     }
     return {
-        paddingTopLeft: [leftPad, 64],
-        paddingBottomRight: [48, 48],
-        maxZoom: 16
+        paddingTopLeft: [leftPad, hasCamBar ? 68 : 52],
+        paddingBottomRight: [44, 44],
+        maxZoom
     };
 }
 

@@ -178,15 +178,21 @@ function measureSheetHeights() {
         ? peekEnd.getBoundingClientRect().bottom - body.getBoundingClientRect().top + body.scrollTop
         : 0;
     const safeBottom = readSafeAreaBottom(sheet);
-    const minPeek = layoutState.view === 'directions' ? 96 : (layoutState.view === 'place' ? 148 : 88);
+    const isDirectionsEmpty = layoutState.view === 'directions' && sheet.dataset?.directionsEmpty === 'true';
+    if (isDirectionsEmpty) {
+        const emptyH = Math.min(full, Math.max(58, Math.round(bodyTop + Math.max(peekEndBottom, 26) + 12 + safeBottom)));
+        layoutState.heights = { peek: emptyH, half: emptyH, full };
+        return;
+    }
+    const minPeek = layoutState.view === 'directions' ? 92 : (layoutState.view === 'place' ? 148 : 88);
     const peek = Math.min(full, Math.max(minPeek, Math.round(bodyTop + peekEndBottom + 14 + safeBottom)));
     if (layoutState.view === 'place') {
         const placeH = Math.min(full, Math.max(peek, Math.round(bodyTop + (activeView?.offsetHeight || 140) + 20 + safeBottom)));
         layoutState.heights = { peek: placeH, half: placeH, full: placeH };
         return;
     }
-    const halfRatio = layoutState.view === 'directions' ? 0.44 : 0.52;
-    const half = Math.min(full, Math.max(peek + 90, Math.round(globalThis.innerHeight * halfRatio)));
+    const halfRatio = layoutState.view === 'directions' ? 0.38 : 0.52;
+    const half = Math.min(full, Math.max(peek + 80, Math.round(globalThis.innerHeight * halfRatio)));
     layoutState.heights = { peek, half, full };
 }
 

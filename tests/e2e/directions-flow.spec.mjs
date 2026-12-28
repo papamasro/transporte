@@ -274,11 +274,70 @@ test('en mobile Cómo llegar NO bloquea el mapa con un modal centrado: header ar
     expect(topRect.bottom).toBeLessThan(viewport.height * 0.45);
     expect(sheetRect.top).toBeGreaterThan(topRect.bottom + 80);
 
-    // Escribir en origen muestra sugerencias desplegables legibles en viewport
+    // Escribir en origen muestra sugerencias desplegables legibles en viewport sin tapar ni aplastar el input
     const originInput = page.locator('#directions-origin');
     await originInput.fill('Freire 535');
     const firstSuggestion = page.locator('#directions-suggestions .directions-suggestion-item').first();
     await expect(firstSuggestion).toBeVisible({ timeout: 6000 });
     await expect(firstSuggestion).toBeInViewport();
+    const inputAndSuggRects = await page.evaluate(() => {
+        const inp = document.getElementById('directions-origin').getBoundingClientRect();
+        const sugg = document.getElementById('directions-suggestions').getBoundingClientRect();
+        return { inputWidth: inp.width, inputBottom: inp.bottom, suggTop: sugg.top };
+    });
+    expect(inputAndSuggRects.inputWidth).toBeGreaterThan(180);
+    expect(inputAndSuggRects.suggTop).toBeGreaterThanOrEqual(inputAndSuggRects.inputBottom - 2);
     expect(errors).toEqual([]);
 });
+
+test('selección orgánica con 2 toques directos en el mapa y cámara inicial enfocada en Dónde subo (zoom >= 15)', async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await openFreshApp(page);
+
+    await page.locator('#action-directions').click();
+    await expect(page.locator('#directions-top-bar')).toBeVisible();
+
+    // Esperar a que la hoja inferior termine de acomodarse (mobile)
+    await page.waitForFunction(() => {
+        if (!matchMedia('(max-width: 767px)').matches) return true;
+        const topBar = document.getElementById('directions-top-bar').getBoundingClientRect();
+        const sheet = document.getElementById('app-sheet').getBoundingClientRect();
+        return sheet.top > topBar.bottom + 200;
+    });
+
+    // Calcular dos puntos libres sobre el mapa sin tocar primero el ícono de pin
+    const pts = await page.evaluate(() => {
+        const topBar = document.getElementById('directions-top-bar').getBoundingClientRect();
+        const sheet = document.getElementById('app-sheet').getBoundingClientRect();
+        const mobile = matchMedia('(max-width: 767px)').matches;
+        const minX = mobile ? 50 : sheet.right + 80;
+        const maxX = window.innerWidth - 60;
+        const minY = mobile ? topBar.bottom + 40 : 120;
+        const maxY = mobile ? sheet.top - 40 : window.innerHeight - 120;
+        return {
+            a: { x: Math.round(minX + (maxX - minX) * 0.35), y: Math.round(minY + (maxY - minY) * 0.35) },
+            b: { x: Math.round(minX + (maxX - minX) * 0.72), y: Math.round(minY + (maxY - minY) * 0.72) }
+        };
+    });
+
+    // 1º toque en el mapa -> marca Salida A automáticamente
+    await page.mouse.click(pts.a.x, pts.a.y);
+    await expect(page.locator('.directions-pin-origin')).toHaveCount(1);
+
+    // 2º toque en el mapa -> marca Destino B y calcula recorridos automáticamente
+    await page.mouse.click(pts.b.x, pts.b.y);
+    await expect(page.locator('#directions-results .directions-card').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#directions-camera-bar')).toBeVisible();
+    await page.waitForTimeout(2500);
+    console.log('DBG', JSON.stringify(await page.evaluate(() => {
+        const r = directionsState.routes[directionsState.selectedRouteIndex];
+        const s = getBoardingCameraSpec(r, r._timing);
+        const z0 = map.getZoom();
+        applyDirectionsCameraFocus(r, { mode: 'boarding' });
+        return { z0, z1: map.getZoom(), pts: s.points, mz: map.getMaxZoom(), pad: getMapFitPadding({ maxZoom: 17 }) };
+    })));
+    await expect.poll(() => page.evaluate(() => globalThis.map.getZoom()), { timeout: 8000 }).toBeGreaterThanOrEqual(15);
+
+    expect(errors).toEqual([]);
+});
+

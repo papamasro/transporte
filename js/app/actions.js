@@ -27,10 +27,25 @@ const UI_ACTIONS = {
     'directions-back-options': () => globalThis.backToDirectionsOptions?.(),
     'directions-toggle-options': () => globalThis.toggleDirectionsOptionsDrawer?.(),
     'directions-toggle-fav-trip': () => globalThis.toggleDirectionsFavoriteTrip?.(),
+    'directions-camera': arg => globalThis.setDirectionsCameraMode?.(arg),
+    'directions-focus-step': (arg, target) => {
+        const routeIdx = Number(target?.dataset?.routeIdx);
+        const stepIdx = Number(arg);
+        globalThis.focusDirectionsStepOnMap?.(
+            Number.isInteger(routeIdx) ? routeIdx : undefined,
+            Number.isInteger(stepIdx) ? stepIdx : 0
+        );
+    },
     'directions-focus-full': () => globalThis.focusDirectionsFullRoute?.(),
     'directions-focus-bus': arg => {
         const idx = arg !== undefined && arg !== '' && Number.isFinite(Number(arg)) ? Number(arg) : undefined;
         globalThis.focusDirectionsBusAndOrigin?.(idx);
+    },
+    'marker-directions': (_arg, target) => {
+        const lat = Number(target?.dataset?.lat);
+        const lon = Number(target?.dataset?.lon);
+        const label = String(target?.dataset?.label || '').trim();
+        globalThis.startDirectionsToCoords?.(lat, lon, label);
     },
     'close-place-panel': () => globalThis.closePlaceCard?.(),
     'place-toggle-fav': () => globalThis.toggleSelectedPlaceFavorite?.(),

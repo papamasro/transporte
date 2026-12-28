@@ -379,6 +379,26 @@
         <i data-lucide="zoom-in" class="w-4 h-4"></i><span>Acercá para ver colectivos</span>
     </div>
 
+    <!-- Chips rápidos de cámara sobre el mapa cuando hay un recorrido activo en Cómo llegar -->
+    <div id="directions-camera-bar" class="dir-camera-bar" role="toolbar" aria-label="Enfoque del mapa en tu recorrido" hidden>
+        <button type="button" class="dir-camera-chip is-active" data-action="directions-camera" data-action-arg="boarding" aria-pressed="true" title="Acercar a tu salida y parada donde subís">
+            <span aria-hidden="true">📍</span>
+            <span>Dónde subo</span>
+        </button>
+        <button type="button" id="directions-camera-buses" class="dir-camera-chip" data-action="directions-camera" data-action-arg="buses" aria-pressed="false" title="Ver colectivos acercándose a tu parada" hidden>
+            <span aria-hidden="true">🚌</span>
+            <span id="directions-camera-buses-label">Ver bondis</span>
+        </button>
+        <button type="button" class="dir-camera-chip" data-action="directions-camera" data-action-arg="full" aria-pressed="false" title="Ver todo el recorrido de principio a fin">
+            <span aria-hidden="true">🗺️</span>
+            <span>Ruta completa</span>
+        </button>
+        <button type="button" id="directions-camera-alighting" class="dir-camera-chip" data-action="directions-camera" data-action-arg="alighting" aria-pressed="false" title="Acercar a la parada donde bajás y tu destino">
+            <span aria-hidden="true">🏁</span>
+            <span>Dónde bajo</span>
+        </button>
+    </div>
+
     <div id="directions-map-banner" class="dir-map-banner" role="status" aria-live="polite" hidden>
         <span id="directions-map-banner-dot" class="dir-map-banner-dot" aria-hidden="true"></span>
         <span id="directions-map-banner-text" class="dir-map-banner-text">Tocá el mapa para marcar tu salida</span>

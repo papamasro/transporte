@@ -107,8 +107,9 @@ function parseBusKvPayload(payload) {
 }
 
 // null = no se pudo obtener (se preserva el caché).
-async function fetchBusSnapshot() {
-    if (shouldUseBusKv()) {
+// options.fastSimple = true omite vehiclePositionsKV (pesa el doble) para poblar rápido Cómo llegar.
+async function fetchBusSnapshot(options = {}) {
+    if (!options?.fastSimple && shouldUseBusKv()) {
         const kvRes = await fetchAPI(APP_PATHS.busVehiclePositionsKV);
         const parsed = kvRes.success ? parseBusKvPayload(kvRes.data) : null;
         if (parsed) return parsed;

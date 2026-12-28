@@ -33,6 +33,8 @@ const searchState = {
     selectedPlace: null,
     placeMarker: null,
     preloadPromise: null,
+    preloadInflight: false,
+    placeInflight: false,
     staticLines: null,
     liveText: ''
 };
@@ -104,8 +106,10 @@ function preloadSearchSources() {
     if (isTransportTypeEnabled('subte')) tasks.push(loadSubteStaticFromKV());
     if (isTransportTypeEnabled('train')) tasks.push(loadTrainStaticFromKV());
     if (isTransportTypeEnabled('bike') && isFeatureEnabled('bikeStations')) tasks.push(getBikeStationInfoMap().then(Boolean));
+    searchState.preloadInflight = true;
     const promise = Promise.all(tasks.map(task => Promise.resolve(task).catch(() => false)))
         .then(results => {
+            searchState.preloadInflight = false;
             // Si alguna fuente falló, el próximo foco la vuelve a pedir.
             if (results.includes(false)) searchState.preloadPromise = null;
             const { input } = getSearchElements();
@@ -365,6 +369,7 @@ function cancelUniversalPlaceSearch() {
     searchState.placeDebounceTimer = 0;
     searchState.placeAbortController?.abort();
     searchState.placeAbortController = null;
+    searchState.placeInflight = false;
     searchState.placeRequestId += 1;
 }
 
@@ -374,9 +379,13 @@ function scheduleUniversalPlaceSearch(rawValue, localEntries) {
     if (typeof searchUsigLocations !== 'function' && typeof searchPhotonLocations !== 'function') return;
 
     const reqId = ++searchState.placeRequestId;
+    searchState.placeInflight = true;
     searchState.placeDebounceTimer = setTimeout(async () => {
         const { input } = getSearchElements();
-        if (!input || input.value.trim() !== rawValue.trim()) return;
+        if (!input || input.value.trim() !== rawValue.trim()) {
+            if (reqId === searchState.placeRequestId) searchState.placeInflight = false;
+            return;
+        }
         const controller = typeof AbortController === 'function' ? new AbortController() : null;
         searchState.placeAbortController = controller;
         try {
@@ -385,6 +394,7 @@ function scheduleUniversalPlaceSearch(rawValue, localEntries) {
                 typeof searchPhotonLocations === 'function' ? searchPhotonLocations(rawValue, controller?.signal) : []
             ]);
             if (reqId !== searchState.placeRequestId) return;
+            searchState.placeInflight = false;
             const currentVal = getSearchElements().input?.value || '';
             if (currentVal.trim() !== rawValue.trim()) return;
             const usigList = usigRes.status === 'fulfilled'
@@ -407,14 +417,20 @@ function scheduleUniversalPlaceSearch(rawValue, localEntries) {
                 lat: item.lat,
                 lon: item.lon
             }));
-            if (placeEntries.length > 0) {
+            if (placeEntries.length > 0 || (localEntries || []).length === 0) {
                 const combined = [...(localEntries || []).slice(0, 5), ...placeEntries];
                 renderSearchSuggestions(combined, currentVal, { skipPlaceFetch: true });
             }
         } catch {
-            // fallo silencioso de geocoder
+            if (reqId === searchState.placeRequestId) {
+                searchState.placeInflight = false;
+                const currentVal = getSearchElements().input?.value || '';
+                if ((localEntries || []).length === 0 && currentVal.trim()) {
+                    renderSearchSuggestions([], currentVal, { skipPlaceFetch: true });
+                }
+            }
         }
-    }, 280);
+    }, 260);
 }
 
 // ─── Listbox ─────────────────────────────────────────────────────────────────
@@ -447,8 +463,16 @@ function renderSearchSuggestions(entries, value, options = {}) {
         return;
     }
 
+    if (!options.skipPlaceFetch) {
+        scheduleUniversalPlaceSearch(value, entries);
+    }
+
     if (entries.length === 0) {
-        results.innerHTML = `<div class="search-empty" role="presentation">Sin sugerencias. Apretá Enter para buscar «${escapeHtml(value.trim().slice(0, 40))}».</div>`;
+        if (searchState.preloadInflight || searchState.placeInflight) {
+            results.innerHTML = `<div class="search-empty is-loading" role="presentation">🔎 Buscando «${escapeHtml(value.trim().slice(0, 40))}»…</div>`;
+        } else {
+            results.innerHTML = `<div class="search-empty" role="presentation">Sin sugerencias. Apretá Enter para buscar «${escapeHtml(value.trim().slice(0, 40))}».</div>`;
+        }
     } else {
         let index = 0;
         results.innerHTML = SEARCH_GROUPS.map(group => {
@@ -465,9 +489,6 @@ function renderSearchSuggestions(entries, value, options = {}) {
     input.setAttribute('aria-expanded', 'true');
     fitSearchResultsToViewport();
     announceSearchCount(entries.length);
-    if (!options.skipPlaceFetch) {
-        scheduleUniversalPlaceSearch(value, entries);
-    }
 }
 
 function announceSearchCount(count) {
@@ -787,6 +808,18 @@ function startDirectionsToSelectedPlace() {
     });
 }
 
+function startDirectionsToCoords(lat, lon, label = '') {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || typeof openDirectionsPanel !== 'function') return;
+    if (typeof map !== 'undefined' && map?.closePopup) {
+        try { map.closePopup(); } catch {}
+    }
+    closePlaceCard();
+    openDirectionsPanel({
+        intent: 'directions',
+        destination: { lat, lon, label: label || 'Destino elegido' }
+    });
+}
+
 function openNearbyAtSelectedPlace() {
     const place = searchState.selectedPlace;
     closePlaceCard();
@@ -945,7 +978,8 @@ globalThis.closePlaceCard = closePlaceCard;
 globalThis.syncPlaceFavoriteButton = syncPlaceFavoriteButton;
 globalThis.toggleSelectedPlaceFavorite = toggleSelectedPlaceFavorite;
 globalThis.startDirectionsToSelectedPlace = startDirectionsToSelectedPlace;
+globalThis.startDirectionsToCoords = startDirectionsToCoords;
 globalThis.openNearbyAtSelectedPlace = openNearbyAtSelectedPlace;
 
-Object.assign(globalThis, { getCommittedSearchQuery, getSearchElements, extractBusLineLabels, loadSearchFallbackBusLines, loadSearchStaticLines, preloadSearchSources, parseSearchQuery, scoreSearchName, scoreSearchLine, collectBusLineEntries, makeSubteStationEntry, collectSubteEntries, getTrainLineLabel, makeTrainStationEntry, collectTrainEntries, getBikeStationSource, makeBikeStationEntry, getBikeStationSearchName, collectBikeEntries, buildSearchSuggestions, shouldFetchUniversalPlaces, cancelUniversalPlaceSearch, scheduleUniversalPlaceSearch, buildSearchOptionHtml, renderSearchSuggestions, announceSearchCount, fitSearchResultsToViewport, closeSearchSuggestions, isSearchOpen, setSearchActiveIndex, updateSearchSuggestions, refreshOpenSearchSuggestions, scheduleSearchSuggestions, syncSearchClearButton, collapseSheetToMap, ensureSearchTypeActive, setSearchValue, fitMapToPoints, getStaticLinePoints, selectSearchLine, findSearchStationEntry, getStationMarkerStore, moveMapAndWait, focusSearchStation, openPlaceCard, closePlaceCard, startDirectionsToSelectedPlace, openNearbyAtSelectedPlace, openSearchTarget, commitSearchText, clearSearch, handleSearchKeydown, handleSearchInput, handleSearchFocus, handleSearchResultsClick, handleSearchResultsPointerMove, initSearch, applySearchQueryFromUrl, SEARCH_MAX_RESULTS, SEARCH_GROUP_MAX, SEARCH_DEBOUNCE_MS, SEARCH_STATIC_LINES_MAX, SEARCH_STATION_ZOOM, SEARCH_GROUPS, SEARCH_PREFIX_PATTERN, searchState, SEARCH_BUS_LINE_PATTERN, BIKE_STATION_NUMBER_PREFIX, compareSearchEntries });
-export { getCommittedSearchQuery, getSearchElements, extractBusLineLabels, loadSearchFallbackBusLines, loadSearchStaticLines, preloadSearchSources, parseSearchQuery, scoreSearchName, scoreSearchLine, collectBusLineEntries, makeSubteStationEntry, collectSubteEntries, getTrainLineLabel, makeTrainStationEntry, collectTrainEntries, getBikeStationSource, makeBikeStationEntry, getBikeStationSearchName, collectBikeEntries, buildSearchSuggestions, shouldFetchUniversalPlaces, cancelUniversalPlaceSearch, scheduleUniversalPlaceSearch, buildSearchOptionHtml, renderSearchSuggestions, announceSearchCount, fitSearchResultsToViewport, closeSearchSuggestions, isSearchOpen, setSearchActiveIndex, updateSearchSuggestions, refreshOpenSearchSuggestions, scheduleSearchSuggestions, syncSearchClearButton, collapseSheetToMap, ensureSearchTypeActive, setSearchValue, fitMapToPoints, getStaticLinePoints, selectSearchLine, findSearchStationEntry, getStationMarkerStore, moveMapAndWait, focusSearchStation, openPlaceCard, closePlaceCard, startDirectionsToSelectedPlace, openNearbyAtSelectedPlace, openSearchTarget, commitSearchText, clearSearch, handleSearchKeydown, handleSearchInput, handleSearchFocus, handleSearchResultsClick, handleSearchResultsPointerMove, initSearch, applySearchQueryFromUrl, SEARCH_MAX_RESULTS, SEARCH_GROUP_MAX, SEARCH_DEBOUNCE_MS, SEARCH_STATIC_LINES_MAX, SEARCH_STATION_ZOOM, SEARCH_GROUPS, SEARCH_PREFIX_PATTERN, searchState, SEARCH_BUS_LINE_PATTERN, BIKE_STATION_NUMBER_PREFIX, compareSearchEntries };
+Object.assign(globalThis, { getCommittedSearchQuery, getSearchElements, extractBusLineLabels, loadSearchFallbackBusLines, loadSearchStaticLines, preloadSearchSources, parseSearchQuery, scoreSearchName, scoreSearchLine, collectBusLineEntries, makeSubteStationEntry, collectSubteEntries, getTrainLineLabel, makeTrainStationEntry, collectTrainEntries, getBikeStationSource, makeBikeStationEntry, getBikeStationSearchName, collectBikeEntries, buildSearchSuggestions, shouldFetchUniversalPlaces, cancelUniversalPlaceSearch, scheduleUniversalPlaceSearch, buildSearchOptionHtml, renderSearchSuggestions, announceSearchCount, fitSearchResultsToViewport, closeSearchSuggestions, isSearchOpen, setSearchActiveIndex, updateSearchSuggestions, refreshOpenSearchSuggestions, scheduleSearchSuggestions, syncSearchClearButton, collapseSheetToMap, ensureSearchTypeActive, setSearchValue, fitMapToPoints, getStaticLinePoints, selectSearchLine, findSearchStationEntry, getStationMarkerStore, moveMapAndWait, focusSearchStation, openPlaceCard, closePlaceCard, startDirectionsToSelectedPlace, startDirectionsToCoords, openNearbyAtSelectedPlace, openSearchTarget, commitSearchText, clearSearch, handleSearchKeydown, handleSearchInput, handleSearchFocus, handleSearchResultsClick, handleSearchResultsPointerMove, initSearch, applySearchQueryFromUrl, SEARCH_MAX_RESULTS, SEARCH_GROUP_MAX, SEARCH_DEBOUNCE_MS, SEARCH_STATIC_LINES_MAX, SEARCH_STATION_ZOOM, SEARCH_GROUPS, SEARCH_PREFIX_PATTERN, searchState, SEARCH_BUS_LINE_PATTERN, BIKE_STATION_NUMBER_PREFIX, compareSearchEntries });
+export { getCommittedSearchQuery, getSearchElements, extractBusLineLabels, loadSearchFallbackBusLines, loadSearchStaticLines, preloadSearchSources, parseSearchQuery, scoreSearchName, scoreSearchLine, collectBusLineEntries, makeSubteStationEntry, collectSubteEntries, getTrainLineLabel, makeTrainStationEntry, collectTrainEntries, getBikeStationSource, makeBikeStationEntry, getBikeStationSearchName, collectBikeEntries, buildSearchSuggestions, shouldFetchUniversalPlaces, cancelUniversalPlaceSearch, scheduleUniversalPlaceSearch, buildSearchOptionHtml, renderSearchSuggestions, announceSearchCount, fitSearchResultsToViewport, closeSearchSuggestions, isSearchOpen, setSearchActiveIndex, updateSearchSuggestions, refreshOpenSearchSuggestions, scheduleSearchSuggestions, syncSearchClearButton, collapseSheetToMap, ensureSearchTypeActive, setSearchValue, fitMapToPoints, getStaticLinePoints, selectSearchLine, findSearchStationEntry, getStationMarkerStore, moveMapAndWait, focusSearchStation, openPlaceCard, closePlaceCard, startDirectionsToSelectedPlace, startDirectionsToCoords, openNearbyAtSelectedPlace, openSearchTarget, commitSearchText, clearSearch, handleSearchKeydown, handleSearchInput, handleSearchFocus, handleSearchResultsClick, handleSearchResultsPointerMove, initSearch, applySearchQueryFromUrl, SEARCH_MAX_RESULTS, SEARCH_GROUP_MAX, SEARCH_DEBOUNCE_MS, SEARCH_STATIC_LINES_MAX, SEARCH_STATION_ZOOM, SEARCH_GROUPS, SEARCH_PREFIX_PATTERN, searchState, SEARCH_BUS_LINE_PATTERN, BIKE_STATION_NUMBER_PREFIX, compareSearchEntries };

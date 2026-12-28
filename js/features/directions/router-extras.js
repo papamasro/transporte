@@ -525,6 +525,10 @@ function selectDirectionsRoute(index, { fitBounds = true } = {}) {
     if (!route) return;
     directionsState.selectedRouteIndex = index;
     directionsState.step = 'route';
+    if (fitBounds) {
+        directionsState.cameraMode = 'boarding';
+        directionsState.userMovedCamera = false;
+    }
     stopDirectionsMapPick();
 
     // En la lista acordeón mantenemos todas las opciones visibles y expandimos inline la elegida.

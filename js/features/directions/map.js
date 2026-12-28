@@ -1,13 +1,17 @@
 // Dibujo en Leaflet de rutas, pines arrastrables A/B, línea de aproximación y enfoque al colectivo.
-function createDraggableDirectionsPin(lat, lon, role, label) {
+function createDraggableDirectionsPin(lat, lon, role, label, { alwaysDraggable = false } = {}) {
     const isOrigin = role === 'origin';
     const letter = isOrigin ? 'A' : 'B';
     const cls = isOrigin ? 'is-origin' : 'is-dest';
     const pinCls = isOrigin ? 'directions-pin-origin' : 'directions-pin-dest';
-    const canDrag = directionsState.step === 'origin' || directionsState.step === 'destination';
+    const canDrag = alwaysDraggable
+        || directionsState.step === 'origin'
+        || directionsState.step === 'destination'
+        || directionsState.step === 'options'
+        || directionsState.step === 'route';
     const marker = L.marker([lat, lon], {
         draggable: canDrag,
-        zIndexOffset: isOrigin ? 400 : 420,
+        zIndexOffset: isOrigin ? 540 : 510,
         icon: L.divIcon({
             className: pinCls,
             html: `<div class="dir-map-pin ${cls}"><span class="dir-map-pin-pulse"></span><span>${letter}</span></div>`,
@@ -16,7 +20,7 @@ function createDraggableDirectionsPin(lat, lon, role, label) {
         })
     });
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
-    marker.bindTooltip(`<b>${isOrigin ? 'Salida' : 'Destino'}:</b> ${safeHtml(label || (isOrigin ? 'Punto A' : 'Punto B'))}`, {
+    marker.bindTooltip(`<b>${isOrigin ? 'Salida' : 'Destino'}:</b> ${safeHtml(label || (isOrigin ? 'Punto A' : 'Punto B'))} <span style="opacity:0.75;font-weight:500">(arrastrá para mover)</span>`, {
         direction: 'top',
         offset: [0, -16]
     });
@@ -29,6 +33,9 @@ function createDraggableDirectionsPin(lat, lon, role, label) {
             const pos = marker.getLatLng?.();
             if (!pos) return;
             applyMapPickedPoint(role, pos.lat, pos.lng, { fromDrag: true });
+            if (directionsState.origin && directionsState.destination && typeof calculateDirectionsRoutes === 'function') {
+                calculateDirectionsRoutes();
+            }
         });
     }
 
@@ -145,10 +152,22 @@ function attachInteractiveMapPick(field) {
         if (directionsState.mapPickField !== field) return;
         if (!e?.latlng) return;
         applyMapPickedPoint(field, e.latlng.lat, e.latlng.lng);
-        stopDirectionsMapPick();
         directionsState.mapPickExplicit = false;
         if (directionsState.origin && directionsState.destination && typeof calculateDirectionsRoutes === 'function') {
+            stopDirectionsMapPick();
             calculateDirectionsRoutes();
+        } else if (!directionsState.origin) {
+            directionsState.step = 'origin';
+            attachInteractiveMapPick('origin');
+            if (typeof syncDirectionsStepperUI === 'function') syncDirectionsStepperUI();
+            if (typeof renderDirectionsInitialPrompt === 'function') renderDirectionsInitialPrompt();
+        } else if (!directionsState.destination) {
+            directionsState.step = 'destination';
+            attachInteractiveMapPick('destination');
+            if (typeof syncDirectionsStepperUI === 'function') syncDirectionsStepperUI();
+            if (typeof renderDirectionsInitialPrompt === 'function') renderDirectionsInitialPrompt();
+        } else {
+            stopDirectionsMapPick();
         }
     };
 
@@ -595,28 +614,53 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
                     ? 'En la parada'
                     : `${fmtDist(walkMeters)} · ~${Math.max(1, walkMin)} min`;
                 const walkMid = getPolylineMidpoint(walkCoords) || [(origin.lat + boardLat) / 2, (origin.lon + boardLon) / 2];
-                // Separar verticalmente la píldora de caminata respecto del 1º colectivo y del pin A
-                let walkAnchorY = 22;
-                const firstTv = trackedList[0];
-                if (firstTv && Number.isFinite(firstTv.lat) && Number.isFinite(firstTv.lon)) {
-                    const firstSeg = buildBusApproachSegment(
-                        firstBusLeg.approachCoords,
-                        firstTv.lat, firstTv.lon,
-                        Number.isFinite(firstTv.boardLat) ? firstTv.boardLat : boardLat,
-                        Number.isFinite(firstTv.boardLon) ? firstTv.boardLon : boardLon
-                    );
-                    const bus1Mid = getPolylineMidpoint(firstSeg) || [firstTv.lat, firstTv.lon];
-                    walkAnchorY = walkMid[0] >= bus1Mid[0] ? 24 : -24;
+                // Anti-colisión en espacio de pantalla: evitar que la píldora de caminata tape el pin A o la etiqueta de la parada
+                let walkPillCoords = walkMid;
+                let walkAnchorX = 0;
+                let walkAnchorY = 24;
+                const mapInstance = typeof map !== 'undefined' ? map : null;
+                if (mapInstance && typeof mapInstance.latLngToContainerPoint === 'function') {
+                    try {
+                        const ptO = mapInstance.latLngToContainerPoint([origin.lat, origin.lon]);
+                        const ptB = mapInstance.latLngToContainerPoint([boardLat, boardLon]);
+                        const dx = ptB.x - ptO.x;
+                        const dy = ptB.y - ptO.y;
+                        const distPx = Math.hypot(dx, dy);
+                        if (distPx < 72) {
+                            // A y la parada están muy juntos en este zoom: anclar fuera de A en sentido opuesto a la parada
+                            walkPillCoords = [origin.lat, origin.lon];
+                            walkAnchorX = 0;
+                            walkAnchorY = dy >= 0 ? 34 : -32;
+                        } else {
+                            // Desplazar perpendicularmente al sendero a pie para no pisar ni la calle ni los pines
+                            const nx = -dy / distPx;
+                            const ny = dx / distPx;
+                            walkAnchorX = Math.round(nx * -22);
+                            walkAnchorY = Math.round(ny * -22) || 22;
+                        }
+                    } catch {}
+                } else {
+                    const firstTv = trackedList[0];
+                    if (firstTv && Number.isFinite(firstTv.lat) && Number.isFinite(firstTv.lon)) {
+                        const firstSeg = buildBusApproachSegment(
+                            firstBusLeg.approachCoords,
+                            firstTv.lat, firstTv.lon,
+                            Number.isFinite(firstTv.boardLat) ? firstTv.boardLat : boardLat,
+                            Number.isFinite(firstTv.boardLon) ? firstTv.boardLon : boardLon
+                        );
+                        const bus1Mid = getPolylineMidpoint(firstSeg) || [firstTv.lat, firstTv.lon];
+                        walkAnchorY = walkMid[0] >= bus1Mid[0] ? 26 : -26;
+                    }
                 }
 
-                L.marker(walkMid, {
+                L.marker(walkPillCoords, {
                     interactive: false,
                     zIndexOffset: 515,
                     icon: L.divIcon({
                         className: 'dir-live-pill-wrap',
                         html: `<div class="dir-live-pill dir-live-pill-walk"><span>🚶 ${safeHtml(walkLabel)}</span></div>`,
                         iconSize: [0, 0],
-                        iconAnchor: [0, walkAnchorY]
+                        iconAnchor: [walkAnchorX, walkAnchorY]
                     })
                 }).addTo(liveLayer);
             }
@@ -639,6 +683,15 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
             if (hasBoardStop && routeTiming?.source === 'scheduled' && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
                 const schedClock = routeTiming.scheduledClockText || routeTiming.arrivals?.[0]?.clockText || '';
                 if (schedClock) {
+                    let schedAnchorY = -44;
+                    const mapInstance = typeof map !== 'undefined' ? map : null;
+                    if (origin && mapInstance && typeof mapInstance.latLngToContainerPoint === 'function') {
+                        try {
+                            const ptO = mapInstance.latLngToContainerPoint([origin.lat, origin.lon]);
+                            const ptB = mapInstance.latLngToContainerPoint([boardLat, boardLon]);
+                            schedAnchorY = (ptB.y - ptO.y) >= 0 ? -46 : 48;
+                        } catch {}
+                    }
                     L.marker([boardLat, boardLon], {
                         interactive: false,
                         zIndexOffset: 525,
@@ -646,7 +699,7 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
                             className: 'dir-live-pill-wrap',
                             html: `<div class="dir-live-pill dir-live-pill-scheduled"><span>🕒 Prog. ${safeHtml(schedClock)}</span></div>`,
                             iconSize: [0, 0],
-                            iconAnchor: [0, -24]
+                            iconAnchor: [0, schedAnchorY]
                         })
                     }).addTo(liveLayer);
                 }
@@ -972,22 +1025,25 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
                     lineJoin: 'round',
                     opacity: 0.96
                 }).addTo(layer);
+                drawTransitDirectionArrows(layer, coords, color);
             }
 
             // Paradas de colectivo o estaciones Ecobici
             if (Array.isArray(leg.stops) && leg.mode !== 'subte' && leg.mode !== 'train') {
+                const isFirstTransitLeg = leg === route.legs.find(l => l && l.mode !== 'walk');
+                const isLastTransitLeg = leg === [...route.legs].reverse().find(l => l && l.mode !== 'walk');
                 leg.stops.forEach(st => {
                     const isBoard = st.role === 'board';
                     const isAlight = st.role === 'alight';
                     const isEndpoint = isBoard || isAlight;
                     const isWaypoint = st.role === 'waypoint';
                     const marker = L.circleMarker([st.lat, st.lon], {
-                        radius: isEndpoint ? 7 : (isWaypoint ? 4 : 4.5),
+                        radius: isBoard ? 8 : (isAlight ? 7.5 : (isWaypoint ? 3.5 : 3)),
                         fillColor: isEndpoint ? '#ffffff' : (isWaypoint ? color : '#ffffff'),
                         color,
-                        weight: isEndpoint ? 3 : (isWaypoint ? 1.5 : 2),
-                        fillOpacity: isWaypoint ? 0.7 : 1,
-                        opacity: isWaypoint ? 0.8 : 1
+                        weight: isEndpoint ? 3.5 : 1.5,
+                        fillOpacity: isEndpoint ? 1 : 0.65,
+                        opacity: isEndpoint ? 1 : 0.55
                     }).addTo(layer);
                     let label;
                     if (leg.mode === 'bus') {
@@ -1002,6 +1058,26 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
                         label = `<b>Estación ${safeHtml(st.name)}</b>`;
                     }
                     marker.bindTooltip(label, { direction: 'top', offset: [0, -6] });
+
+                    // Etiqueta permanente en el mapa para la esquina de subida y la de bajada
+                    if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function'
+                        && ((isBoard && isFirstTransitLeg) || (isAlight && isLastTransitLeg))) {
+                        const shortName = shortenStopLabelForMap(st.name);
+                        const roleTag = isBoard
+                            ? (leg.mode === 'bike' ? 'Retirás bici' : 'Subís')
+                            : (leg.mode === 'bike' ? 'Devolvés' : 'Bajás');
+                        const calloutAnchor = computeStopCalloutAnchor(st.lat, st.lon, isBoard);
+                        L.marker([st.lat, st.lon], {
+                            interactive: false,
+                            zIndexOffset: isBoard ? 520 : 498,
+                            icon: L.divIcon({
+                                className: 'dir-stop-callout-wrap',
+                                html: `<div class="dir-stop-callout ${isBoard ? 'is-board' : 'is-alight'}" style="--stop-color:${safeHtml(color)}"><span class="dir-stop-callout-tag">${safeHtml(roleTag)}</span>${shortName ? `<span class="dir-stop-callout-name">${safeHtml(shortName)}</span>` : ''}</div>`,
+                                iconSize: [0, 0],
+                                iconAnchor: calloutAnchor
+                            })
+                        }).addTo(layer);
+                    }
                 });
             }
 
@@ -1052,56 +1128,436 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
         }
     });
 
-    // 2. Marcador Origen ("Vos")
+    // 2. Marcador Origen ("A") siempre arrastrable para ajustar esquina en vivo
     const origin = directionsState.origin;
     if (origin) {
         allLatLngs.push([origin.lat, origin.lon]);
-        const originMarker = L.marker([origin.lat, origin.lon], {
-            zIndexOffset: 540,
-            icon: L.divIcon({
-                className: 'directions-pin-origin',
-                html: '<div style="background:#10b981; color:#fff; font-weight:800; font-size:12px; width:28px; height:28px; border-radius:50%; display:grid; place-items:center; box-shadow:0 2px 8px rgba(16,185,129,0.45); border:2.5px solid #fff;">A</div>',
-                iconSize: [28, 28],
-                iconAnchor: [14, 14]
-            })
-        }).addTo(layer);
-        originMarker.bindTooltip(`<b>Vos:</b> ${safeHtml(origin.label || 'Tu ubicación')}`, { direction: 'top', offset: [0, -14] });
+        createDraggableDirectionsPin(origin.lat, origin.lon, 'origin', origin.label, { alwaysDraggable: true }).addTo(layer);
     }
 
-    // 3. Marcador Destino (B)
+    // 3. Marcador Destino ("B") siempre arrastrable
     const dest = directionsState.destination;
     if (dest) {
         allLatLngs.push([dest.lat, dest.lon]);
-        const destMarker = L.marker([dest.lat, dest.lon], {
-            zIndexOffset: 500,
-            icon: L.divIcon({
-                className: 'directions-pin-dest',
-                html: '<div style="background:#e11d48; color:#fff; font-weight:800; font-size:12px; width:28px; height:28px; border-radius:50%; display:grid; place-items:center; box-shadow:0 2px 8px rgba(225,29,72,0.4); border:2.5px solid #fff;">B</div>',
-                iconSize: [28, 28],
-                iconAnchor: [14, 14]
-            })
-        }).addTo(layer);
-        destMarker.bindTooltip(`<b>Destino:</b> ${safeHtml(dest.label || 'Llegada')}`, { direction: 'top', offset: [0, -14] });
+        createDraggableDirectionsPin(dest.lat, dest.lon, 'destination', dest.label, { alwaysDraggable: true }).addTo(layer);
     }
 
     // 3b. Capa en vivo (persona -> parada + 2 próximos colectivos -> parada / ETA en estación de subte o tren)
     const routeTiming = renderDirectionsLiveOverlay(route, precomputedTiming);
+    syncDirectionsCameraBar();
+    bindDirectionsCameraUserGuard();
 
-    // 4. Ajustar vista del mapa: si viene un colectivo cerca, enfocamos colectivo + parada + origen;
-    // si no, encuadramos todo el trayecto A -> B.
+    // 4. Cámara inteligente: por defecto acerca a dónde estás + la esquina donde subís (+ próximo bondi si ya viene cerca),
+    // en vez de alejar el mapa a toda la ciudad.
+    if (fitBounds && allLatLngs.length > 0) {
+        applyDirectionsCameraFocus(route, {
+            mode: directionsState.cameraMode || 'boarding',
+            routeTiming,
+            allLatLngs
+        });
+        // La hoja inferior (mobile) termina de acomodarse después: re-encuadrar con el padding final si el usuario no movió el mapa.
+        for (const delay of (typeof setTimeout === 'function' ? [350, 1100] : [])) {
+            setTimeout(() => {
+                if (!directionsState.isOpen || directionsState.userMovedCamera) return;
+                if (directionsState.routes?.[directionsState.selectedRouteIndex] !== route) return;
+                applyDirectionsCameraFocus(route, { mode: directionsState.cameraMode || 'boarding' });
+            }, delay);
+        }
+    }
+}
+
+function shortenStopLabelForMap(rawName) {
+    let text = String(rawName || '').trim();
+    if (!text) return '';
+    if (typeof formatBusStopName === 'function') {
+        text = formatBusStopName(text);
+    }
+    text = text.replace(/^(?:Parada|Estación|Est\.)\s+/i, '').replace(/^\d+\s*[-–:]\s*/, '').trim();
+    if (text.length > 26) {
+        text = `${text.slice(0, 25).trim()}…`;
+    }
+    return text;
+}
+
+function computeStopCalloutAnchor(stopLat, stopLon, isBoard) {
     const mapInstance = typeof map !== 'undefined' ? map : null;
-    if (fitBounds && mapInstance && allLatLngs.length > 0) {
-        const focusPoints = getBusApproachFocusPoints(route, routeTiming);
+    const refPoint = isBoard ? directionsState.origin : directionsState.destination;
+    if (mapInstance && refPoint && typeof mapInstance.latLngToContainerPoint === 'function') {
         try {
-            if (focusPoints && isTrackedBusNearForFocus(routeTiming)) {
-                const bounds = L.latLngBounds(focusPoints);
-                mapInstance.fitBounds(bounds, { ...getMapFitPadding(), maxZoom: 16 });
-            } else {
-                const bounds = L.latLngBounds(allLatLngs);
-                mapInstance.fitBounds(bounds, getMapFitPadding());
-            }
+            const ptRef = mapInstance.latLngToContainerPoint([refPoint.lat, refPoint.lon]);
+            const ptStop = mapInstance.latLngToContainerPoint([stopLat, stopLon]);
+            const dy = ptStop.y - ptRef.y;
+            // Si la parada está más abajo que A en pantalla, mostrar la etiqueta debajo de la parada; si está más arriba, encima.
+            return [0, dy >= 0 ? -18 : 24];
         } catch {}
     }
+    return [0, isBoard ? -18 : 24];
+}
+
+function drawTransitDirectionArrows(layer, coords, color) {
+    if (!Array.isArray(coords) || coords.length < 2 || typeof L?.marker !== 'function' || typeof L?.divIcon !== 'function') {
+        return;
+    }
+    const calcBearing = typeof computeBearingDeg === 'function' ? computeBearingDeg : globalThis.computeBearingDeg;
+    if (typeof calcBearing !== 'function') return;
+
+    const segLengths = [];
+    let totalMeters = 0;
+    for (let i = 1; i < coords.length; i += 1) {
+        const d = haversineMeters(Number(coords[i - 1][0]), Number(coords[i - 1][1]), Number(coords[i][0]), Number(coords[i][1]));
+        segLengths.push(d);
+        totalMeters += d;
+    }
+    if (totalMeters < 450) return;
+
+    const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : s => String(s || '');
+    const fractions = totalMeters >= 2400 ? [0.22, 0.5, 0.78] : [0.32, 0.68];
+    for (const frac of fractions) {
+        let target = totalMeters * frac;
+        for (let i = 0; i < segLengths.length; i += 1) {
+            const segLen = segLengths[i];
+            if (target <= segLen && segLen > 5) {
+                const t = target / segLen;
+                const p0 = coords[i];
+                const p1 = coords[i + 1];
+                const lat = Number(p0[0]) + (Number(p1[0]) - Number(p0[0])) * t;
+                const lon = Number(p0[1]) + (Number(p1[1]) - Number(p0[1])) * t;
+                const bearing = calcBearing(Number(p0[0]), Number(p0[1]), Number(p1[0]), Number(p1[1]));
+                if (Number.isFinite(bearing)) {
+                    L.marker([lat, lon], {
+                        interactive: false,
+                        zIndexOffset: 440,
+                        icon: L.divIcon({
+                            className: 'dir-route-arrow-wrap',
+                            html: `<span class="dir-route-arrow" style="--arrow-color:${safeHtml(color)};transform:translate(-50%,-50%) rotate(${Math.round(bearing)}deg)">▲</span>`,
+                            iconSize: [0, 0],
+                            iconAnchor: [0, 0]
+                        })
+                    }).addTo(layer);
+                }
+                break;
+            }
+            target -= segLen;
+        }
+    }
+}
+
+function bindDirectionsCameraUserGuard() {
+    if (directionsState.cameraGuardBound) return;
+    const mapInstance = typeof map !== 'undefined' ? map : null;
+    if (!mapInstance || typeof mapInstance.on !== 'function') return;
+    directionsState.cameraGuardBound = true;
+    const onUserMove = () => {
+        if (!directionsState.isOpen) return;
+        if (Date.now() <= Number(directionsState.programmaticMoveUntil || 0)) return;
+        directionsState.userMovedCamera = true;
+    };
+    mapInstance.on('dragstart', onUserMove);
+    mapInstance.on('zoomstart', onUserMove);
+}
+
+function fitDirectionsBoundsProgrammatic(points, maxZoom = 16) {
+    const mapInstance = typeof map !== 'undefined' ? map : null;
+    if (!mapInstance || !Array.isArray(points) || points.length === 0 || typeof L?.latLngBounds !== 'function') return false;
+    try {
+        directionsState.programmaticMoveUntil = Date.now() + 1100;
+        mapInstance.fitBounds(L.latLngBounds(points), getMapFitPadding({ maxZoom }));
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+function collectAllRouteLatLngs(route) {
+    const pts = [];
+    for (const leg of (route?.legs || [])) {
+        for (const pt of (leg?.coords || [])) pts.push(pt);
+    }
+    if (directionsState.origin) pts.push([directionsState.origin.lat, directionsState.origin.lon]);
+    if (directionsState.destination) pts.push([directionsState.destination.lat, directionsState.destination.lon]);
+    return pts;
+}
+
+function collectDownstreamSlice(coords, maxMeters = 220) {
+    if (!Array.isArray(coords) || coords.length === 0) return [];
+    const out = [coords[0]];
+    let acc = 0;
+    for (let i = 1; i < coords.length; i += 1) {
+        const prev = coords[i - 1];
+        const cur = coords[i];
+        const step = haversineMeters(Number(prev[0]), Number(prev[1]), Number(cur[0]), Number(cur[1]));
+        if (acc + step > maxMeters && step > 0) {
+            const t = Math.max(0, (maxMeters - acc) / step);
+            out.push([
+                Number(prev[0]) + (Number(cur[0]) - Number(prev[0])) * t,
+                Number(prev[1]) + (Number(cur[1]) - Number(prev[1])) * t
+            ]);
+            break;
+        }
+        out.push(cur);
+        acc += step;
+        if (acc >= maxMeters) break;
+    }
+    return out;
+}
+
+function collectUpstreamSlice(coords, maxMeters = 180) {
+    if (!Array.isArray(coords) || coords.length === 0) return [];
+    const out = [coords[coords.length - 1]];
+    let acc = 0;
+    for (let i = coords.length - 2; i >= 0; i -= 1) {
+        const next = coords[i + 1];
+        const cur = coords[i];
+        const step = haversineMeters(Number(cur[0]), Number(cur[1]), Number(next[0]), Number(next[1]));
+        if (acc + step > maxMeters && step > 0) {
+            const t = Math.max(0, (maxMeters - acc) / step);
+            out.push([
+                Number(next[0]) + (Number(cur[0]) - Number(next[0])) * t,
+                Number(next[1]) + (Number(cur[1]) - Number(next[1])) * t
+            ]);
+            break;
+        }
+        out.push(cur);
+        acc += step;
+        if (acc >= maxMeters) break;
+    }
+    return out.reverse();
+}
+
+function getBoardingCameraSpec(route, routeTiming, allLatLngs = null) {
+    const fullPts = allLatLngs && allLatLngs.length > 0 ? allLatLngs : collectAllRouteLatLngs(route);
+    if (!route || route.type === 'walk') {
+        return { points: fullPts, maxZoom: 16 };
+    }
+
+    const timing = routeTiming || route._timing || null;
+    if (route.type === 'bus') {
+        const focusPoints = getBusApproachFocusPoints(route, timing);
+        if (focusPoints && typeof isTrackedBusNearForFocus === 'function' && isTrackedBusNearForFocus(timing)) {
+            const orig = directionsState.origin;
+            const busDistFromOrigin = (orig && Number.isFinite(orig.lat) && focusPoints[0])
+                ? haversineMeters(orig.lat, orig.lon, Number(focusPoints[0][0]), Number(focusPoints[0][1]))
+                : 0;
+            if (busDistFromOrigin <= 1850) {
+                return { points: focusPoints, maxZoom: 16 };
+            }
+        }
+    }
+
+    const orig = directionsState.origin;
+    const dest = directionsState.destination;
+    if (orig && dest && haversineMeters(orig.lat, orig.lon, dest.lat, dest.lon) <= 1100 && fullPts.length >= 2) {
+        return { points: fullPts, maxZoom: 16 };
+    }
+
+    const legs = Array.isArray(route.legs) ? route.legs : [];
+    const firstTransitIdx = legs.findIndex(l => l && l.mode !== 'walk');
+    if (firstTransitIdx < 0) return { points: fullPts, maxZoom: 16 };
+
+    const firstTransit = legs[firstTransitIdx];
+    const pts = [];
+    if (orig && Number.isFinite(orig.lat) && Number.isFinite(orig.lon)) {
+        pts.push([orig.lat, orig.lon]);
+    }
+    for (let i = 0; i < firstTransitIdx; i += 1) {
+        const wLeg = legs[i];
+        if (Array.isArray(wLeg?.coords)) {
+            for (const c of wLeg.coords) pts.push(c);
+        }
+    }
+    const boardStop = firstTransit.stops?.find(s => s.role === 'board') || firstTransit.stops?.[0];
+    if (boardStop && Number.isFinite(Number(boardStop.lat)) && Number.isFinite(Number(boardStop.lon))) {
+        pts.push([Number(boardStop.lat), Number(boardStop.lon)]);
+    }
+    for (const c of collectDownstreamSlice(firstTransit.coords, 220)) {
+        pts.push(c);
+    }
+
+    return pts.length >= 2 ? { points: pts, maxZoom: 17 } : { points: fullPts, maxZoom: 16 };
+}
+
+function getAlightingCameraSpec(route) {
+    const fullPts = collectAllRouteLatLngs(route);
+    const legs = Array.isArray(route?.legs) ? route.legs : [];
+    let lastTransitIdx = -1;
+    for (let i = legs.length - 1; i >= 0; i -= 1) {
+        if (legs[i] && legs[i].mode !== 'walk') {
+            lastTransitIdx = i;
+            break;
+        }
+    }
+    if (lastTransitIdx < 0) return { points: fullPts, maxZoom: 16 };
+
+    const lastTransit = legs[lastTransitIdx];
+    const pts = [];
+    for (const c of collectUpstreamSlice(lastTransit.coords, 180)) {
+        pts.push(c);
+    }
+    const alightStop = [...(lastTransit.stops || [])].reverse().find(s => s.role === 'alight') || (lastTransit.stops || []).at(-1);
+    if (alightStop && Number.isFinite(Number(alightStop.lat)) && Number.isFinite(Number(alightStop.lon))) {
+        pts.push([Number(alightStop.lat), Number(alightStop.lon)]);
+    }
+    for (let i = lastTransitIdx + 1; i < legs.length; i += 1) {
+        const wLeg = legs[i];
+        if (Array.isArray(wLeg?.coords)) {
+            for (const c of wLeg.coords) pts.push(c);
+        }
+    }
+    const dest = directionsState.destination;
+    if (dest && Number.isFinite(dest.lat) && Number.isFinite(dest.lon)) {
+        pts.push([dest.lat, dest.lon]);
+    }
+    return pts.length >= 2 ? { points: pts, maxZoom: 17 } : { points: fullPts, maxZoom: 16 };
+}
+
+function applyDirectionsCameraFocus(route, options = {}) {
+    if (!route) return false;
+    const mode = options.mode || directionsState.cameraMode || 'boarding';
+    const timing = options.routeTiming || route._timing || computeRouteDepartureTiming(route, Date.now());
+    route._timing = timing;
+
+    if (mode === 'buses') {
+        const busPts = getBusApproachFocusPoints(route, timing);
+        if (busPts) return fitDirectionsBoundsProgrammatic(busPts, 16);
+    }
+    if (mode === 'full') {
+        const fullPts = options.allLatLngs?.length ? options.allLatLngs : collectAllRouteLatLngs(route);
+        return fitDirectionsBoundsProgrammatic(fullPts, 16);
+    }
+    if (mode === 'alighting') {
+        const spec = getAlightingCameraSpec(route);
+        return fitDirectionsBoundsProgrammatic(spec.points, spec.maxZoom);
+    }
+    const spec = getBoardingCameraSpec(route, timing, options.allLatLngs || null);
+    return fitDirectionsBoundsProgrammatic(spec.points, spec.maxZoom);
+}
+
+function syncDirectionsCameraBar() {
+    const bar = typeof document !== 'undefined' ? document.getElementById?.('directions-camera-bar') : null;
+    if (!bar) return;
+    const activeRoute = (directionsState.isOpen && Number.isInteger(directionsState.selectedRouteIndex))
+        ? directionsState.routes?.[directionsState.selectedRouteIndex]
+        : null;
+    if (!activeRoute) {
+        bar.hidden = true;
+        return;
+    }
+
+    const timing = activeRoute._timing || null;
+    const trackedList = Array.isArray(timing?.trackedVehicles) ? timing.trackedVehicles : (timing?.trackedVehicle ? [timing.trackedVehicle] : []);
+    const hasTrackedBuses = trackedList.length > 0;
+    const isWalkOnly = activeRoute.type === 'walk';
+
+    const busesBtn = document.getElementById('directions-camera-buses');
+    const busesLabel = document.getElementById('directions-camera-buses-label');
+    if (busesBtn) {
+        busesBtn.hidden = !hasTrackedBuses;
+        if (hasTrackedBuses && busesLabel) {
+            const firstEta = Number(trackedList[0]?.etaMin);
+            const etaTag = Number.isFinite(firstEta) ? (firstEta <= 0 ? 'ahora' : `~${firstEta}'`) : '';
+            busesLabel.textContent = trackedList.length >= 2
+                ? `Bondis (${trackedList.length})${etaTag ? ` · ${etaTag}` : ''}`
+                : `Ver bondi${etaTag ? ` · ${etaTag}` : ''}`;
+        }
+    }
+
+    const alightBtn = document.getElementById('directions-camera-alighting');
+    if (alightBtn) {
+        alightBtn.hidden = isWalkOnly;
+    }
+
+    let mode = directionsState.cameraMode || 'boarding';
+    if (mode === 'buses' && !hasTrackedBuses) mode = 'boarding';
+    if (isWalkOnly) mode = 'full';
+
+    if (typeof bar.querySelectorAll === 'function') {
+        bar.querySelectorAll('[data-action="directions-camera"]').forEach(btn => {
+            const btnMode = btn.dataset?.actionArg || btn.getAttribute?.('data-action-arg');
+            const isActive = btnMode === mode;
+            btn.classList?.toggle('is-active', isActive);
+            btn.setAttribute?.('aria-pressed', String(isActive));
+        });
+    }
+    bar.hidden = false;
+}
+
+function setDirectionsCameraMode(mode, { collapseMobileSheet = true } = {}) {
+    const allowed = ['boarding', 'buses', 'full', 'alighting'];
+    const nextMode = allowed.includes(mode) ? mode : 'boarding';
+    const route = Number.isInteger(directionsState.selectedRouteIndex)
+        ? directionsState.routes?.[directionsState.selectedRouteIndex]
+        : null;
+    if (!route) return false;
+
+    directionsState.cameraMode = nextMode;
+    directionsState.userMovedCamera = false;
+    syncDirectionsCameraBar();
+    if (collapseMobileSheet && isMobileSheetViewport() && typeof setSheetState === 'function') {
+        setSheetState('peek');
+    }
+    return applyDirectionsCameraFocus(route, { mode: nextMode });
+}
+
+function focusDirectionsStepOnMap(routeIndex, stepIndex = 0) {
+    const idx = Number.isInteger(routeIndex) ? routeIndex : directionsState.selectedRouteIndex;
+    const route = Number.isInteger(idx) ? directionsState.routes?.[idx] : null;
+    if (!route) return false;
+    if (directionsState.selectedRouteIndex !== idx) {
+        selectDirectionsRoute(idx, { fitBounds: false });
+    }
+    const steps = Array.isArray(route.steps) ? route.steps : [];
+    const legs = Array.isArray(route.legs) ? route.legs : [];
+    const safeStepIdx = Math.max(0, Math.min(steps.length - 1, Number(stepIndex) || 0));
+
+    if (isMobileSheetViewport() && typeof setSheetState === 'function') {
+        setSheetState('peek');
+    }
+    directionsState.userMovedCamera = false;
+
+    // Primer paso (caminar a la parada o subir en origen)
+    if (safeStepIdx === 0) {
+        directionsState.cameraMode = 'boarding';
+        syncDirectionsCameraBar();
+        const spec = getBoardingCameraSpec(route, route._timing);
+        return fitDirectionsBoundsProgrammatic(spec.points, 17);
+    }
+    // Último paso (bajar y caminar al destino)
+    if (safeStepIdx === steps.length - 1 && steps.length >= 2) {
+        directionsState.cameraMode = 'alighting';
+        syncDirectionsCameraBar();
+        const spec = getAlightingCameraSpec(route);
+        return fitDirectionsBoundsProgrammatic(spec.points, 17);
+    }
+
+    // Paso intermedio (viaje en transporte o combinación entre tramos)
+    const transitLegs = legs.filter(l => l && l.mode !== 'walk');
+    const stepText = String(steps[safeStepIdx]?.text || '');
+    const isTransferStep = /combinar|transbordo/i.test(stepText) || steps[safeStepIdx]?.icon === '🔄' || steps[safeStepIdx]?.icon === '🔁';
+    if ((isTransferStep || safeStepIdx >= 2) && transitLegs.length >= 2) {
+        const leg1End = [...(transitLegs[0].stops || [])].reverse().find(s => s.role === 'alight') || (transitLegs[0].coords || []).at(-1);
+        const leg2Start = (transitLegs[1].stops || []).find(s => s.role === 'board') || (transitLegs[1].coords || [])[0];
+        const transferPts = [];
+        if (leg1End) transferPts.push(Array.isArray(leg1End) ? leg1End : [leg1End.lat, leg1End.lon]);
+        if (leg2Start) transferPts.push(Array.isArray(leg2Start) ? leg2Start : [leg2Start.lat, leg2Start.lon]);
+        for (const c of collectDownstreamSlice(transitLegs[1].coords, 220)) transferPts.push(c);
+        if (transferPts.length >= 2) {
+            return fitDirectionsBoundsProgrammatic(transferPts, 17);
+        }
+    }
+
+    if (transitLegs[0]) {
+        const boardPts = [];
+        const boardStop = transitLegs[0].stops?.find(s => s.role === 'board') || transitLegs[0].stops?.[0];
+        if (boardStop) boardPts.push([boardStop.lat, boardStop.lon]);
+        for (const c of collectDownstreamSlice(transitLegs[0].coords, 380)) boardPts.push(c);
+        if (boardPts.length >= 2) {
+            directionsState.cameraMode = 'boarding';
+            syncDirectionsCameraBar();
+            return fitDirectionsBoundsProgrammatic(boardPts, 17);
+        }
+    }
+
+    return applyDirectionsCameraFocus(route, { mode: 'boarding' });
 }
 
 function getBusApproachFocusPoints(route, timing) {
@@ -1134,48 +1590,36 @@ function focusDirectionsBusAndOrigin(routeIndex) {
     const route = Number.isInteger(idx) ? directionsState.routes[idx] : null;
     if (!route) return false;
     if (directionsState.selectedRouteIndex !== idx || directionsState.step !== 'route') {
-        selectDirectionsRoute(idx);
+        selectDirectionsRoute(idx, { fitBounds: false });
     }
     const timing = computeRouteDepartureTiming(route, Date.now());
     route._timing = timing;
     const points = getBusApproachFocusPoints(route, timing);
-    const mapInstance = typeof map !== 'undefined' ? map : null;
-    if (!points || !mapInstance) return false;
-    if (typeof setSheetState === 'function' && window.innerWidth < 768) {
+    if (!points) return false;
+    directionsState.cameraMode = 'buses';
+    directionsState.userMovedCamera = false;
+    syncDirectionsCameraBar();
+    if (typeof setSheetState === 'function' && globalThis.innerWidth < 768) {
         setSheetState('peek');
     }
-    try {
-        const bounds = L.latLngBounds(points);
-        mapInstance.fitBounds(bounds, { ...getMapFitPadding(), maxZoom: 16 });
-        return true;
-    } catch {
-        return false;
-    }
+    return fitDirectionsBoundsProgrammatic(points, 16);
 }
 
 function focusDirectionsFullRoute() {
     const route = Number.isInteger(directionsState.selectedRouteIndex)
         ? directionsState.routes[directionsState.selectedRouteIndex]
         : null;
-    const mapInstance = typeof map !== 'undefined' ? map : null;
-    if (!route || !mapInstance) return false;
-    const pts = [];
-    for (const leg of (route.legs || [])) {
-        for (const pt of (leg.coords || [])) pts.push(pt);
-    }
-    if (directionsState.origin) pts.push([directionsState.origin.lat, directionsState.origin.lon]);
-    if (directionsState.destination) pts.push([directionsState.destination.lat, directionsState.destination.lon]);
+    if (!route) return false;
+    const pts = collectAllRouteLatLngs(route);
     if (pts.length === 0) return false;
-    if (typeof setSheetState === 'function' && window.innerWidth < 768) {
+    directionsState.cameraMode = 'full';
+    directionsState.userMovedCamera = false;
+    syncDirectionsCameraBar();
+    if (typeof setSheetState === 'function' && globalThis.innerWidth < 768) {
         setSheetState('peek');
     }
-    try {
-        mapInstance.fitBounds(L.latLngBounds(pts), getMapFitPadding());
-        return true;
-    } catch {
-        return false;
-    }
+    return fitDirectionsBoundsProgrammatic(pts, 16);
 }
 
-Object.assign(globalThis, { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, buildBusApproachSegment, getSecondaryBusPillAnchor, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute });
-export { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, buildBusApproachSegment, getSecondaryBusPillAnchor, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute };
+Object.assign(globalThis, { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, buildBusApproachSegment, getSecondaryBusPillAnchor, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, shortenStopLabelForMap, computeStopCalloutAnchor, drawTransitDirectionArrows, bindDirectionsCameraUserGuard, fitDirectionsBoundsProgrammatic, collectAllRouteLatLngs, getBoardingCameraSpec, getAlightingCameraSpec, applyDirectionsCameraFocus, syncDirectionsCameraBar, setDirectionsCameraMode, focusDirectionsStepOnMap, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute });
+export { createDraggableDirectionsPin, drawDirectionsPreviewMarkers, drawDirectionsApproxArea, applyMapPickedPoint, attachInteractiveMapPick, startDirectionsMapPick, stopDirectionsMapPick, getActiveRouteTransitIds, buildStationScheduleHtml, getPolylineMidpoint, buildBusApproachSegment, getSecondaryBusPillAnchor, getDirectionsLiveOverlayLayer, renderDirectionsLiveOverlay, drawDirectionsRoute, shortenStopLabelForMap, computeStopCalloutAnchor, drawTransitDirectionArrows, bindDirectionsCameraUserGuard, fitDirectionsBoundsProgrammatic, collectAllRouteLatLngs, getBoardingCameraSpec, getAlightingCameraSpec, applyDirectionsCameraFocus, syncDirectionsCameraBar, setDirectionsCameraMode, focusDirectionsStepOnMap, getBusApproachFocusPoints, focusDirectionsBusAndOrigin, focusDirectionsFullRoute };

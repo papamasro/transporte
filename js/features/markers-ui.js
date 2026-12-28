@@ -290,6 +290,11 @@ function buildBusStopCardHtml(stop, options = {}) {
     const hintHtml = !interactive && lines.length > 0
         ? '<div class="bus-stop-hint">Tocá la parada para elegir una línea</div>'
         : (interactive && lines.length > 0 ? '<div class="bus-stop-hint">Tocá una línea para ver su recorrido</div>' : '');
+    const stopLat = Number(stop?.lat);
+    const stopLon = Number(stop?.lon);
+    const directionsCtaHtml = interactive && Number.isFinite(stopLat) && Number.isFinite(stopLon)
+        ? `<button type="button" class="popup-directions-cta" data-action="marker-directions" data-lat="${stopLat}" data-lon="${stopLon}" data-label="${escapeHtml(stopName)}">↪ Cómo llegar acá</button>`
+        : '';
 
     return `
         <div class="tooltip-dark bus-stop-card${interactive ? ' is-popup' : ''}">
@@ -298,6 +303,7 @@ function buildBusStopCardHtml(stop, options = {}) {
             ${directionHtml}
             ${linesHtml}
             ${hintHtml}
+            ${directionsCtaHtml}
         </div>`;
 }
 
@@ -616,13 +622,24 @@ function buildMarkerPopupBody(state) {
     return '';
 }
 
-// La ☆ va arriba a la derecha, junto a la X de Leaflet.
+// La ☆ va arriba a la derecha, junto a la X de Leaflet. En estaciones suma CTA directo a Cómo llegar.
 function buildMarkerPopupHtml(state) {
     if (!state.data) return '';
     const body = buildMarkerPopupBody(state);
     if (!body) return '';
     const star = buildFavoriteStarHtml(getMarkerFavoriteTarget(state.type, state.data, state.label));
-    return star ? `<div class="popup-with-fav">${star}${body}</div>` : body;
+    let directionsCta = '';
+    if (state.type === 'subte' || state.type === 'train' || state.type === 'bike') {
+        const lat = Number(state.data.lat);
+        const lon = Number(state.data.lon);
+        if (Number.isFinite(lat) && Number.isFinite(lon)) {
+            const prefix = state.type === 'bike' ? 'Ecobici ' : 'Estación ';
+            const placeName = `${prefix}${state.data.name || state.label || ''}`.trim();
+            directionsCta = `<div class="popup-directions-footer"><button type="button" class="popup-directions-cta" data-action="marker-directions" data-lat="${lat}" data-lon="${lon}" data-label="${escapeHtml(placeName)}">↪ Cómo llegar acá</button></div>`;
+        }
+    }
+    const content = directionsCta ? `${body}${directionsCta}` : body;
+    return star ? `<div class="popup-with-fav">${star}${content}</div>` : content;
 }
 
 // Popup.update()/setLatLng() hacen autoPan: al refrescar en segundo plano no hay que mover el mapa.
