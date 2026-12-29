@@ -154,6 +154,26 @@ class BuildStaticRoutesTest(unittest.TestCase):
         self.assertEqual(subprocess.run(base + ['--min-exact-pct', '50'], capture_output=True).returncode, 0)
         self.assertNotEqual(subprocess.run(base + ['--min-exact-pct', '90'], capture_output=True).returncode, 0)
 
+    def test_renumbered_live_route_id_linked_via_trip_id(self):
+        # GCBA publica route_id distintos en vehiclePositionsSimple pero mantiene tip_id == trip_id.
+        sample = os.path.join(self.tmp.name, 'sample-renum.json')
+        with open(sample, 'w') as f:
+            json.dump([
+                {'route_id': '1420', 'route_short_name': '60H', 'direction': 0, 'tip_id': '100-1'},
+                {'route_id': '1421', 'route_short_name': '60H', 'direction': 1, 'tip_id': '101-1'},
+            ], f)
+        gtfs = os.path.join(self.tmp.name, 'gtfs.zip')
+        out = os.path.join(self.tmp.name, 'routes-renum')
+        proc = subprocess.run([sys.executable, SCRIPT, '--gtfs', gtfs, '--out', out,
+                               '--realtime-sample', sample, '--min-exact-pct', '90'],
+                              capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(os.path.join(out, '60.json')) as f:
+            data60 = json.load(f)
+        self.assertEqual(data60['routes']['1420']['dirs']['0'], '100')
+        self.assertEqual(data60['routes']['1421']['dirs']['1'], '101')
+        self.assertEqual(data60['routes']['1420']['short'], '60H')
+
 
 if __name__ == '__main__':
     unittest.main()

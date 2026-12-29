@@ -205,6 +205,16 @@ def build(args):
         }
     log(f'routes: {len(routes)}')
 
+    # Si hay muestra en vivo, preleer los tip_id para mapear los route_id renumerados del feed
+    # en tiempo real (vehiclePositionsSimple) contra las shapes exactas de trips.txt.
+    realtime_vehicles = load_realtime_vehicles(args.realtime_sample) if args.realtime_sample else []
+    live_tip_ids = {
+        str(v.get('tip_id') or v.get('trip_id') or '')
+        for v in realtime_vehicles
+        if v.get('tip_id') or v.get('trip_id')
+    }
+    live_trip_to_shape = {}
+
     # shape_id -> datos de la variante; (route_id, direction) -> Counter(shape_id)
     variants = {}
     shape_by_route_dir = defaultdict(Counter)
@@ -220,6 +230,7 @@ def build(args):
         trip_count += 1
         direction = parse_int(row.get('direction_id'), 0)
         route_id = row['route_id']
+        trip_id = row['trip_id']
         key = shape_id
         if key not in variants:
             variants[key] = {'route_id': route_id, 'direction': direction, 'trips': 0}
@@ -229,9 +240,11 @@ def build(args):
         if headsign:
             headsigns[key][headsign] += 1
         if len(stop_candidates[key]) < MAX_STOP_CANDIDATE_TRIPS:
-            stop_candidates[key].append(row['trip_id'])
+            stop_candidates[key].append(trip_id)
+        if trip_id in live_tip_ids:
+            live_trip_to_shape[trip_id] = (shape_id, route_id, direction)
         if args.realtime_sample and len(trip_ids_sample) < 2_000_000:
-            trip_ids_sample.add(row['trip_id'])
+            trip_ids_sample.add(trip_id)
     log(f'trips: {trip_count}, variantes (shapes): {len(variants)}')
 
     shape_points = defaultdict(list)
@@ -342,6 +355,49 @@ def build(args):
         if len(ranked) > 1:
             entry.setdefault('alt', {})[str(direction)] = ranked[1:]
 
+    # Enriquecer el mapa con los route_id reales de vehiclePositionsSimple unidos por tip_id == trip_id:
+    # el feed en vivo de GCBA usa route_id distintos por sentido respecto a routes.txt, pero conserva trip_id.
+    if realtime_vehicles and live_trip_to_shape:
+        live_shapes = defaultdict(Counter)
+        live_shorts = defaultdict(Counter)
+        for v in realtime_vehicles:
+            tip = str(v.get('tip_id') or v.get('trip_id') or '')
+            matched = live_trip_to_shape.get(tip)
+            if not matched:
+                continue
+            shape_id, gtfs_route_id, _gtfs_dir = matched
+            live_route_id = str(v.get('route_id') or '').strip()
+            live_dir = str(v.get('direction', v.get('direction_id', ''))).strip()
+            live_short = fix_mojibake(str(v.get('route_short_name') or '').strip())
+            if not live_route_id or live_dir == '':
+                continue
+            gtfs_base = line_file_base(routes[gtfs_route_id]['short'])
+            live_base = line_file_base(live_short) if live_short else gtfs_base
+            if live_base != gtfs_base or shape_id not in files[gtfs_base]['variants']:
+                continue
+            live_shapes[(gtfs_base, live_route_id, live_dir)][shape_id] += 1
+            if live_short:
+                live_shorts[(gtfs_base, live_route_id)][live_short] += 1
+
+        remapped = 0
+        for (base, live_route_id, live_dir), counter in live_shapes.items():
+            ranked = [shape for shape, _ in counter.most_common()]
+            if not ranked:
+                continue
+            short_counter = live_shorts.get((base, live_route_id))
+            short_name = short_counter.most_common(1)[0][0] if short_counter else files[base]['variants'][ranked[0]]['short']
+            existing = files[base]['routes'].get(live_route_id)
+            if not existing or normalize_line_token(existing.get('short', '')) != normalize_line_token(short_name):
+                existing = {'short': short_name, 'dirs': {}}
+                files[base]['routes'][live_route_id] = existing
+                remapped += 1
+            existing['dirs'][live_dir] = ranked[0]
+            if len(ranked) > 1:
+                existing.setdefault('alt', {})[live_dir] = ranked[1:]
+            index_routes[live_route_id] = base
+        if remapped:
+            log(f'route_id enlazados desde muestra en vivo (via trip_id): {remapped}')
+
     os.makedirs(args.out, exist_ok=True)
     for name in os.listdir(args.out):
         if name.endswith('.json'):
@@ -394,11 +450,16 @@ def gzip_size_of_dir(path):
     return total
 
 
-def report_realtime_match(sample_path, files, index_routes, trip_ids):
+def load_realtime_vehicles(sample_path):
     with open(sample_path, encoding='utf-8') as file:
         vehicles = json.load(file)
     if isinstance(vehicles, dict):
         vehicles = vehicles.get('current', {}).get('data') or vehicles.get('data') or []
+    return vehicles if isinstance(vehicles, list) else []
+
+
+def report_realtime_match(sample_path, files, index_routes, trip_ids):
+    vehicles = load_realtime_vehicles(sample_path)
     total = len(vehicles)
     exact = route_only = renumbered = by_short = trip_hits = trip_hits_clean = 0
     misses = Counter()
