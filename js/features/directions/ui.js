@@ -817,9 +817,24 @@ function getActiveSelectedBusBranchMeta() {
 
 function syncDirectionsSaveTripButton() {
     const btn = document.getElementById('directions-save-trip-btn');
-    if (!btn) return;
+    const shareBtn = document.getElementById('directions-share-trip-btn');
+    const waBtn = document.getElementById('directions-share-wa-btn');
     const branchMeta = getActiveSelectedBusBranchMeta();
-    const target = directionsState.origin && directionsState.destination && typeof getTripFavoriteTarget === 'function'
+    const hasEndpoints = !!(directionsState.origin && directionsState.destination);
+    const branchTag = branchMeta?.line ? ` (${branchMeta.line})` : '';
+    if (shareBtn) {
+        shareBtn.hidden = !hasEndpoints;
+        shareBtn.title = branchMeta?.line ? `Copiar link solo del ramal ${branchMeta.line}` : 'Copiar link de este viaje';
+    }
+    if (waBtn) {
+        waBtn.hidden = !hasEndpoints;
+        waBtn.title = branchMeta?.line ? `Enviar ramal ${branchMeta.line} por WhatsApp` : 'Enviar este viaje por WhatsApp';
+    }
+    if (hasEndpoints && typeof scheduleUrlStateWrite === 'function') {
+        scheduleUrlStateWrite();
+    }
+    if (!btn) return;
+    const target = hasEndpoints && typeof getTripFavoriteTarget === 'function'
         ? getTripFavoriteTarget(directionsState.origin, directionsState.destination, directionsState.walkBlocks, branchMeta)
         : null;
     if (!target) {
@@ -832,7 +847,6 @@ function syncDirectionsSaveTripButton() {
     btn.hidden = false;
     btn.setAttribute('aria-pressed', String(saved));
     btn.classList.toggle('is-saved', saved);
-    const branchTag = branchMeta?.line ? ` (${branchMeta.line})` : '';
     btn.title = saved
         ? `Quitar viaje${branchTag} de favoritos`
         : (branchMeta?.line ? `Guardar solo el ramal ${branchMeta.line} en favoritos` : 'Guardar este viaje en favoritos');
@@ -1467,6 +1481,16 @@ function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.no
             <button type="button" class="dir-branch-save-btn${isSaved ? ' is-saved' : ''}" data-action="directions-toggle-fav-trip" data-action-stop="true" aria-pressed="${isSaved}">
                 ${isSaved ? `★ Ramal ${safeHtml(branchObj.line)} guardado en Favoritos` : `☆ Guardar solo ramal ${safeHtml(branchObj.line)} para ver cuándo viene`}
             </button>
+            <div class="dir-branch-share-row">
+                <button type="button" class="dir-branch-share-btn" data-action="directions-share-trip" data-action-stop="true" title="Copiar link directo al ramal ${safeHtml(branchObj.line)}">
+                    <span aria-hidden="true">🔗</span>
+                    <span>Copiar link (${safeHtml(branchObj.line)})</span>
+                </button>
+                <button type="button" class="dir-branch-share-btn is-whatsapp" data-action="directions-share-whatsapp" data-action-stop="true" title="Enviar este viaje por WhatsApp">
+                    <span aria-hidden="true">💬</span>
+                    <span>WhatsApp</span>
+                </button>
+            </div>
         `;
     };
 
@@ -2322,6 +2346,7 @@ globalThis.resetDirectionsForm = resetDirectionsForm;
 globalThis.startDirectionsMapPick = startDirectionsMapPick;
 globalThis.selectDirectionsRoute = selectDirectionsRoute;
 globalThis.selectDirectionsBusBranch = selectDirectionsBusBranch;
+globalThis.getActiveSelectedBusBranchMeta = getActiveSelectedBusBranchMeta;
 globalThis.calculateDirectionsRoutes = calculateDirectionsRoutes;
 globalThis.computeDirectionsRoutes = computeRoutes;
 globalThis.computeRouteDepartureTiming = computeRouteDepartureTiming;

@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout del repositorio
@@ -51,7 +51,7 @@ jobs:
           gtfs_status=$(
             printf 'url = "https://apitransporte.buenosaires.gob.ar/colectivos/feed-gtfs?client_id=%s&client_secret=%s"\n' \
               "$GCBA_CLIENT_ID" "$GCBA_CLIENT_SECRET" \
-            | curl -sSL --config - --retry 4 --retry-delay 15 --retry-all-errors --connect-timeout 30 --max-time 240 \
+            | curl -sSL --config - --retry 2 --retry-delay 15 --retry-all-errors --connect-timeout 30 --speed-time 60 --speed-limit 1024 --max-time 1200 \
                 -H "Accept: application/zip, application/octet-stream, */*" \
                 -o "$gtfs_file" -w "%{http_code}"
           ) || {

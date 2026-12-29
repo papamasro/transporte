@@ -333,3 +333,30 @@ test('selección orgánica con 2 toques directos en el mapa y cámara inicial en
     expect(errors).toEqual([]);
 });
 
+test('abrir un link compartido de viaje con ramal abre Cómo llegar con A, B y el ramal aislado', async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await installBackendMocks(page);
+    await stubExternalGeocodingAndWalk(page);
+    await page.addInitScript((consentKey) => {
+        localStorage.setItem(consentKey, JSON.stringify({ value: 'denied', timestamp: Date.now() }));
+    }, CONSENT_KEY);
+    const sharedUrl = './?de=-34.6037,-58.3816&a=-34.5885,-58.4105&de_txt=Obelisco&a_txt=Santa%20Fe%202400&cuadras=20&ramal=60A';
+    await page.goto(sharedUrl, { waitUntil: 'domcontentloaded' });
+
+    await expect(page.locator('#directions-top-bar')).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#directions-origin')).toHaveValue('Obelisco');
+    await expect(page.locator('#directions-dest')).toHaveValue('Santa Fe 2400');
+    await expect(page.locator('#directions-results .directions-card').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#directions-share-trip-btn')).toBeVisible();
+    await expect(page.locator('#directions-share-wa-btn')).toBeVisible();
+
+    const activeBranch = await page.evaluate(() => {
+        const idx = globalThis.directionsState?.selectedRouteIndex;
+        const r = globalThis.directionsState?.routes?.[idx];
+        const bl = r?.legs?.find(l => l.mode === 'bus');
+        return bl?.selectedBranch || bl?.lineName || '';
+    });
+    expect(activeBranch).toMatch(/60A/);
+    expect(errors).toEqual([]);
+});
+

@@ -2599,3 +2599,74 @@ test('favoritos de viaje guardan ramal específico (60W) y detectLiveBusBranchSc
     // Si el feed en vivo sí reporta 60W, mantiene filtrado estricto
     assert.equal(app.detectLiveBusBranchSchemaMismatch([...renamedFleet, { route_short_name: '60W' }], '60', new Set(['W', 'V'])), false);
 });
+
+test('compartir viaje con ramal (60W): buildShareSearch/parseShareParams, link WhatsApp y apertura directa al abrir la URL', () => {
+    let openedArgs = null;
+    let openedWaUrl = '';
+    const app = loadScripts(['js/shared/utils.js', 'js/app/url-state.js'], {
+        URLSearchParams,
+        location: {
+            origin: 'https://papamasro.github.io',
+            pathname: '/transporte/',
+            search: '',
+            hash: '',
+            href: 'https://papamasro.github.io/transporte/'
+        },
+        open: (url) => { openedWaUrl = url; },
+        directionsState: {
+            isOpen: true,
+            origin: { lat: -34.56131, lon: -58.46693, label: 'Roosevelt 3088' },
+            destination: { lat: -34.50872, lon: -58.52181, label: 'Paraná 3745' },
+            walkBlocks: 20,
+            selectedRouteIndex: 0,
+            routes: [{ durationMin: 56 }]
+        },
+        getActiveSelectedBusBranchMeta: () => ({
+            line: '60W',
+            lineBase: '60',
+            destination: 'Est. Escobar',
+            serviceType: 'Rápido',
+            serviceTier: 'fast'
+        }),
+        openDirectionsPanel: async (opts) => { openedArgs = opts; }
+    });
+
+    // 1. Generar payload de compartir y WhatsApp
+    const payload = app.buildDirectionsSharePayload();
+    assert.ok(payload?.url);
+    assert.match(payload.url, /de=-34\.56131,-58\.46693/);
+    assert.match(payload.url, /a=-34\.50872,-58\.52181/);
+    assert.match(payload.url, /cuadras=20/);
+    assert.match(payload.url, /ramal=60W/);
+    assert.match(payload.url, /tier=fast/);
+    assert.match(payload.text, /Línea 60W \(Est\. Escobar · Rápido\)/);
+
+    assert.equal(app.shareDirectionsTripWhatsApp(), true);
+    assert.match(openedWaUrl, /^https:\/\/wa\.me\/\?text=/);
+    assert.match(decodeURIComponent(openedWaUrl), /ramal=60W/);
+
+    // 2. La otra persona abre el link -> parseShareParams + initUrlState abren exactamente ese viaje y ramal
+    const query = payload.url.slice(payload.url.indexOf('?'));
+    const parsed = app.parseShareParams(query);
+    assert.equal(parsed.trip?.origin?.label, 'Roosevelt 3088');
+    assert.equal(parsed.trip?.destination?.label, 'Paraná 3745');
+    assert.equal(parsed.trip?.walkBlocks, 20);
+    assert.equal(parsed.trip?.preferredBranch?.line, '60W');
+    assert.equal(parsed.trip?.preferredBranch?.serviceTier, 'fast');
+
+    const receiver = loadScripts(['js/shared/utils.js', 'js/app/url-state.js'], {
+        URLSearchParams,
+        location: { origin: 'https://papamasro.github.io', pathname: '/transporte/', search: query, hash: '' },
+        document: { getElementById: () => null },
+        map: { on() {}, getMaxZoom: () => 19 },
+        activeTypes: { bus: true, subte: false, train: false, bike: false },
+        openDirectionsPanel: async (opts) => { openedArgs = opts; }
+    });
+    const initRes = receiver.initUrlState();
+    assert.equal(initRes.hasContext, true);
+    assert.equal(openedArgs?.origin?.label, 'Roosevelt 3088');
+    assert.equal(openedArgs?.destination?.label, 'Paraná 3745');
+    assert.equal(openedArgs?.walkBlocks, 20);
+    assert.equal(openedArgs?.preferredBranch?.line, '60W');
+    assert.equal(openedArgs?.autoLocate, false);
+});

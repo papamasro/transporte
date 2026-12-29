@@ -9,6 +9,9 @@
 
 const URL_STATE_WRITE_DEBOUNCE_MS = 500;
 const URL_STATE_QUERY_MAX = 40;
+const URL_STATE_LABEL_MAX = 80;
+const URL_STATE_BRANCH_PATTERN = /^[\p{L}\p{N} _.-]{1,24}$/u;
+const URL_STATE_WALK_BLOCKS = [5, 10, 20];
 const URL_STATE_ZOOM_RANGE = [3, 19];
 const URL_STATE_TYPE_ALIASES = {
     bus: 'bus', colectivo: 'bus', colectivos: 'bus',
@@ -65,21 +68,67 @@ function parseShareTypes(value) {
     return types.length ? types : null;
 }
 
+function parseShareCoordPair(value) {
+    if (typeof value !== 'string' || !value) return null;
+    const parts = value.split(',').map(p => p.trim());
+    if (parts.length !== 2 || parts.some(p => !/^-?\d{1,3}(?:\.\d+)?$/.test(p))) return null;
+    const lat = Number(parts[0]);
+    const lon = Number(parts[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return null;
+    return { lat: Math.round(lat * 1e6) / 1e6, lon: Math.round(lon * 1e6) / 1e6 };
+}
+
+function cleanShareLabel(value, fallback) {
+    if (typeof value !== 'string') return fallback;
+    const clean = value.replaceAll(/[\u0000-\u001f\u007f]/g, '').replaceAll(/\s+/g, ' ').trim().slice(0, URL_STATE_LABEL_MAX);
+    return clean || fallback;
+}
+
+function parseShareTrip(params) {
+    if (!params) return null;
+    const oCoord = parseShareCoordPair(params.get('de'));
+    const dCoord = parseShareCoordPair(params.get('a'));
+    if (!oCoord || !dCoord) return null;
+    const origin = { ...oCoord, label: cleanShareLabel(params.get('de_txt'), 'Salida') };
+    const destination = { ...dCoord, label: cleanShareLabel(params.get('a_txt'), 'Destino') };
+    const rawBlocks = Number(params.get('cuadras'));
+    const walkBlocks = URL_STATE_WALK_BLOCKS.includes(rawBlocks) ? rawBlocks : null;
+    const rawBranch = cleanShareLabel(params.get('ramal'), '');
+    const rawTier = (params.get('tier') || '').trim().toLowerCase();
+    const serviceTier = rawTier === 'fast' || rawTier === 'common' ? rawTier : '';
+    let preferredBranch = null;
+    if (rawBranch && URL_STATE_BRANCH_PATTERN.test(rawBranch)) {
+        preferredBranch = {
+            line: rawBranch,
+            lineBase: rawBranch.replace(/[^0-9]/g, '') || rawBranch,
+            ...(serviceTier ? { serviceTier } : {})
+        };
+    }
+    return {
+        origin,
+        destination,
+        ...(walkBlocks ? { walkBlocks } : {}),
+        ...(preferredBranch ? { preferredBranch } : {})
+    };
+}
+
 // Función pura (tests unitarios): ignora todo parámetro inválido o desconocido.
 function parseShareParams(search) {
     let params;
     try {
         params = new URLSearchParams(search || '');
     } catch {
-        return { view: null, type: null, types: null, query: '', station: null };
+        return { view: null, type: null, types: null, query: '', station: null, trip: null };
     }
     const type = URL_STATE_TYPE_ALIASES[(params.get('capa') || '').toLowerCase()] || null;
+    const trip = parseShareTrip(params);
     return {
         view: parseShareView(params.get('@')),
         type,
         types: params.has('capas') ? parseShareTypes(params.get('capas')) : null,
         query: cleanShareQuery(params.get('q') ?? params.get('linea') ?? ''),
-        station: parseShareStation(params.get('est'))
+        station: parseShareStation(params.get('est')),
+        ...(trip ? { trip } : {})
     };
 }
 
@@ -111,6 +160,29 @@ function buildShareSearch(state) {
     if (station && URL_STATE_TYPE_PARAMS[station.type] && URL_STATE_STATION_ID_PATTERN.test(station.id || '')) {
         parts.push(`est=${URL_STATE_TYPE_PARAMS[station.type]}:${encodeURIComponent(station.id)}`);
     }
+    const trip = state?.trip;
+    if (trip?.origin && trip?.destination
+        && Number.isFinite(trip.origin.lat) && Number.isFinite(trip.origin.lon)
+        && Number.isFinite(trip.destination.lat) && Number.isFinite(trip.destination.lon)) {
+        parts.push(`de=${formatShareNumber(trip.origin.lat, 5)},${formatShareNumber(trip.origin.lon, 5)}`);
+        parts.push(`a=${formatShareNumber(trip.destination.lat, 5)},${formatShareNumber(trip.destination.lon, 5)}`);
+        const oLabel = cleanShareLabel(trip.origin.label, '');
+        const dLabel = cleanShareLabel(trip.destination.label, '');
+        if (oLabel && oLabel !== 'Salida') parts.push(`de_txt=${encodeURIComponent(oLabel)}`);
+        if (dLabel && dLabel !== 'Destino') parts.push(`a_txt=${encodeURIComponent(dLabel)}`);
+        const blocks = Number(trip.walkBlocks);
+        if (URL_STATE_WALK_BLOCKS.includes(blocks) && blocks !== 10) {
+            parts.push(`cuadras=${blocks}`);
+        }
+        const bLine = cleanShareLabel(trip.preferredBranch?.line, '');
+        if (bLine && URL_STATE_BRANCH_PATTERN.test(bLine)) {
+            parts.push(`ramal=${encodeURIComponent(bLine)}`);
+        }
+        const tier = trip.preferredBranch?.serviceTier;
+        if (tier === 'fast' || tier === 'common') {
+            parts.push(`tier=${tier}`);
+        }
+    }
     return parts.length > 0 ? `?${parts.join('&')}` : '';
 }
 
@@ -122,7 +194,29 @@ function getActiveShareTypes() {
     return Object.keys(activeTypes).filter(type => activeTypes[type]);
 }
 
+function getCurrentDirectionsShareTrip() {
+    const ds = globalThis.directionsState;
+    if (!ds?.isOpen || !ds.origin || !ds.destination) return null;
+    if (!Number.isFinite(ds.origin.lat) || !Number.isFinite(ds.origin.lon)
+        || !Number.isFinite(ds.destination.lat) || !Number.isFinite(ds.destination.lon)) {
+        return null;
+    }
+    const branchMeta = typeof globalThis.getActiveSelectedBusBranchMeta === 'function'
+        ? globalThis.getActiveSelectedBusBranchMeta()
+        : null;
+    return {
+        origin: { lat: ds.origin.lat, lon: ds.origin.lon, label: ds.origin.label || 'Salida' },
+        destination: { lat: ds.destination.lat, lon: ds.destination.lon, label: ds.destination.label || 'Destino' },
+        walkBlocks: ds.walkBlocks || 10,
+        ...(branchMeta ? { preferredBranch: branchMeta } : {})
+    };
+}
+
 function getCurrentShareState() {
+    const trip = getCurrentDirectionsShareTrip();
+    if (trip) {
+        return { trip };
+    }
     const center = typeof getVisibleViewCenter === 'function' ? getVisibleViewCenter() : map?.getCenter();
     return {
         view: center && map ? { lat: center.lat, lng: center.lng, zoom: map.getZoom() } : null,
@@ -133,7 +227,7 @@ function getCurrentShareState() {
 }
 
 function writeUrlStateNow() {
-    clearTimeout(urlState.writeTimer);
+    if (typeof clearTimeout === 'function') clearTimeout(urlState.writeTimer);
     urlState.writeTimer = 0;
     if (!urlState.ready || !globalThis.history?.replaceState) return;
     const search = buildShareSearch(getCurrentShareState());
@@ -202,7 +296,74 @@ async function copyTextToClipboard(text) {
     }
 }
 
+function buildDirectionsSharePayload() {
+    const trip = getCurrentDirectionsShareTrip();
+    if (!trip) return null;
+    const search = buildShareSearch({ trip });
+    const baseHref = globalThis.location
+        ? `${globalThis.location.origin}${globalThis.location.pathname}`
+        : 'https://papamasro.github.io/transporte/';
+    const url = `${baseHref}${search}`;
+    const b = trip.preferredBranch;
+    const ds = globalThis.directionsState;
+    const activeRoute = Number.isInteger(ds?.selectedRouteIndex) ? ds.routes?.[ds.selectedRouteIndex] : null;
+    const durMin = Number(activeRoute?.durationMin);
+    const durPart = Number.isFinite(durMin) && durMin > 0 ? ` (~${durMin} min)` : '';
+    const oShort = String(trip.origin.label || 'Salida').split(',')[0].trim();
+    const dShort = String(trip.destination.label || 'Destino').split(',')[0].trim();
+    let text;
+    if (b?.line) {
+        const extra = [b.destination, b.serviceType].filter(Boolean).join(' · ');
+        text = `🚌 Viaje en Línea ${b.line}${extra ? ` (${extra})` : ''}: de ${oShort} a ${dShort}${durPart}. Mirá cuándo viene en vivo:`;
+    } else {
+        text = `🧭 Cómo llegar de ${oShort} a ${dShort}${durPart} en Radar AMBA:`;
+    }
+    return {
+        url,
+        title: b?.line ? `Línea ${b.line} · Radar AMBA` : 'Viaje en Radar AMBA',
+        text,
+        branchLine: b?.line || ''
+    };
+}
+
+async function shareDirectionsTrip() {
+    const payload = buildDirectionsSharePayload();
+    if (!payload) return false;
+    writeUrlStateNow();
+    const shareData = { title: payload.title, text: payload.text, url: payload.url };
+    if (typeof navigator.share === 'function' && (typeof navigator.canShare !== 'function' || navigator.canShare(shareData))) {
+        try {
+            await navigator.share(shareData);
+            return true;
+        } catch (error) {
+            if (error?.name === 'AbortError') return false;
+        }
+    }
+    const ok = await copyTextToClipboard(payload.url);
+    const label = payload.branchLine ? `Link del viaje (${payload.branchLine}) copiado` : 'Link del viaje copiado';
+    if (ok) showToast(label, { id: 'share', tone: 'success' });
+    else showToast('No pudimos copiar el link', { id: 'share', tone: 'error' });
+    return ok;
+}
+
+function shareDirectionsTripWhatsApp() {
+    const payload = buildDirectionsSharePayload();
+    if (!payload) return false;
+    writeUrlStateNow();
+    const fullText = `${payload.text}\n${payload.url}`;
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(fullText)}`;
+    try {
+        globalThis.open?.(waUrl, '_blank', 'noopener,noreferrer');
+        return true;
+    } catch {
+        return false;
+    }
+}
+
 async function shareCurrentView() {
+    if (getCurrentDirectionsShareTrip()) {
+        return shareDirectionsTrip();
+    }
     writeUrlStateNow();
     const url = globalThis.location.href;
     const shareData = { title: 'Radar AMBA', text: 'Mirá el transporte en vivo en Radar AMBA', url };
@@ -227,8 +388,23 @@ async function openSharedStation(station) {
     } catch {}
 }
 
+async function openSharedTrip(trip) {
+    if (!trip?.origin || !trip?.destination) return;
+    try {
+        if (typeof globalThis.openDirectionsPanel === 'function') {
+            await globalThis.openDirectionsPanel({
+                origin: trip.origin,
+                destination: trip.destination,
+                walkBlocks: trip.walkBlocks || null,
+                preferredBranch: trip.preferredBranch || null,
+                autoLocate: false
+            });
+        }
+    } catch {}
+}
+
 // Se llama una vez desde bootstrap.init(), con el mapa creado y antes del primer refresh.
-// Devuelve hasContext: el link trae una vista o estación (no se pide ni se centra en la ubicación).
+// Devuelve hasContext: el link trae una vista, viaje o estación (no se pide ni se centra en la ubicación).
 function initUrlState() {
     const parsed = parseShareParams(globalThis.location.search);
     if (parsed.view && map) {
@@ -237,17 +413,18 @@ function initUrlState() {
     }
     // Un link compartido con vista o búsqueda sin capa explícita asume colectivos (buildShareSearch omite capa=colectivos).
     const sharedTypes = parsed.types
-        ?? (!parsed.station && parsed.type
+        ?? (!parsed.station && !parsed.trip && parsed.type
             ? (parsed.type === 'none' ? [] : [parsed.type])
-            : (!parsed.station && (parsed.view || parsed.query) ? ['bus'] : null));
+            : (!parsed.station && !parsed.trip && (parsed.view || parsed.query) ? ['bus'] : null));
     if (sharedTypes) {
         for (const type of Object.keys(activeTypes)) {
             const shouldBeActive = sharedTypes.includes(type) && isTransportTypeEnabled(type);
             if (!!activeTypes[type] !== shouldBeActive) toggleType(type);
         }
     }
-    if (parsed.query && !parsed.station) applySearchQueryFromUrl(parsed.query);
-    if (parsed.station) openSharedStation(parsed.station);
+    if (parsed.trip) openSharedTrip(parsed.trip);
+    else if (parsed.query && !parsed.station) applySearchQueryFromUrl(parsed.query);
+    if (parsed.station && !parsed.trip) openSharedStation(parsed.station);
 
     map.on('moveend', scheduleUrlStateWrite);
     map.on('popupopen', handleUrlStatePopupOpen);
@@ -257,14 +434,17 @@ function initUrlState() {
     document.getElementById('app-sheet')?.addEventListener('click', scheduleUrlStateWrite);
     urlState.ready = true;
     urlState.lastSearch = globalThis.location.search;
-    return { hasContext: !!(parsed.view || parsed.station), parsed };
+    return { hasContext: !!(parsed.view || parsed.station || parsed.trip), parsed };
 }
 
 globalThis.initUrlState = initUrlState;
 globalThis.scheduleUrlStateWrite = scheduleUrlStateWrite;
 globalThis.shareCurrentView = shareCurrentView;
+globalThis.shareDirectionsTrip = shareDirectionsTrip;
+globalThis.shareDirectionsTripWhatsApp = shareDirectionsTripWhatsApp;
+globalThis.buildDirectionsSharePayload = buildDirectionsSharePayload;
 globalThis.parseShareParams = parseShareParams;
 globalThis.buildShareSearch = buildShareSearch;
 
-Object.assign(globalThis, { parseShareView, cleanShareQuery, parseShareStation, parseShareTypes, parseShareParams, formatShareNumber, buildShareSearch, getActiveShareTypes, getCurrentShareState, writeUrlStateNow, scheduleUrlStateWrite, findStationKeyForMarker, handleUrlStatePopupOpen, handleUrlStatePopupClose, copyTextToClipboard, shareCurrentView, openSharedStation, initUrlState, URL_STATE_WRITE_DEBOUNCE_MS, URL_STATE_QUERY_MAX, URL_STATE_ZOOM_RANGE, URL_STATE_TYPE_ALIASES, URL_STATE_TYPE_PARAMS, URL_STATE_MULTI_TYPE_PARAMS, URL_STATE_STATION_TYPES, URL_STATE_STATION_ID_PATTERN, urlState, URL_STATE_STATION_STORES });
-export { parseShareView, cleanShareQuery, parseShareStation, parseShareTypes, parseShareParams, formatShareNumber, buildShareSearch, getActiveShareTypes, getCurrentShareState, writeUrlStateNow, scheduleUrlStateWrite, findStationKeyForMarker, handleUrlStatePopupOpen, handleUrlStatePopupClose, copyTextToClipboard, shareCurrentView, openSharedStation, initUrlState, URL_STATE_WRITE_DEBOUNCE_MS, URL_STATE_QUERY_MAX, URL_STATE_ZOOM_RANGE, URL_STATE_TYPE_ALIASES, URL_STATE_TYPE_PARAMS, URL_STATE_MULTI_TYPE_PARAMS, URL_STATE_STATION_TYPES, URL_STATE_STATION_ID_PATTERN, urlState, URL_STATE_STATION_STORES };
+Object.assign(globalThis, { parseShareView, parseShareCoordPair, cleanShareLabel, parseShareTrip, cleanShareQuery, parseShareStation, parseShareTypes, parseShareParams, formatShareNumber, buildShareSearch, getActiveShareTypes, getCurrentDirectionsShareTrip, getCurrentShareState, writeUrlStateNow, scheduleUrlStateWrite, findStationKeyForMarker, handleUrlStatePopupOpen, handleUrlStatePopupClose, copyTextToClipboard, buildDirectionsSharePayload, shareDirectionsTrip, shareDirectionsTripWhatsApp, shareCurrentView, openSharedStation, openSharedTrip, initUrlState, URL_STATE_WRITE_DEBOUNCE_MS, URL_STATE_QUERY_MAX, URL_STATE_LABEL_MAX, URL_STATE_ZOOM_RANGE, URL_STATE_TYPE_ALIASES, URL_STATE_TYPE_PARAMS, URL_STATE_MULTI_TYPE_PARAMS, URL_STATE_STATION_TYPES, URL_STATE_STATION_ID_PATTERN, urlState, URL_STATE_STATION_STORES });
+export { parseShareView, parseShareCoordPair, cleanShareLabel, parseShareTrip, cleanShareQuery, parseShareStation, parseShareTypes, parseShareParams, formatShareNumber, buildShareSearch, getActiveShareTypes, getCurrentDirectionsShareTrip, getCurrentShareState, writeUrlStateNow, scheduleUrlStateWrite, findStationKeyForMarker, handleUrlStatePopupOpen, handleUrlStatePopupClose, copyTextToClipboard, buildDirectionsSharePayload, shareDirectionsTrip, shareDirectionsTripWhatsApp, shareCurrentView, openSharedStation, openSharedTrip, initUrlState, URL_STATE_WRITE_DEBOUNCE_MS, URL_STATE_QUERY_MAX, URL_STATE_LABEL_MAX, URL_STATE_ZOOM_RANGE, URL_STATE_TYPE_ALIASES, URL_STATE_TYPE_PARAMS, URL_STATE_MULTI_TYPE_PARAMS, URL_STATE_STATION_TYPES, URL_STATE_STATION_ID_PATTERN, urlState, URL_STATE_STATION_STORES };
