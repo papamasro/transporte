@@ -8,6 +8,7 @@
     "node": ">=20"
   },
   "scripts": {
+    "build:config": "node scripts/build-config.mjs",
     "build:css": "tailwindcss -c tailwind.config.js -i assets/styles/tailwind.input.css -o assets/styles/tailwind.css --minify && node scripts/build-styles.mjs",
     "watch:css": "tailwindcss -c tailwind.config.js -i assets/styles/tailwind.input.css -o assets/styles/tailwind.css --watch",
     "check:js": "for f in sw.js js/*.js js/*/*.js js/*/*/*.js scripts/*.mjs tests/*/*.mjs tests/*.mjs playwright.config.mjs worker/index.js; do [ -f \"$f\" ] || continue; node --check \"$f\" || exit 1; done",

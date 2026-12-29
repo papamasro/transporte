@@ -16,6 +16,7 @@ node_modules/
 # Secretos / variables de entorno
 .env
 .env.*
+!.env.example
 .dev.vars
 
 # Logs y archivos del sistema

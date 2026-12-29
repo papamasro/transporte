@@ -267,7 +267,7 @@ function getActiveRouteTransitIds(route, allRoutes, routeTiming = null) {
                 const branchSchemaMismatch = typeof detectLiveBusBranchSchemaMismatch === 'function'
                     && detectLiveBusBranchSchemaMismatch(liveVehicles, base, expectedForMismatch);
 
-                if (selectedBranchCode && !branchSchemaMismatch) {
+                if (selectedBranchCode) {
                     busLines.add(selectedBranchRaw);
                     busLineBranches.set(base, new Set([selectedBranchCode]));
                     strictBranchLines.add(base);
@@ -642,7 +642,7 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
                     : (walkMeters < 30 ? 0 : Math.max(1, Math.round(walkMeters / 80)));
                 const walkLabel = (walkMin === 0 && walkMeters < 30)
                     ? 'En la parada'
-                    : `${fmtDist(walkMeters)} · ~${Math.max(1, walkMin)} min`;
+                    : `~${Math.max(1, walkMin)} min`;
                 const walkMid = getPolylineMidpoint(walkCoords) || [(origin.lat + boardLat) / 2, (origin.lon + boardLon) / 2];
                 // Anti-colisión en espacio de pantalla: evitar que la píldora de caminata tape el pin A o la etiqueta de la parada
                 let walkPillCoords = walkMid;
@@ -773,17 +773,11 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
             }
 
             if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
-                const distToStop = Number.isFinite(tv.remainingMeters)
-                    ? tv.remainingMeters
-                    : (Number.isFinite(targetBoardLat) && Number.isFinite(targetBoardLon)
-                        ? Math.round(haversineMeters(tv.lat, tv.lon, targetBoardLat, targetBoardLon))
-                        : null);
                 const etaShort = Number.isFinite(tv.etaMin)
                     ? (tv.etaMin <= 0 ? 'Llegando' : `~${tv.etaMin} min`)
                     : '';
                 const labelParts = [];
-                if (showRank) labelParts.push(`${idx + 1}º`);
-                if (Number.isFinite(distToStop)) labelParts.push(fmtDist(distToStop));
+                if (showRank && !isPrimary) labelParts.push(`${idx + 1}º`);
                 if (etaShort) labelParts.push(etaShort);
 
                 const pillAnchor = isPrimary
@@ -1354,10 +1348,22 @@ function collectUpstreamSlice(coords, maxMeters = 180) {
     return out.reverse();
 }
 
+function readMapDirectionsNum(key, fallback, min = 0) {
+    const raw = globalThis.APP_CONFIG?.DIRECTIONS?.[key];
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= min ? num : fallback;
+}
+
 function getBoardingCameraSpec(route, routeTiming, allLatLngs = null) {
+    const boardingMaxZoom = readMapDirectionsNum('boardingMaxZoom', 15, 10);
+    const fullRouteMaxZoom = readMapDirectionsNum('fullRouteMaxZoom', 16, 10);
+    const busNearFocusDistM = readMapDirectionsNum('busNearFocusDistanceM', 4500, 200);
+    const upstreamMeters = readMapDirectionsNum('boardingUpstreamMeters', 600, 0);
+    const downstreamMeters = readMapDirectionsNum('boardingDownstreamMeters', 400, 0);
+
     const fullPts = allLatLngs && allLatLngs.length > 0 ? allLatLngs : collectAllRouteLatLngs(route);
     if (!route || route.type === 'walk') {
-        return { points: fullPts, maxZoom: 16 };
+        return { points: fullPts, maxZoom: fullRouteMaxZoom };
     }
 
     const timing = routeTiming || route._timing || null;
@@ -1368,8 +1374,8 @@ function getBoardingCameraSpec(route, routeTiming, allLatLngs = null) {
             const busDistFromOrigin = (orig && Number.isFinite(orig.lat) && focusPoints[0])
                 ? haversineMeters(orig.lat, orig.lon, Number(focusPoints[0][0]), Number(focusPoints[0][1]))
                 : 0;
-            if (busDistFromOrigin <= 1850) {
-                return { points: focusPoints, maxZoom: 16 };
+            if (busDistFromOrigin <= busNearFocusDistM) {
+                return { points: focusPoints, maxZoom: boardingMaxZoom };
             }
         }
     }
@@ -1377,12 +1383,12 @@ function getBoardingCameraSpec(route, routeTiming, allLatLngs = null) {
     const orig = directionsState.origin;
     const dest = directionsState.destination;
     if (orig && dest && haversineMeters(orig.lat, orig.lon, dest.lat, dest.lon) <= 1100 && fullPts.length >= 2) {
-        return { points: fullPts, maxZoom: 16 };
+        return { points: fullPts, maxZoom: boardingMaxZoom };
     }
 
     const legs = Array.isArray(route.legs) ? route.legs : [];
     const firstTransitIdx = legs.findIndex(l => l && l.mode !== 'walk');
-    if (firstTransitIdx < 0) return { points: fullPts, maxZoom: 16 };
+    if (firstTransitIdx < 0) return { points: fullPts, maxZoom: boardingMaxZoom };
 
     const firstTransit = legs[firstTransitIdx];
     const pts = [];
@@ -1399,14 +1405,23 @@ function getBoardingCameraSpec(route, routeTiming, allLatLngs = null) {
     if (boardStop && Number.isFinite(Number(boardStop.lat)) && Number.isFinite(Number(boardStop.lon))) {
         pts.push([Number(boardStop.lat), Number(boardStop.lon)]);
     }
-    for (const c of collectDownstreamSlice(firstTransit.coords, 220)) {
-        pts.push(c);
+    if (upstreamMeters > 0 && Array.isArray(firstTransit.approachCoords) && firstTransit.approachCoords.length >= 2) {
+        for (const c of collectUpstreamSlice(firstTransit.approachCoords, upstreamMeters)) {
+            pts.push(c);
+        }
+    }
+    if (downstreamMeters > 0) {
+        for (const c of collectDownstreamSlice(firstTransit.coords, downstreamMeters)) {
+            pts.push(c);
+        }
     }
 
-    return pts.length >= 2 ? { points: pts, maxZoom: 17 } : { points: fullPts, maxZoom: 16 };
+    return pts.length >= 2 ? { points: pts, maxZoom: boardingMaxZoom } : { points: fullPts, maxZoom: boardingMaxZoom };
 }
 
 function getAlightingCameraSpec(route) {
+    const alightingMaxZoom = readMapDirectionsNum('alightingMaxZoom', 17, 10);
+    const fullRouteMaxZoom = readMapDirectionsNum('fullRouteMaxZoom', 16, 10);
     const fullPts = collectAllRouteLatLngs(route);
     const legs = Array.isArray(route?.legs) ? route.legs : [];
     let lastTransitIdx = -1;
@@ -1416,7 +1431,7 @@ function getAlightingCameraSpec(route) {
             break;
         }
     }
-    if (lastTransitIdx < 0) return { points: fullPts, maxZoom: 16 };
+    if (lastTransitIdx < 0) return { points: fullPts, maxZoom: fullRouteMaxZoom };
 
     const lastTransit = legs[lastTransitIdx];
     const pts = [];
@@ -1437,7 +1452,7 @@ function getAlightingCameraSpec(route) {
     if (dest && Number.isFinite(dest.lat) && Number.isFinite(dest.lon)) {
         pts.push([dest.lat, dest.lon]);
     }
-    return pts.length >= 2 ? { points: pts, maxZoom: 17 } : { points: fullPts, maxZoom: 16 };
+    return pts.length >= 2 ? { points: pts, maxZoom: alightingMaxZoom } : { points: fullPts, maxZoom: fullRouteMaxZoom };
 }
 
 function applyDirectionsCameraFocus(route, options = {}) {
@@ -1448,11 +1463,11 @@ function applyDirectionsCameraFocus(route, options = {}) {
 
     if (mode === 'buses') {
         const busPts = getBusApproachFocusPoints(route, timing);
-        if (busPts) return fitDirectionsBoundsProgrammatic(busPts, 16);
+        if (busPts) return fitDirectionsBoundsProgrammatic(busPts, readMapDirectionsNum('busesFocusMaxZoom', 16, 10));
     }
     if (mode === 'full') {
         const fullPts = options.allLatLngs?.length ? options.allLatLngs : collectAllRouteLatLngs(route);
-        return fitDirectionsBoundsProgrammatic(fullPts, 16);
+        return fitDirectionsBoundsProgrammatic(fullPts, readMapDirectionsNum('fullRouteMaxZoom', 16, 10));
     }
     if (mode === 'alighting') {
         const spec = getAlightingCameraSpec(route);

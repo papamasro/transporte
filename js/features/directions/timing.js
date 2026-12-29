@@ -9,12 +9,19 @@ import { directionsState } from './state.js';
 const BUS_COMMERCIAL_SPEED_MS = 220 / 60; // ~13.2 km/h promedio AMBA (consistente con el planificador)
 const BUS_APPROACH_MAX_OFFSET_M = 250;
 const BUS_APPROACH_MAX_DISTANCE_M = 6000;
-const BUS_NEAR_FOCUS_DISTANCE_M = 1400;
-const BUS_NEAR_FOCUS_MAX_ETA_MIN = 7;
+const BUS_NEAR_FOCUS_DISTANCE_M = 4500;
+const BUS_NEAR_FOCUS_MAX_ETA_MIN = 20;
+const BUS_HURRY_TOLERANCE_MIN = 1;
 const BUS_PASSED_TOLERANCE_M = 60;
 const BUS_MAX_BEARING_DIFF_DEG = 90;
 const BUS_TRACKED_VEHICLES_LIMIT = 2;
 const DIRECTIONS_TIMING_TICK_MS = 15000;
+
+function readDirectionsNumericConfig(key, fallback, min = 0) {
+    const raw = globalThis.APP_CONFIG?.DIRECTIONS?.[key];
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= min ? num : fallback;
+}
 
 function getBusVehicleBearing(vehicle) {
     const raw = Number(vehicle?.bearing ?? vehicle?.vehicle?.position?.bearing ?? vehicle?._derivedBearing);
@@ -354,12 +361,10 @@ function getBusLegArrivals(leg, nowTs) {
         const vParts = parseBusLineParts(vDisplay);
         if (!vParts.base || vParts.base !== legParts.base) continue;
         const exactBranch = allowedBranches.size === 0 || !vParts.branch || allowedBranches.has(vParts.branch);
-        if (!branchSchemaMismatch) {
-            if (isSingleBranchPinned) {
-                if (!vParts.branch || !allowedBranches.has(vParts.branch)) continue;
-            } else if (hasExplicitValidBranches && allowedBranches.size > 0 && vParts.branch && !exactBranch) {
-                continue;
-            }
+        if (isSingleBranchPinned) {
+            if (!vParts.branch || !allowedBranches.has(vParts.branch)) continue;
+        } else if (!branchSchemaMismatch && hasExplicitValidBranches && allowedBranches.size > 0 && vParts.branch && !exactBranch) {
+            continue;
         }
 
         const vBearing = getBusVehicleBearing(vehicle);
@@ -741,6 +746,30 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
 
     const nowTs = Math.floor(nowMs / 1000);
     const { arrivals, source } = getLegUpcomingArrivals(firstTransit, nowTs, nowMs);
+    // Si el usuario fijó un ramal específico (ej. 60W) pero GCBA renumeró las letras en el feed en vivo,
+    // detectar qué códigos reales de esa línea están circulando ahora por el corredor para ofrecérselos sin mezclar.
+    const liveCorridorBranches = [];
+    if (firstTransit.mode === 'bus' && firstTransit.selectedBranch && source !== 'gps') {
+        const legParts = parseBusLineParts(firstTransit.lineName);
+        const selParts = parseBusLineParts(firstTransit.selectedBranch);
+        const expected = new Set([selParts.branch || legParts.branch].filter(Boolean));
+        const vehicles = Array.isArray(globalThis.cache?.bus) ? globalThis.cache.bus : [];
+        if (legParts.base && detectLiveBusBranchSchemaMismatch(vehicles, legParts.base, expected)) {
+            const probeLeg = { ...firstTransit, selectedBranch: '', validBranches: [], _allBranches: [] };
+            const probeArrivals = getBusLegArrivals(probeLeg, nowTs);
+            const seenLive = new Set();
+            for (const a of probeArrivals) {
+                const code = String(a.liveLine || '').trim();
+                if (code && !seenLive.has(code)) {
+                    seenLive.add(code);
+                    liveCorridorBranches.push(code);
+                }
+            }
+        }
+    }
+    const mismatchFields = liveCorridorBranches.length > 0
+        ? { liveCorridorBranches, pinnedBranchMissingInLive: String(firstTransit.selectedBranch || '') }
+        : {};
     const isScheduled = source === 'scheduled';
     const walkLabel = walkToStopMin === 0
         ? 'Ya estás en la parada'
@@ -755,6 +784,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
             walkToStopMeters,
             boardStopName,
             source: 'none',
+            ...mismatchFields,
             arrivals: [],
             trackedVehicle: null,
             trackedVehicles: [],
@@ -784,12 +814,17 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
     const firstDetailText = formatArrivalWithDistance(first, source);
     const secondDetailText = arrivals[1] ? formatArrivalWithDistance(arrivals[1], source) : '';
     const catchableIndex = arrivals.findIndex(a => a.etaMin >= walkToStopMin);
+    // Solo señalar/resaltar colectivos a los que realmente podés llegar (o muy justo, según margen configurado).
+    // Si tenés que caminar 5+ cuadras y un colectivo está a 1 cuadra, no sirve señalarlo.
+    const hurryToleranceMin = readDirectionsNumericConfig('busHurryToleranceMin', BUS_HURRY_TOLERANCE_MIN, 0);
+    const trackedVehiclesLimit = Math.max(1, Math.round(readDirectionsNumericConfig('busTrackedVehiclesLimit', BUS_TRACKED_VEHICLES_LIMIT, 1)));
+    const minTrackableEta = walkToStopMin === 0 ? 0 : Math.max(1, walkToStopMin - hurryToleranceMin);
     const boardStopObj = firstTransit.stops?.find(s => s.role === 'board');
     const boardLat = Number(boardStopObj?.lat ?? firstTransit.coords?.[0]?.[0]);
     const boardLon = Number(boardStopObj?.lon ?? firstTransit.coords?.[0]?.[1]);
     const trackedVehicles = arrivals
-        .filter(a => Number.isFinite(a?.lat) && Number.isFinite(a?.lon))
-        .slice(0, BUS_TRACKED_VEHICLES_LIMIT)
+        .filter(a => Number.isFinite(a?.lat) && Number.isFinite(a?.lon) && Number(a.etaMin) >= minTrackableEta)
+        .slice(0, trackedVehiclesLimit)
         .map((v, idx) => ({
             rank: idx + 1,
             lat: v.lat,
@@ -803,8 +838,8 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
         }));
     const trackedVehicle = trackedVehicles[0] || null;
     const scheduledFields = isScheduled
-        ? { isScheduled: true, scheduledClockText: firstClock, headwayMin }
-        : { isScheduled: false, scheduledClockText: '', headwayMin: null };
+        ? { isScheduled: true, scheduledClockText: firstClock, headwayMin, ...mismatchFields }
+        : { isScheduled: false, scheduledClockText: '', headwayMin: null, ...mismatchFields };
 
     // Caso especial (programado fuera de horario habitual: próximo a > 90 min)
     if (isScheduled && nextArrivalMin > BUS_SCHEDULE_MAX_IMMINENT_MIN) {
@@ -987,7 +1022,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
 
     // Caso 3: solo hay arribos antes de lo que tardás caminando
     const deficitMin = walkToStopMin - nextArrivalMin;
-    if (deficitMin <= 1 && nextArrivalMin >= 1) {
+    if (hurryToleranceMin > 0 && deficitMin <= hurryToleranceMin && nextArrivalMin >= 1) {
         return {
             kind: 'transit',
             mode: firstTransit.mode,
@@ -1019,9 +1054,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
     }
 
     const isBusWithDist = firstTransit.mode === 'bus' && Number.isFinite(first.remainingMeters);
-    const busHeadline = nextArrivalMin <= 0
-        ? 'Colectivo llegando a la parada'
-        : `Colectivo a ${nextText} de tu parada`;
+    const busHeadline = 'Sin unidades alcanzables en vivo';
     const scheduledHeadline = firstClock
         ? `Programado ${firstClock} (${nextText})`
         : `Próximo programado en ${nextText}`;
@@ -1035,8 +1068,8 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
         source,
         ...scheduledFields,
         arrivals,
-        trackedVehicle,
-        trackedVehicles,
+        trackedVehicle: null,
+        trackedVehicles: [],
         nextArrivalMin,
         catchableArrivalMin: null,
         followingArrivalMin: arrivals[1] ? arrivals[1].etaMin : null,
@@ -1048,7 +1081,7 @@ function computeRouteDepartureTiming(route, nowMs = Date.now()) {
         subline: isScheduled
             ? `Caminás ${walkToStopMin} min · horario programado (sin tiempo real)`
             : (isBusWithDist
-                ? `Viene a ${formatDistanceText(first.remainingMeters)} · caminás ${walkToStopMin} min`
+                ? `El más cercano pasa en ${nextText} (${formatDistanceText(first.remainingMeters)}) · caminás ${walkToStopMin} min`
                 : `Caminás ${walkToStopMin} min hasta la estación`),
         nextLabel: secondDetailText
             ? `${firstDetailText} · sig. ${secondDetailText}`
@@ -1073,8 +1106,10 @@ function isTrackedBusNearForFocus(timing) {
     if (!tv || !Number.isFinite(tv.lat) || !Number.isFinite(tv.lon)) return false;
     const dist = Number(tv.remainingMeters);
     const eta = Number(tv.etaMin);
-    if (Number.isFinite(dist)) return dist <= BUS_NEAR_FOCUS_DISTANCE_M;
-    return Number.isFinite(eta) && eta <= BUS_NEAR_FOCUS_MAX_ETA_MIN;
+    const maxFocusDist = readDirectionsNumericConfig('busNearFocusDistanceM', BUS_NEAR_FOCUS_DISTANCE_M, 200);
+    const maxFocusEta = readDirectionsNumericConfig('busNearFocusMaxEtaMin', BUS_NEAR_FOCUS_MAX_ETA_MIN, 1);
+    if (Number.isFinite(dist)) return dist <= maxFocusDist;
+    return Number.isFinite(eta) && eta <= maxFocusEta;
 }
 
 function buildRouteTimingHtml(timing, options = {}) {
@@ -1166,48 +1201,58 @@ function buildRouteTimingHtml(timing, options = {}) {
         `;
     }
 
-    const hasTrackedBus = timing.mode === 'bus'
-        && timing.trackedVehicle
-        && Number.isFinite(timing.trackedVehicle.lat)
-        && Number.isFinite(timing.trackedVehicle.lon);
-    const focusBtnLabel = trackedCount >= 2
-        ? 'Ver los 2 colectivos y tu parada'
-        : 'Ver el colectivo y tu parada';
-    const focusBtnHtml = hasTrackedBus
-        ? `<button type="button" class="card-timing-focus-btn" data-action="directions-focus-bus" data-action-arg="${routeIndex !== null ? routeIndex : ''}" data-action-stop="true">
-               <span aria-hidden="true">📍</span>
-               <span>${focusBtnLabel}</span>
-           </button>`
+    const schedBadgeHtml = isScheduled
+        ? '<span class="timing-scheduled-badge" title="Sin tiempo real (GPS)">Horario programado · Sin tiempo real</span>'
         : '';
-    const scheduledNoticeHtml = isScheduled
-        ? `<div class="timing-scheduled-notice"><span aria-hidden="true">🕒</span><span><strong>Horario programado</strong> · Sin tiempo real (GPS)</span></div>`
-        : '';
+    const arrivalsList = Array.isArray(timing.arrivals) ? timing.arrivals : [];
+    const targetEtaVal = Number.isFinite(timing.catchableArrivalMin) ? timing.catchableArrivalMin : timing.nextArrivalMin;
+    const firstEtaText = Number.isFinite(targetEtaVal) ? formatArrivalEtaShort(targetEtaVal, timing.source) : '';
+    const catchableArrivals = arrivalsList.filter(a => Number.isFinite(a?.etaMin) && a.etaMin >= Math.max(0, (Number(timing.walkToStopMin) || 0) - BUS_HURRY_TOLERANCE_MIN));
+    const secondEtaText = catchableArrivals[1]
+        ? formatArrivalEtaShort(catchableArrivals[1].etaMin, timing.source)
+        : (timing.status !== 'missed' && arrivalsList[1] ? formatArrivalEtaShort(arrivalsList[1].etaMin, timing.source) : '');
+    const headlineStr = String(timing.headline || '');
+    const headlineHasFirstEta = firstEtaText && headlineStr.includes(firstEtaText);
+    const shortWalkText = timing.walkToStopMin === 0
+        ? 'ya estás ahí'
+        : `${timing.walkToStopMin} min`;
+    let nextInlineHtml = '';
+    if (!isScheduled && timing.source !== 'none' && timing.status !== 'missed') {
+        if (!headlineHasFirstEta && firstEtaText) {
+            nextInlineHtml = `<span class="card-timing-next-inline">Próximo: <strong>${safeHtml(firstEtaText)}</strong>${secondEtaText ? ` · sig. ${safeHtml(secondEtaText)}` : ''}</span>`;
+        } else if (secondEtaText) {
+            nextInlineHtml = `<span class="card-timing-next-inline">sig. <strong>${safeHtml(secondEtaText)}</strong></span>`;
+        }
+    } else if (isScheduled && timing.scheduledClockText && timing.status !== 'scheduled-later' && !headlineStr.includes(timing.scheduledClockText)) {
+        nextInlineHtml = `<span class="card-timing-next-inline"><strong>${safeHtml(timing.scheduledClockText)}</strong></span>`;
+    }
     const headwayHtml = isScheduled && Number.isFinite(timing.headwayMin) && timing.status !== 'scheduled-later'
-        ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">Frecuencia: <strong>cada ~${timing.headwayMin} min</strong></span>`
+        ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">cada ~${timing.headwayMin} min</span>`
         : '';
     const arriveHtml = timing.arriveAtText
-        ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">Llegás: <strong>~${safeHtml(timing.arriveAtText)}</strong></span>`
+        ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">Llegás <strong>~${safeHtml(timing.arriveAtText)}</strong></span>`
+        : '';
+
+    const liveMismatchNoticeHtml = timing.pinnedBranchMissingInLive && Array.isArray(timing.liveCorridorBranches) && timing.liveCorridorBranches.length > 0 && routeIndex !== null
+        ? `<div class="timing-mismatch-notice">
+               <span>Sin GPS de <strong>${safeHtml(timing.pinnedBranchMissingInLive)}</strong> · en corredor:</span>
+               <div class="timing-mismatch-chips">${timing.liveCorridorBranches.map(code => `<button type="button" class="timing-mismatch-chip" data-action="directions-select-branch" data-route-idx="${routeIndex}" data-action-arg="${safeHtml(code)}" data-action-stop="true">Solo ${safeHtml(code)}</button>`).join('')}</div>
+           </div>`
         : '';
 
     return `
-        <div class="card-timing-box ${toneClass}">
-            ${scheduledNoticeHtml}
-            <div class="card-timing-main">
-                <span class="card-timing-action"><span aria-hidden="true">${actionIcon}</span> ${safeHtml(timing.headline)}</span>
-                ${timing.subline ? `<span class="card-timing-subline">${safeHtml(timing.subline)}</span>` : ''}
+        <div class="card-timing-box is-clean ${toneClass}">
+            ${liveMismatchNoticeHtml}
+            <div class="card-timing-row-top">
+                <span class="card-timing-action">${liveDot}<span aria-hidden="true">${actionIcon}</span> ${safeHtml(timing.headline)}</span>
+                ${schedBadgeHtml}
+                ${nextInlineHtml}
             </div>
             <div class="card-timing-details">
-                <span class="card-timing-item">
-                    ${liveDot}${safeHtml(nextPrefix)}<strong>${safeHtml(timing.nextLabel)}</strong>
-                </span>
+                <span class="card-timing-item">🚶 A la parada: <strong>${safeHtml(shortWalkText)}</strong></span>
                 ${headwayHtml}
-                <span class="card-timing-sep" aria-hidden="true">·</span>
-                <span class="card-timing-item">
-                    A la parada: <strong>${safeHtml(timing.walkLabel)}</strong>
-                </span>
                 ${arriveHtml}
             </div>
-            ${focusBtnHtml}
         </div>
     `;
 }

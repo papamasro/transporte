@@ -1,6 +1,6 @@
 // Subir CACHE_VERSION en cada deploy que cambie archivos del app shell: el SW nuevo precachea todo
 // de nuevo y borra los caches de versiones anteriores al activarse.
-const CACHE_VERSION = 'v47';
+const CACHE_VERSION = 'v48';
 const CACHE_PREFIX = 'radar-amba-shell-';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const NAVIGATION_TIMEOUT_MS = 5000;
@@ -29,6 +29,7 @@ const PRECACHE_PATHS = [
     './assets/vendor/leaflet-1.9.4/images/marker-shadow.png',
     './assets/vendor/lucide-0.321.0/lucide.min.js',
     './js/main.js',
+    './js/app/env-config.js',
     './js/app/config.js',
     './js/app/store.js',
     './js/app/error-reporter.js',

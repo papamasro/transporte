@@ -853,17 +853,9 @@ function syncDirectionsSaveTripButton() {
     const starEl = btn.querySelector?.('.dir-save-trip-star');
     const labelEl = document.getElementById('directions-save-trip-label');
     if (starEl) starEl.textContent = saved ? '★' : '☆';
-    if (labelEl) labelEl.textContent = saved ? `Guardado${branchTag}` : `Guardar viaje${branchTag}`;
-
-    // También actualizar el botón inline dentro del selector de ramal si está visible
-    const inlineBtn = document.querySelector?.('.dir-branch-save-btn');
-    if (inlineBtn && branchMeta?.line) {
-        inlineBtn.classList?.toggle('is-saved', saved);
-        inlineBtn.setAttribute?.('aria-pressed', String(saved));
-        inlineBtn.textContent = saved
-            ? `★ Ramal ${branchMeta.line} guardado en Favoritos`
-            : `☆ Guardar solo ramal ${branchMeta.line} para ver cuándo viene`;
-    }
+    if (labelEl) labelEl.textContent = saved
+        ? (branchMeta?.line ? `Guardado ${branchMeta.line}` : 'Guardado')
+        : (branchMeta?.line ? `Guardar ${branchMeta.line}` : 'Guardar');
 }
 
 function toggleDirectionsFavoriteTrip() {
@@ -1464,35 +1456,7 @@ function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.no
     const baseLine = rawLine.replace(/[^0-9]/g, '') || rawLine;
     const selected = String(busLeg.selectedBranch || '').trim();
 
-    const buildInlineSaveBranchBtn = (branchObj) => {
-        if (!directionsState.origin || !directionsState.destination || !branchObj?.line) return '';
-        const bMeta = {
-            line: branchObj.line,
-            lineBase: String(branchObj.line).replace(/[^0-9]/g, '') || baseLine,
-            destination: branchObj.destination || busLeg.destination || '',
-            serviceType: branchObj.serviceType || busLeg.serviceType || '',
-            serviceTier: route.serviceTier || busLeg.serviceTier || ''
-        };
-        const favTarget = typeof getTripFavoriteTarget === 'function'
-            ? getTripFavoriteTarget(directionsState.origin, directionsState.destination, directionsState.walkBlocks, bMeta)
-            : null;
-        const isSaved = !!(favTarget && typeof isFavorite === 'function' && isFavorite(favTarget));
-        return `
-            <button type="button" class="dir-branch-save-btn${isSaved ? ' is-saved' : ''}" data-action="directions-toggle-fav-trip" data-action-stop="true" aria-pressed="${isSaved}">
-                ${isSaved ? `★ Ramal ${safeHtml(branchObj.line)} guardado en Favoritos` : `☆ Guardar solo ramal ${safeHtml(branchObj.line)} para ver cuándo viene`}
-            </button>
-            <div class="dir-branch-share-row">
-                <button type="button" class="dir-branch-share-btn" data-action="directions-share-trip" data-action-stop="true" title="Copiar link directo al ramal ${safeHtml(branchObj.line)}">
-                    <span aria-hidden="true">🔗</span>
-                    <span>Copiar link (${safeHtml(branchObj.line)})</span>
-                </button>
-                <button type="button" class="dir-branch-share-btn is-whatsapp" data-action="directions-share-whatsapp" data-action-stop="true" title="Enviar este viaje por WhatsApp">
-                    <span aria-hidden="true">💬</span>
-                    <span>WhatsApp</span>
-                </button>
-            </div>
-        `;
-    };
+    const shortDest = raw => String(raw || '').replace(/^(?:Est\.|Estación)\s+/i, '').trim();
 
     if (allBranches.length === 1 && !selected) {
         const b = allBranches[0];
@@ -1500,46 +1464,41 @@ function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.no
         const fastBadge = b.serviceType
             ? `<span class="dir-service-badge is-fast"><span aria-hidden="true">${/diferencial/i.test(b.serviceType) ? '⭐' : '⚡'}</span> ${safeHtml(b.serviceType)}</span>`
             : '<span class="dir-service-badge is-common">Común</span>';
-        const metaParts = [b.via, bMin ? `~${bMin} min viaje` : '', Number.isFinite(Number(b.stopsCount)) ? `${b.stopsCount} par.` : ''].filter(Boolean);
+        const metaParts = [b.via, bMin ? `~${bMin}'` : '', Number.isFinite(Number(b.stopsCount)) ? `${b.stopsCount} paradas` : ''].filter(Boolean);
         return `
             <div class="dir-branch-picker is-single">
                 <div class="dir-branch-picker-head">
-                    <span class="dir-branch-picker-title">🚌 Ramal <strong>${safeHtml(b.line || rawLine)}</strong> · ${safeHtml(b.destination || busLeg.destination || '')}</span>
+                    <span class="dir-branch-picker-title">Ramal <strong>${safeHtml(b.line || rawLine)}</strong> · ${safeHtml(b.destination || busLeg.destination || '')}</span>
                     ${fastBadge}
                 </div>
                 ${metaParts.length ? `<div class="dir-branch-single-meta">${safeHtml(metaParts.join(' · '))}</div>` : ''}
-                ${buildInlineSaveBranchBtn(b)}
             </div>
         `;
     }
 
     const allChip = `
-        <button type="button" class="dir-branch-chip is-all${!selected ? ' is-selected' : ''}" data-action="directions-select-branch" data-route-idx="${routeIndex}" data-action-arg="all" data-action-stop="true" aria-pressed="${!selected}">
-            <span class="dir-branch-chip-main">Todos (${allBranches.length})</span>
-            <span class="dir-branch-chip-sub">Cualquier ${safeHtml(baseLine)} que pase</span>
+        <button type="button" class="dir-branch-pill is-all${!selected ? ' is-selected' : ''}" data-action="directions-select-branch" data-route-idx="${routeIndex}" data-action-arg="all" data-action-stop="true" aria-pressed="${!selected}">
+            <span>Todos (${allBranches.length})</span>
         </button>
     `;
+
+    const uniqueDests = new Set(allBranches.map(b => shortDest(b.destination).toLowerCase()).filter(Boolean));
+    const showDestInPill = uniqueDests.size > 1;
 
     const branchChips = allBranches.map(b => {
         const isPicked = Boolean(selected && selected.toUpperCase() === String(b.line || '').toUpperCase());
         const bMin = getBranchDisplayMinutes(b, serviceId);
-        const fastBadge = b.serviceType
-            ? `<span class="dir-service-badge is-fast"><span aria-hidden="true">${/diferencial/i.test(b.serviceType) ? '⭐' : '⚡'}</span> ${safeHtml(b.serviceType)}</span>`
-            : '<span class="dir-service-badge is-common">Común</span>';
-        const subParts = [];
-        if (b.via) subParts.push(b.via);
-        if (bMin) subParts.push(`~${bMin}'`);
-        if (Number.isFinite(Number(b.stopsCount)) && Number(b.stopsCount) > 0) subParts.push(`${b.stopsCount} par.`);
-        if (b.sameStop === false && b.boardStop) subParts.push(`desde ${fmtStop(b.boardStop)}`);
-        const destLabel = b.destination || b.headsign || b.line || '';
+        const icon = b.serviceType ? (/diferencial/i.test(b.serviceType) ? '⭐ ' : '⚡ ') : '';
+        const modeShort = b.serviceType
+            ? (/semirr/i.test(b.serviceType) ? 'Semirráp.' : b.serviceType)
+            : '';
+        const destClean = showDestInPill ? shortDest(b.destination) : '';
+        const middleLabel = [destClean, modeShort].filter(Boolean).join(' ') || shortDest(b.destination) || 'Común';
+        const minTag = bMin ? ` · ${bMin}'` : '';
         return `
-            <button type="button" class="dir-branch-chip${isPicked ? ' is-selected' : ''}${b.serviceType ? ' is-fast-branch' : ''}" data-action="directions-select-branch" data-route-idx="${routeIndex}" data-action-arg="${safeHtml(b.line || '')}" data-action-stop="true" aria-pressed="${isPicked}" title="Filtrar mapa y horarios solo al ramal ${safeHtml(b.line || '')}">
-                <span class="dir-branch-chip-top">
-                    <span class="dir-branch-code">${safeHtml(b.line || '')}</span>
-                    <span class="dir-branch-chip-dest">${safeHtml(destLabel)}</span>
-                    ${fastBadge}
-                </span>
-                ${subParts.length ? `<span class="dir-branch-chip-sub">${safeHtml(subParts.join(' · '))}</span>` : ''}
+            <button type="button" class="dir-branch-pill${isPicked ? ' is-selected' : ''}${b.serviceType ? ' is-fast-branch' : ''}" data-action="directions-select-branch" data-route-idx="${routeIndex}" data-action-arg="${safeHtml(b.line || '')}" data-action-stop="true" aria-pressed="${isPicked}" title="${safeHtml(`${b.line || ''} ${b.destination || ''} ${b.serviceType || 'Común'}`.trim())}">
+                <span class="dir-branch-pill-code">${icon}${safeHtml(b.line || '')}</span>
+                <span class="dir-branch-pill-label">${safeHtml(middleLabel)}${safeHtml(minTag)}</span>
             </button>
         `;
     }).join('');
@@ -1547,20 +1506,39 @@ function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.no
     const selectedBranchObj = selected
         ? allBranches.find(b => String(b?.line || '').toUpperCase() === selected.toUpperCase())
         : null;
+    let footerMeta = '';
+    if (selectedBranchObj) {
+        const parts = [
+            selectedBranchObj.destination,
+            selectedBranchObj.serviceType || 'Común',
+            selectedBranchObj.via,
+            Number.isFinite(Number(selectedBranchObj.stopsCount)) && Number(selectedBranchObj.stopsCount) > 0 ? `${selectedBranchObj.stopsCount} paradas` : '',
+            selectedBranchObj.sameStop === false && selectedBranchObj.boardStop ? `subís en ${fmtStop(selectedBranchObj.boardStop)}` : ''
+        ].filter(Boolean);
+        footerMeta = parts.join(' · ');
+    } else {
+        const hasFast = allBranches.some(b => b.serviceType);
+        const hasCommon = allBranches.some(b => !b.serviceType);
+        const typesSummary = [
+            ...new Set(allBranches.map(b => b.serviceType).filter(Boolean)),
+            ...(hasCommon ? ['Común'] : [])
+        ].join(' / ');
+        const allDests = [...new Set(allBranches.map(b => b.destination).filter(Boolean))];
+        const destSum = busLeg.destinationSummary || allDests.slice(0, 3).join(' · ');
+        footerMeta = [destSum, (hasFast || hasCommon) ? typesSummary : ''].filter(Boolean).join(' · ');
+    }
 
     return `
-        <div class="dir-branch-picker" role="group" aria-label="Elegir ramal de Línea ${safeHtml(baseLine)}">
+        <div class="dir-branch-picker" role="group" aria-label="Ramales del ${safeHtml(baseLine)} (${allBranches.length})">
             <div class="dir-branch-picker-head">
-                <span class="dir-branch-picker-title">🚌 Ramales del ${safeHtml(baseLine)} (${allBranches.length})</span>
-                ${selected
-                    ? `<span class="dir-branch-active-pill">Solo ${safeHtml(selected)} en mapa</span>`
-                    : '<span class="dir-branch-picker-hint">Tocá un ramal para ver solo ese</span>'}
+                <span class="dir-branch-picker-title">Ramales del ${safeHtml(baseLine)} (${allBranches.length})</span>
+                ${selected ? `<span class="dir-branch-active-pill">Solo ${safeHtml(selected)} en mapa</span>` : ''}
             </div>
-            <div class="dir-branch-chip-grid">
+            <div class="dir-branch-pills-row">
                 ${allChip}
                 ${branchChips}
             </div>
-            ${selectedBranchObj ? buildInlineSaveBranchBtn(selectedBranchObj) : ''}
+            ${footerMeta ? `<div class="dir-branch-selected-meta">${safeHtml(footerMeta)}</div>` : ''}
         </div>
     `;
 }
@@ -1615,7 +1593,14 @@ function selectDirectionsBusBranch(routeIndex, branchLine) {
         route.legs[busLegIdx]._allBranches = allBranches;
         delete route.legs[busLegIdx].selectedBranch;
     } else {
-        const chosen = allBranches.find(b => String(b?.line || '').toUpperCase() === targetRaw.toUpperCase());
+        const chosen = allBranches.find(b => String(b?.line || '').toUpperCase() === targetRaw.toUpperCase())
+            || (/^\d+[A-ZÑ][A-ZÑ0-9]*$/i.test(targetRaw) ? {
+                line: targetRaw.toUpperCase(),
+                branch: targetRaw.replace(/^\d+/, '').toUpperCase(),
+                destination: snap.legs[busLegIdx]?.destination || '',
+                serviceType: '',
+                via: 'en vivo (GPS)'
+            } : null);
         if (!chosen) return false;
 
         const baseLeg = snap.legs[busLegIdx];
@@ -1942,7 +1927,7 @@ function renderDirectionsResults() {
                 <div class="dir-collapsible-block${stepsOpen ? ' is-open' : ''}">
                     <button type="button" class="dir-detail-toggle" data-toggle-section="steps" data-route-idx="${index}" data-action-stop="true" aria-expanded="${stepsOpen}">
                         <span class="dir-detail-toggle-main">
-                            <span class="dir-detail-toggle-title">📍 Paso a paso (${steps.length}) · tocá un paso para acercar</span>
+                            <span class="dir-detail-toggle-title">📍 Paso a paso (${steps.length})</span>
                         </span>
                         <span class="dir-detail-toggle-cta">${stepsOpen ? 'Ocultar ▴' : 'Ver ▾'}</span>
                     </button>
@@ -1950,12 +1935,33 @@ function renderDirectionsResults() {
                         <ol class="dir-timeline" aria-label="Paso a paso del recorrido">
                             ${stepsHtml}
                         </ol>
-                        <div class="dir-accordion-actions">
-                            <button type="button" data-action="directions-focus-full" data-action-stop="true" class="dir-route-map-btn">
-                                <span>Ver viaje completo en el mapa</span>
-                            </button>
-                        </div>
                     </div>
+                </div>
+            ` : '';
+
+            const hasTripEndpoints = !!(directionsState.origin && directionsState.destination);
+            const activeBranchMeta = getActiveSelectedBusBranchMeta();
+            const favTarget = hasTripEndpoints && typeof getTripFavoriteTarget === 'function'
+                ? getTripFavoriteTarget(directionsState.origin, directionsState.destination, directionsState.walkBlocks, activeBranchMeta)
+                : null;
+            const isSavedTrip = !!(favTarget && typeof isFavorite === 'function' && isFavorite(favTarget));
+            const saveLabelText = isSavedTrip
+                ? (activeBranchMeta?.line ? `Guardado ${activeBranchMeta.line}` : 'Guardado')
+                : (activeBranchMeta?.line ? `Guardar ${activeBranchMeta.line}` : 'Guardar');
+            const actionsBarHtml = hasTripEndpoints ? `
+                <div class="dir-card-actions-bar">
+                    <button type="button" id="directions-save-trip-btn" data-action="directions-toggle-fav-trip" data-action-stop="true" class="dir-card-action-btn is-save${isSavedTrip ? ' is-saved' : ''}" aria-pressed="${isSavedTrip}" title="${isSavedTrip ? 'Quitar de favoritos' : 'Guardar en favoritos'}">
+                        <span class="dir-save-trip-star" aria-hidden="true">${isSavedTrip ? '★' : '☆'}</span>
+                        <span id="directions-save-trip-label">${safeHtml(saveLabelText)}</span>
+                    </button>
+                    <button type="button" id="directions-share-trip-btn" data-action="directions-share-trip" data-action-stop="true" class="dir-card-action-btn" title="Copiar link de este viaje">
+                        <span aria-hidden="true">🔗</span>
+                        <span>Link</span>
+                    </button>
+                    <button type="button" id="directions-share-wa-btn" data-action="directions-share-whatsapp" data-action-stop="true" class="dir-card-action-btn is-whatsapp" title="Enviar este viaje por WhatsApp">
+                        <span aria-hidden="true">💬</span>
+                        <span>WhatsApp</span>
+                    </button>
                 </div>
             ` : '';
 
@@ -1966,6 +1972,7 @@ function renderDirectionsResults() {
                     </div>
                     ${branchPickerHtml}
                     ${stepsToggleHtml}
+                    ${actionsBarHtml}
                 </div>
             `;
         }
@@ -1978,16 +1985,16 @@ function renderDirectionsResults() {
                         <div class="card-header-row">
                             <div class="card-duration-wrap">
                                 <span class="card-duration">${safeHtml(fmtDur(route.durationMin))}</span>
-                                <span class="card-distance">${formatDistanceText(route.distanceMeters)} · ${safeHtml(walkSummary.replace(' a pie', ''))}</span>
+                                ${!isActive ? `<span class="card-distance">${safeHtml(walkSummary.replace(' a pie', ''))}</span>` : ''}
                             </div>
                             <div class="card-header-right">
                                 ${tagBadge}
                             </div>
                         </div>
+                        ${boardStopHtml}
                         <div class="card-legs-flow">
                             ${pillsHtml}
                         </div>
-                        ${boardStopHtml}
                         ${cartelCompactHtml}
                         ${!isActive ? `<div class="card-timing-slot" data-timing-slot="${index}" data-timing-expanded="false">${timingHtml}</div>` : ''}
                     </div>

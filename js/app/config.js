@@ -134,11 +134,31 @@
             nearbyTrainRealtimeStations: 4,
             nearbyBusCacheMaxAgeMs: 45000
         },
+        // Parámetros ajustables de "Cómo llegar" (se pueden sobreescribir vía `.env` + `npm run build:config`).
+        DIRECTIONS: {
+            // Margen (min) para señalar un colectivo "muy justo" (apurando llegás).
+            // 1 = si caminás 6 min, señala desde 5 min; 0 = solo si eta >= caminata.
+            busHurryToleranceMin: 1,
+            // Alcance máximo para encuadrar automáticamente el próximo colectivo alcanzable en "Dónde subo".
+            busNearFocusDistanceM: 4500,
+            busNearFocusMaxEtaMin: 20,
+            // Cantidad máxima de colectivos alcanzables resaltados en el mapa a la vez.
+            busTrackedVehiclesLimit: 2,
+            // Zoom máximo en "Dónde subo" (menor número = mapa más alejado).
+            boardingMaxZoom: 15,
+            // Tramo de avenida (m) antes y después de la parada en "Dónde subo" sin bondi en vivo.
+            boardingUpstreamMeters: 600,
+            boardingDownstreamMeters: 400,
+            // Zoom máximo en los otros modos de cámara.
+            busesFocusMaxZoom: 16,
+            fullRouteMaxZoom: 16,
+            alightingMaxZoom: 17
+        },
         // Reporte de errores JS al worker (POST /client-errors, sin terceros). Mantener appVersion
         // igual a CACHE_VERSION de sw.js.
         ERROR_REPORTING: {
             enabled: true,
-            appVersion: 'v47',
+            appVersion: 'v48',
             maxPerSession: 5,
             allowLocalhost: false
         },

@@ -1,4 +1,5 @@
 // Entrypoint único ES Module de Radar AMBA: declara el grafo de dependencias en orden explícito.
+import './app/env-config.js';
 import './app/config.js';
 import './app/store.js';
 import './app/error-reporter.js';

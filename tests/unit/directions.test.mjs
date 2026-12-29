@@ -1444,24 +1444,19 @@ test('colectivo muy cercano muestra distancia sin decir "no llegás" y enfoca el
     const timing = app.computeRouteDepartureTiming(route, nowMs);
     assert.equal(timing.status, 'missed');
     assert.doesNotMatch(timing.headline, /no llegás/i);
-    assert.match(timing.headline, /Colectivo a ~\d+ min de tu parada/);
-    assert.match(timing.subline, /Viene a \d+ m · caminás 6 min/);
-    assert.equal(timing.trackedVehicle?.lat, -34.6030);
-    assert.equal(timing.trackedVehicle?.lon, -58.4000);
+    assert.match(timing.headline, /Sin unidades alcanzables en vivo/);
+    // Si caminás 6 min y el único colectivo llega en ~2 min, no se señala ni resalta en el mapa
+    assert.equal(timing.trackedVehicle, null);
+    assert.equal(timing.trackedVehicles.length, 0);
 
     app.directionsState.routes = [route];
     app.directionsState.isOpen = true;
     app.selectDirectionsRoute(0);
 
     const html = mockElements.get('directions-results').innerHTML;
-    assert.match(html, /Ver el colectivo y tu parada/);
+    assert.match(html, /Sin unidades alcanzables en vivo/);
     assert.doesNotMatch(html, /no llegás/i);
     assert.ok(Array.isArray(fittedPoints));
-    assert.deepEqual(JSON.parse(JSON.stringify(fittedPoints)), [
-        [-34.6030, -58.4000],
-        [-34.5980, -58.4020],
-        [-34.6000, -58.4000]
-    ]);
 });
 
 test('al elegir bondi apunta persona y los 2 próximos colectivos a la parada con distancia y tiempo, filtrando dirección', () => {
@@ -1573,8 +1568,8 @@ test('al elegir bondi apunta persona y los 2 próximos colectivos a la parada co
     assert.deepEqual(JSON.parse(JSON.stringify(personStopLine.coords.at(-1))), [-34.6, -58.4]);
 
     const walkPill = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-walk'));
-    assert.ok(walkPill, 'muestra distancia y tiempo aproximado de la persona a la parada');
-    assert.match(walkPill.opts.icon.html, /240 m · ~3 min/);
+    assert.ok(walkPill, 'muestra tiempo aproximado de la persona a la parada');
+    assert.match(walkPill.opts.icon.html, /~3 min/);
 
     // Traza líneas punteadas con halo de contraste para los 2 próximos colectivos (solo el trayecto restante hasta la parada)
     const busStopLines = polylines.filter(p => String(p.opts?.className || '').includes('dir-bus-stop-line'));
@@ -1593,10 +1588,10 @@ test('al elegir bondi apunta persona y los 2 próximos colectivos a la parada co
 
     // Muestra exactamente 2 etiquetas de colectivos (1º y 2º) con distancia y tiempo aproximado
     const busPills = markers.filter(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-bus'));
-    assert.equal(busPills.length, 2, 'muestra los 2 próximos colectivos con distancia y tiempo');
+    assert.equal(busPills.length, 2, 'muestra los 2 próximos colectivos con tiempo aproximado');
     const busHtmls = busPills.map(m => m.opts.icon.html);
-    assert.ok(busHtmls.some(h => /1º · \d+ m · ~\d+ min/.test(h)), 'etiqueta del 1º colectivo con distancia y ETA');
-    assert.ok(busHtmls.some(h => /2º · [\d.,]+ k?m · ~\d+ min/.test(h)), 'etiqueta del 2º colectivo con distancia y ETA');
+    assert.ok(busHtmls.some(h => /🚌 ~\d+ min/.test(h)), 'etiqueta limpia del 1º colectivo con ETA');
+    assert.ok(busHtmls.some(h => /2º · ~\d+ min/.test(h)), 'etiqueta limpia del 2º colectivo con ETA');
 
     // timing expone los 2 colectivos en dirección correcta (nunca el de sentido contrario)
     assert.equal(route._timing.trackedVehicles.length, 2);
@@ -2295,7 +2290,7 @@ test('selectTopDirectionsRoutes prioriza colectivo/subte/tren como #1 en viajes 
     assert.equal(ranked[1].id, 'ecobici-long', 'Ecobici sigue disponible como alternativa');
 });
 
-test('cámara inteligente enfoca Dónde subo (maxZoom 17) sin alejar a destino lejano, mantiene A/B arrastrables y permite alternar a Ruta completa / Bajada', () => {
+test('cámara inteligente enfoca Dónde subo (maxZoom 15) sin alejar a destino lejano, mantiene A/B arrastrables y permite alternar a Ruta completa / Bajada', () => {
     const fitCalls = [];
     const createdMarkers = [];
     const { app, mockElements } = createDirectionsApp({ bus: [] }, {
@@ -2355,9 +2350,9 @@ test('cámara inteligente enfoca Dónde subo (maxZoom 17) sin alejar a destino l
     app.directionsState.routes = [route];
     app.selectDirectionsRoute(0);
 
-    // 1. Encuadre inicial en modo 'boarding': maxZoom 17 y NO incluye el destino lejano (-34.5895)
+    // 1. Encuadre inicial en modo 'boarding': maxZoom 15 (menos zoom para ver caminata + colectivos) y NO incluye el destino lejano (-34.5895)
     assert.equal(fitCalls.length, 1);
-    assert.equal(fitCalls[0].maxZoom, 17);
+    assert.equal(fitCalls[0].maxZoom, 15);
     assert.ok(!fitCalls[0].points.some(pt => Math.abs(pt[0] - (-34.5895)) < 1e-4), 'No debe alejar la cámara hasta el destino lejano al abrir');
 
     // 2. Pines A y B siguen siendo arrastrables aun con ruta calculada
@@ -2654,6 +2649,39 @@ test('compartir viaje con ramal (60W): buildShareSearch/parseShareParams, link W
     assert.equal(parsed.trip?.preferredBranch?.line, '60W');
     assert.equal(parsed.trip?.preferredBranch?.serviceTier, 'fast');
 
+    // 1. Si caminás 6 min, ignora un colectivo a 1 cuadra (~1 min) y señala el alcanzable (~8 min) y el muy justo (~5 min)
+    const nowTsCatch = Math.floor(Date.now() / 1000);
+    const { app: catchApp } = createDirectionsApp({
+        bus: [
+            { id: 'v-too-close', route_short_name: '60H', direction: 0, latitude: -34.6010, longitude: -58.4000, speed: 4, timestamp: nowTsCatch }, // ~110m (~1 min) -> inalcanzable caminando 6 min
+            { id: 'v-tight', route_short_name: '60H', direction: 0, latitude: -34.6100, longitude: -58.4000, speed: 3.7, timestamp: nowTsCatch }, // ~1110m (~5 min) -> muy justo (1 min de margen) -> sí señalar
+            { id: 'v-catchable', route_short_name: '60H', direction: 0, latitude: -34.6180, longitude: -58.4000, speed: 3.7, timestamp: nowTsCatch } // ~2000m (~9 min) -> alcanzable -> sí señalar
+        ]
+    });
+    const catchRoute = {
+        id: 'bus-60h-catch',
+        type: 'bus',
+        legs: [
+            { mode: 'walk', distanceMeters: 480, durationMin: 6, coords: [[-34.598, -58.402], [-34.600, -58.400]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60H',
+                directionId: 0,
+                approachCoords: [[-34.625, -58.400], [-34.600, -58.400]],
+                coords: [[-34.600, -58.400], [-34.550, -58.400]],
+                stops: [
+                    { name: 'Parada', lat: -34.600, lon: -58.400, role: 'board' },
+                    { name: 'Destino', lat: -34.550, lon: -58.400, role: 'alight' }
+                ]
+            }
+        ]
+    };
+    const catchTiming = catchApp.computeRouteDepartureTiming(catchRoute, nowTsCatch * 1000);
+    const trackedKeys = catchTiming.trackedVehicles.map(v => v.vehicleKey);
+    assert.ok(!trackedKeys.includes('v-too-close'), 'No debe señalar el colectivo que pasa en ~1 min cuando caminás 6 min');
+    assert.ok(trackedKeys.includes('v-tight'), 'Debe señalar el colectivo muy justo (~5 min con 1 min de margen)');
+    assert.ok(trackedKeys.includes('v-catchable'), 'Debe señalar el colectivo alcanzable (~9 min)');
+
     const receiver = loadScripts(['js/shared/utils.js', 'js/app/url-state.js'], {
         URLSearchParams,
         location: { origin: 'https://papamasro.github.io', pathname: '/transporte/', search: query, hash: '' },
@@ -2669,4 +2697,74 @@ test('compartir viaje con ramal (60W): buildShareSearch/parseShareParams, link W
     assert.equal(openedArgs?.walkBlocks, 20);
     assert.equal(openedArgs?.preferredBranch?.line, '60W');
     assert.equal(openedArgs?.autoLocate, false);
+});
+
+test('APP_CONFIG.DIRECTIONS permite ajustar margen de colectivos alcanzables y zoom de Dónde subo', () => {
+    const nowTs = Math.floor(Date.now() / 1000);
+    const fitCalls = [];
+    const { app } = createDirectionsApp({
+        bus: [
+            { id: 'v-tight-5m', route_short_name: '60H', direction: 0, latitude: -34.6100, longitude: -58.4000, speed: 3.7, timestamp: nowTs }, // ~5 min (con tolerance=0 y walk=6 min se descarta)
+            { id: 'v-ok-9m', route_short_name: '60H', direction: 0, latitude: -34.6180, longitude: -58.4000, speed: 3.7, timestamp: nowTs } // ~9 min -> sí se señala
+        ]
+    }, {
+        layers: { directionsRoute: { clearLayers() {} } },
+        APP_CONFIG: {
+            DIRECTIONS: {
+                busHurryToleranceMin: 0,
+                boardingMaxZoom: 14
+            }
+        },
+        map: {
+            fitBounds(bounds, opts) {
+                fitCalls.push({ points: bounds.points, maxZoom: opts?.maxZoom });
+            },
+            on() {},
+            getSize: () => ({ x: 1200, y: 800 })
+        },
+        L: {
+            polyline: () => ({ addTo() { return this; } }),
+            circleMarker: () => ({ addTo() { return this; }, bindTooltip() { return this; } }),
+            marker: () => ({ addTo() { return this; }, bindTooltip() { return this; }, on() { return this; } }),
+            divIcon: opts => opts,
+            latLngBounds: pts => ({ points: pts })
+        }
+    });
+    const route = {
+        id: 'bus-60h-cfg',
+        type: 'bus',
+        title: 'Línea 60H',
+        durationMin: 35,
+        distanceMeters: 6000,
+        summaryPills: [{ icon: '🚌', text: '60H', color: '#7c3aed' }],
+        steps: [{ icon: '🚶', text: 'Caminar' }, { icon: '🚌', text: 'Tomar 60H' }],
+        legs: [
+            { mode: 'walk', distanceMeters: 480, durationMin: 6, coords: [[-34.598, -58.402], [-34.600, -58.400]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60H',
+                directionId: 0,
+                approachCoords: [[-34.625, -58.400], [-34.600, -58.400]],
+                coords: [[-34.600, -58.400], [-34.550, -58.400]],
+                stops: [
+                    { name: 'Parada', lat: -34.600, lon: -58.400, role: 'board' },
+                    { name: 'Destino', lat: -34.550, lon: -58.400, role: 'alight' }
+                ]
+            }
+        ]
+    };
+
+    // Con busHurryToleranceMin = 0, el bondi de ~5 min NO se señala caminando 6 min
+    const timing = app.computeRouteDepartureTiming(route, nowTs * 1000);
+    const keys = timing.trackedVehicles.map(v => v.vehicleKey);
+    assert.ok(!keys.includes('v-tight-5m'), 'Con busHurryToleranceMin=0 no debe señalar un bondi de 5 min si caminás 6 min');
+    assert.ok(keys.includes('v-ok-9m'), 'Debe señalar el bondi alcanzable de 9 min');
+
+    // Con boardingMaxZoom = 14, la cámara de Dónde subo usa maxZoom 14
+    app.directionsState.isOpen = true;
+    app.directionsState.origin = { lat: -34.598, lon: -58.402, label: 'Origen' };
+    app.directionsState.destination = { lat: -34.550, lon: -58.400, label: 'Destino' };
+    app.directionsState.routes = [route];
+    app.selectDirectionsRoute(0);
+    assert.equal(fitCalls[0]?.maxZoom, 14);
 });
