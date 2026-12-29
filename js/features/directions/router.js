@@ -179,40 +179,107 @@ async function calculateDirectionsRoutes() {
             if (directionsState.routingRequestId !== routingId) return;
         }
 
-        directionsState.routes = routes;
+        const syncNowMs = Date.now();
+        let finalRoutes = routes;
+        if (typeof computeRouteDepartureTiming === 'function' && typeof syncRouteDurationWithTiming === 'function') {
+            for (const r of routes) {
+                const t = computeRouteDepartureTiming(r, syncNowMs);
+                syncRouteDurationWithTiming(r, t, syncNowMs);
+                r._timing = t;
+            }
+            if (routes.length > 1) {
+                routes.forEach(r => { delete r.tag; delete r.tagClass; });
+                finalRoutes = selectTopDirectionsRoutes(routes, routes.length);
+            }
+        }
+
+        directionsState.routes = finalRoutes;
         directionsState.modeFilter = 'all';
-        directionsState.visibleCount = 6;
+        directionsState.visibleCount = 8;
         directionsState.comparedRouteIndices = new Set();
-        directionsState.selectedRouteIndex = routes.length > 0 ? 0 : null;
+        directionsState.selectedRouteIndex = finalRoutes.length > 0 ? 0 : null;
         directionsState.cameraMode = 'boarding';
         directionsState.userMovedCamera = false;
         directionsState.isRouting = false;
-        directionsState.step = routes.length > 0 ? 'route' : 'options';
+        directionsState.step = finalRoutes.length > 0 ? 'route' : 'options';
 
-        if (typeof syncDirectionsEmptySheetState === 'function') syncDirectionsEmptySheetState();
-        syncDirectionsStepperUI();
-        if (typeof renderDirectionsModeTabs === 'function') renderDirectionsModeTabs();
-        renderDirectionsResults();
+        if (typeof hideSuggestions === 'function') hideSuggestions();
+        const pendingBranch = directionsState.pendingPreferredBranch;
+        directionsState.pendingPreferredBranch = null;
+        let restoredBranchApplied = false;
+        if (pendingBranch?.line && finalRoutes.length > 0) {
+            const targetLineUp = String(pendingBranch.line).toUpperCase();
+            const targetBase = String(pendingBranch.lineBase || targetLineUp.replace(/[^0-9]/g, '')).toUpperCase();
+            let matchIdx = finalRoutes.findIndex(r => (r.legs || []).some(l => {
+                if (l?.mode !== 'bus') return false;
+                const branchList = Array.isArray(l._allBranches) ? l._allBranches : (Array.isArray(l.validBranches) ? l.validBranches : []);
+                if (branchList.some(b => String(b?.line || '').toUpperCase() === targetLineUp)) return true;
+                const cleanLine = String(l.lineName || '').replace(/^Línea\s*/i, '').trim().toUpperCase();
+                return cleanLine === targetLineUp;
+            }));
+            if (matchIdx < 0 && targetBase) {
+                matchIdx = finalRoutes.findIndex(r => (r.legs || []).some(l => {
+                    if (l?.mode !== 'bus') return false;
+                    const cleanBase = String(l.lineName || '').replace(/[^0-9]/g, '').toUpperCase();
+                    if (cleanBase !== targetBase) return false;
+                    if (pendingBranch.serviceTier && r.serviceTier && r.serviceTier !== pendingBranch.serviceTier) return false;
+                    return true;
+                }));
+            }
+            if (matchIdx >= 0) {
+                // Subir el ramal guardado al principio de la lista para que se vea inmediatamente al abrir el favorito.
+                if (matchIdx > 0) {
+                    const [preferredRoute] = finalRoutes.splice(matchIdx, 1);
+                    finalRoutes.unshift(preferredRoute);
+                    matchIdx = 0;
+                }
+                directionsState.selectedRouteIndex = matchIdx;
+                const matchedRoute = finalRoutes[matchIdx];
+                const busLeg = (matchedRoute.legs || []).find(l => l?.mode === 'bus');
+                const branchList = Array.isArray(busLeg?._allBranches) ? busLeg._allBranches : (Array.isArray(busLeg?.validBranches) ? busLeg.validBranches : []);
+                const hasExact = branchList.some(b => String(b?.line || '').toUpperCase() === targetLineUp);
+                if (hasExact && typeof selectDirectionsBusBranch === 'function') {
+                    if (typeof syncDirectionsEmptySheetState === 'function') syncDirectionsEmptySheetState();
+                    syncDirectionsStepperUI();
+                    if (typeof renderDirectionsModeTabs === 'function') renderDirectionsModeTabs();
+                    selectDirectionsBusBranch(matchIdx, pendingBranch.line);
+                    restoredBranchApplied = true;
+                } else if (busLeg) {
+                    busLeg.selectedBranch = pendingBranch.line;
+                }
+            }
+        }
+
+        if (!restoredBranchApplied) {
+            if (typeof syncDirectionsEmptySheetState === 'function') syncDirectionsEmptySheetState();
+            syncDirectionsStepperUI();
+            if (typeof renderDirectionsModeTabs === 'function') renderDirectionsModeTabs();
+            renderDirectionsResults();
+            if (typeof syncDirectionsSaveTripButton === 'function') syncDirectionsSaveTripButton();
+        }
         const sheetBody = document.getElementById('sheet-body');
         if (sheetBody) sheetBody.scrollTop = 0;
         if (isMobileSheetViewport() && typeof remeasureSheet === 'function') {
             remeasureSheet();
         }
-        if (directionsState.isOpen && routes.length > 0) {
+        if (directionsState.isOpen && finalRoutes.length > 0) {
             startDirectionsTimingLoop();
             if (typeof scheduleNextRefresh === 'function') scheduleNextRefresh();
         }
 
         // Enriquecer en segundo plano la caminata a la parada de las demás opciones visibles
-        if (routes.length > 1) {
-            enrichAccessWalkingLegsForRoutes(routes.slice(1, 4), routingId);
+        if (finalRoutes.length > 1) {
+            enrichAccessWalkingLegsForRoutes(finalRoutes.slice(1, 4), routingId);
         }
 
-        // Dibujar inmediatamente la ruta recomendada + alternativas en el mapa (estilo Google Maps / Mapa BA).
-        if (routes.length > 0) {
-            drawDirectionsRoute(routes[0], { fitBounds: true });
-        } else {
-            clearDirectionsMapOverlay();
+        // Dibujar inmediatamente la ruta recomendada (o el ramal guardado) + alternativas en el mapa.
+        if (!restoredBranchApplied) {
+            if (finalRoutes.length > 0) {
+                const drawIdx = Number.isInteger(directionsState.selectedRouteIndex) ? directionsState.selectedRouteIndex : 0;
+                drawDirectionsRoute(finalRoutes[drawIdx] || finalRoutes[0], { fitBounds: true });
+            } else {
+                clearDirectionsMapOverlay();
+            }
         }
     } catch (err) {
         console.warn('Directions routing error:', err);

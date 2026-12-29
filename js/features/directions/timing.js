@@ -207,6 +207,30 @@ function getTrainLegArrivals(leg, nowTs) {
 
 // Geometría y parsing de líneas viven en js/shared/geo.js y js/shared/format.js.
 
+// Detecta si GCBA renumeró las letras de ramal de una línea en el feed en vivo respecto al GTFS
+// (ej.: D1 tiene 60W/60V y el feed en vivo reporta 60A..60H con 0 coincidencia). En ese caso se
+// filtra estrictamente por corredor + sentido para no ocultar todos los colectivos reales en vivo.
+function detectLiveBusBranchSchemaMismatch(vehicles, baseLine, expectedBranches) {
+    if (!Array.isArray(vehicles) || !baseLine || !(expectedBranches instanceof Set) || expectedBranches.size === 0) {
+        return false;
+    }
+    const liveBranches = new Set();
+    for (const v of vehicles) {
+        const vDisp = typeof getBusDisplayLine === 'function'
+            ? getBusDisplayLine(v)
+            : String(v?.route_short_name || '');
+        const parts = parseBusLineParts(vDisp);
+        if (parts.base === baseLine && parts.branch) {
+            liveBranches.add(parts.branch);
+        }
+    }
+    if (liveBranches.size < 3) return false;
+    for (const code of expectedBranches) {
+        if (liveBranches.has(code)) return false;
+    }
+    return true;
+}
+
 function getBusLegArrivals(leg, nowTs) {
     const vehicles = Array.isArray(globalThis.cache?.bus) ? globalThis.cache.bus : [];
     if (vehicles.length === 0) return [];
@@ -219,17 +243,25 @@ function getBusLegArrivals(leg, nowTs) {
 
     const legParts = parseBusLineParts(leg.lineName);
     if (!legParts.base) return [];
-    const hasExplicitValidBranches = Array.isArray(leg.validBranches) && leg.validBranches.length > 0;
+    const selectedBranchRaw = String(leg.selectedBranch || '').trim();
+    const selectedBranchParsed = selectedBranchRaw ? parseBusLineParts(selectedBranchRaw) : null;
+    const selectedBranchCode = selectedBranchParsed?.branch || (selectedBranchRaw && !/^\d+$/.test(selectedBranchRaw) ? selectedBranchRaw.toUpperCase() : '');
+    const isSingleBranchPinned = Boolean(selectedBranchCode);
+    const hasExplicitValidBranches = isSingleBranchPinned || (Array.isArray(leg.validBranches) && leg.validBranches.length > 0);
     const allowedBranches = new Set();
-    if (hasExplicitValidBranches) {
-        for (const item of leg.validBranches) {
-            const raw = typeof item === 'string' ? item : (item?.line || item?.branch || '');
-            const parsed = parseBusLineParts(raw);
-            const code = parsed.branch || (typeof item === 'object' ? String(item?.branch || '').trim().toUpperCase() : '');
-            if (code) allowedBranches.add(code);
+    if (isSingleBranchPinned) {
+        allowedBranches.add(selectedBranchCode);
+    } else {
+        if (hasExplicitValidBranches) {
+            for (const item of leg.validBranches) {
+                const raw = typeof item === 'string' ? item : (item?.line || item?.branch || '');
+                const parsed = parseBusLineParts(raw);
+                const code = parsed.branch || (typeof item === 'object' ? String(item?.branch || '').trim().toUpperCase() : '');
+                if (code) allowedBranches.add(code);
+            }
         }
+        if (legParts.branch) allowedBranches.add(legParts.branch);
     }
-    if (legParts.branch) allowedBranches.add(legParts.branch);
 
     const hasLegDirection = leg.directionId !== null && leg.directionId !== undefined && Number.isFinite(Number(leg.directionId));
     const legDirection = hasLegDirection ? Number(leg.directionId) : null;
@@ -298,6 +330,16 @@ function getBusLegArrivals(leg, nowTs) {
     }
     const feedIsCurrent = maxFeedTs > 0 && Math.abs(nowTs - maxFeedTs) <= 600;
 
+    const schemaCheckBranches = new Set(allowedBranches);
+    const allKnownBranchList = Array.isArray(leg._allBranches) ? leg._allBranches : (Array.isArray(leg.validBranches) ? leg.validBranches : []);
+    for (const item of allKnownBranchList) {
+        const raw = typeof item === 'string' ? item : (item?.line || item?.branch || '');
+        const parsed = parseBusLineParts(raw);
+        const code = parsed.branch || (typeof item === 'object' ? String(item?.branch || '').trim().toUpperCase() : '');
+        if (code) schemaCheckBranches.add(code);
+    }
+    const branchSchemaMismatch = detectLiveBusBranchSchemaMismatch(vehicles, legParts.base, schemaCheckBranches);
+
     const candidates = [];
     const seenVehicles = new Set();
 
@@ -312,8 +354,12 @@ function getBusLegArrivals(leg, nowTs) {
         const vParts = parseBusLineParts(vDisplay);
         if (!vParts.base || vParts.base !== legParts.base) continue;
         const exactBranch = allowedBranches.size === 0 || !vParts.branch || allowedBranches.has(vParts.branch);
-        if (hasExplicitValidBranches && allowedBranches.size > 0 && vParts.branch && !exactBranch) {
-            continue;
+        if (!branchSchemaMismatch) {
+            if (isSingleBranchPinned) {
+                if (!vParts.branch || !allowedBranches.has(vParts.branch)) continue;
+            } else if (hasExplicitValidBranches && allowedBranches.size > 0 && vParts.branch && !exactBranch) {
+                continue;
+            }
         }
 
         const vBearing = getBusVehicleBearing(vehicle);
@@ -395,6 +441,8 @@ function getBusLegArrivals(leg, nowTs) {
             lat: vLat,
             lon: vLon,
             vehicleKey: vKey,
+            liveLine: vDisplay,
+            branchSchemaMismatch,
             destination: vehicle?.trip_headsign || leg.headsign || '',
             isAtPlatform: remainingMeters <= 80,
             source: 'gps',
@@ -1137,6 +1185,9 @@ function buildRouteTimingHtml(timing, options = {}) {
     const headwayHtml = isScheduled && Number.isFinite(timing.headwayMin) && timing.status !== 'scheduled-later'
         ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">Frecuencia: <strong>cada ~${timing.headwayMin} min</strong></span>`
         : '';
+    const arriveHtml = timing.arriveAtText
+        ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">Llegás: <strong>~${safeHtml(timing.arriveAtText)}</strong></span>`
+        : '';
 
     return `
         <div class="card-timing-box ${toneClass}">
@@ -1154,10 +1205,84 @@ function buildRouteTimingHtml(timing, options = {}) {
                 <span class="card-timing-item">
                     A la parada: <strong>${safeHtml(timing.walkLabel)}</strong>
                 </span>
+                ${arriveHtml}
             </div>
             ${focusBtnHtml}
         </div>
     `;
+}
+
+// Sincroniza route.durationMin con el tiempo real de viaje según día (HI/SI/DI del GTFS)
+// y la espera efectiva en la parada según el próximo arribo (GPS o programado), evitando sumar
+// 5 min fijos cuando caminás 10 min y el colectivo llega justo en 10 min.
+function syncRouteDurationWithTiming(route, timing, nowMs = Date.now()) {
+    if (!route || !Array.isArray(route.legs) || route.legs.length === 0) return route?.durationMin;
+    if (route.type === 'walk' || route.type === 'bike') return route.durationMin;
+
+    const clock = getBuenosAiresClock(nowMs);
+    let legsSum = 0;
+    let transitCount = 0;
+    let missingTransitDuration = false;
+    for (const leg of route.legs) {
+        if (!leg) continue;
+        if (leg.mode === 'bus' && leg.rideMinByService && typeof leg.rideMinByService === 'object') {
+            const svcDur = Number(leg.rideMinByService[clock.serviceId]
+                ?? leg.rideMinByService.HI
+                ?? Object.values(leg.rideMinByService)[0]);
+            if (Number.isFinite(svcDur) && svcDur >= 1) {
+                leg.durationMin = Math.round(svcDur);
+            }
+        }
+        const dur = Number(leg.durationMin);
+        if (Number.isFinite(dur) && dur > 0) {
+            legsSum += Math.round(dur);
+        } else if (leg.mode !== 'walk') {
+            missingTransitDuration = true;
+        }
+        if (leg.mode !== 'walk') transitCount += 1;
+    }
+    if (legsSum <= 0 || transitCount === 0 || missingTransitDuration) return route.durationMin;
+
+    const extraTransferWaitMin = Math.max(0, transitCount - 1) * 5;
+    let boardingWaitMin = 5;
+    let hasKnownCatchable = false;
+    const status = timing?.status || '';
+    const walkToStopMin = Number.isFinite(Number(timing?.walkToStopMin)) ? Math.max(0, Math.round(Number(timing.walkToStopMin))) : 0;
+
+    if (status === 'at-stop' && Number.isFinite(Number(timing?.nextArrivalMin))) {
+        boardingWaitMin = Math.min(30, Math.max(0, Math.round(Number(timing.nextArrivalMin))));
+        hasKnownCatchable = true;
+    } else if (status === 'leave-now' || status === 'leave-now-next' || status === 'hurry') {
+        const targetEta = Number.isFinite(Number(timing?.catchableArrivalMin))
+            ? Number(timing.catchableArrivalMin)
+            : Number(timing?.nextArrivalMin);
+        boardingWaitMin = Number.isFinite(targetEta) ? Math.max(0, Math.round(targetEta - walkToStopMin)) : 0;
+        hasKnownCatchable = true;
+    } else if (status === 'leave-soon' || status === 'leave-later' || status === 'leave-later-next') {
+        // Al recomendar "Salí en X min", llegás justo a la parada: el viaje puerta a puerta no suma la espera en casa.
+        boardingWaitMin = 0;
+        hasKnownCatchable = true;
+    } else if (Number.isFinite(Number(timing?.headwayMin)) && Number(timing.headwayMin) >= 2) {
+        boardingWaitMin = Math.min(10, Math.max(3, Math.round(Number(timing.headwayMin) / 2)));
+    }
+
+    const totalDuration = Math.max(1, legsSum + boardingWaitMin + extraTransferWaitMin);
+    route.durationMin = totalDuration;
+    route._computedWaitMin = boardingWaitMin;
+
+    if (timing) {
+        timing.waitAtStopMin = boardingWaitMin;
+        timing.tripDurationMin = totalDuration;
+        if (hasKnownCatchable) {
+            const leaveOffsetMin = Number.isFinite(Number(timing.leaveInMin)) ? Math.max(0, Math.round(Number(timing.leaveInMin))) : 0;
+            const arriveTs = Math.floor((Number.isFinite(Number(nowMs)) ? Number(nowMs) : Date.now()) / 1000)
+                + (leaveOffsetMin + totalDuration) * 60;
+            timing.arriveAtText = formatClockTimeAR(arriveTs);
+        } else {
+            timing.arriveAtText = '';
+        }
+    }
+    return totalDuration;
 }
 
 function refreshDirectionsTimings() {
@@ -1167,6 +1292,7 @@ function refreshDirectionsTimings() {
     if (!container || typeof container.querySelectorAll !== 'function') return;
 
     const nowMs = Date.now();
+    const fmtDur = typeof formatDurationText === 'function' ? formatDurationText : m => `${m} min`;
     const slots = container.querySelectorAll('[data-timing-slot]');
     slots.forEach(slot => {
         const idx = Number(slot.dataset?.timingSlot ?? slot.getAttribute?.('data-timing-slot'));
@@ -1177,8 +1303,14 @@ function refreshDirectionsTimings() {
             ? expandedAttr !== 'true'
             : directionsState.step === 'options';
         const timing = computeRouteDepartureTiming(route, nowMs);
+        syncRouteDurationWithTiming(route, timing, nowMs);
         route._timing = timing;
         slot.innerHTML = buildRouteTimingHtml(timing, { routeIndex: idx, compact });
+        const card = slot.closest?.('.directions-card');
+        const durEl = card?.querySelector?.('.card-duration');
+        if (durEl && Number.isFinite(route.durationMin)) {
+            durEl.textContent = fmtDur(route.durationMin);
+        }
     });
 
     if (directionsState.step === 'route' && Number.isInteger(directionsState.selectedRouteIndex)) {
@@ -1316,5 +1448,5 @@ function enrichAccessWalkingLegsForRoutes(extraRoutes, routingId) {
     }).catch(() => {});
 }
 
-Object.assign(globalThis, { normalizeDirectionStationKey, stationDestinationMatchesList, filterArrivalsByDirection, getBusVehicleBearing, classifyExplicitBusDirectionTag, isBusHeadsignOpposite, getSubteLegArrivals, getTrainLegArrivals, getBusLegArrivals, getBuenosAiresClock, getBusLegScheduledArrivals, getLegUpcomingArrivals, formatClockTimeAR, getAccessWalkMetrics, formatArrivalEtaShort, formatArrivalWithDistance, computeRouteDepartureTiming, getTimingToneClass, isTrackedBusNearForFocus, buildRouteTimingHtml, refreshDirectionsTimings, stopDirectionsTimingLoop, startDirectionsTimingLoop, syncRouteAfterWalkEnrichment, enrichAccessWalkingLegsForRoutes, BUS_COMMERCIAL_SPEED_MS, BUS_APPROACH_MAX_OFFSET_M, BUS_APPROACH_MAX_DISTANCE_M, BUS_NEAR_FOCUS_DISTANCE_M, BUS_NEAR_FOCUS_MAX_ETA_MIN, BUS_PASSED_TOLERANCE_M, BUS_MAX_BEARING_DIFF_DEG, BUS_TRACKED_VEHICLES_LIMIT, BUS_SCHEDULE_MAX_IMMINENT_MIN, DIRECTIONS_TIMING_TICK_MS });
-export { normalizeDirectionStationKey, stationDestinationMatchesList, filterArrivalsByDirection, getBusVehicleBearing, classifyExplicitBusDirectionTag, isBusHeadsignOpposite, getSubteLegArrivals, getTrainLegArrivals, getBusLegArrivals, getBuenosAiresClock, getBusLegScheduledArrivals, getLegUpcomingArrivals, formatClockTimeAR, getAccessWalkMetrics, formatArrivalEtaShort, formatArrivalWithDistance, computeRouteDepartureTiming, getTimingToneClass, isTrackedBusNearForFocus, buildRouteTimingHtml, refreshDirectionsTimings, stopDirectionsTimingLoop, startDirectionsTimingLoop, syncRouteAfterWalkEnrichment, enrichAccessWalkingLegsForRoutes, BUS_COMMERCIAL_SPEED_MS, BUS_APPROACH_MAX_OFFSET_M, BUS_APPROACH_MAX_DISTANCE_M, BUS_NEAR_FOCUS_DISTANCE_M, BUS_NEAR_FOCUS_MAX_ETA_MIN, BUS_PASSED_TOLERANCE_M, BUS_MAX_BEARING_DIFF_DEG, BUS_TRACKED_VEHICLES_LIMIT, BUS_SCHEDULE_MAX_IMMINENT_MIN, DIRECTIONS_TIMING_TICK_MS };
+Object.assign(globalThis, { normalizeDirectionStationKey, stationDestinationMatchesList, filterArrivalsByDirection, getBusVehicleBearing, classifyExplicitBusDirectionTag, isBusHeadsignOpposite, detectLiveBusBranchSchemaMismatch, getSubteLegArrivals, getTrainLegArrivals, getBusLegArrivals, getBuenosAiresClock, getBusLegScheduledArrivals, getLegUpcomingArrivals, formatClockTimeAR, getAccessWalkMetrics, formatArrivalEtaShort, formatArrivalWithDistance, computeRouteDepartureTiming, getTimingToneClass, isTrackedBusNearForFocus, buildRouteTimingHtml, syncRouteDurationWithTiming, refreshDirectionsTimings, stopDirectionsTimingLoop, startDirectionsTimingLoop, syncRouteAfterWalkEnrichment, enrichAccessWalkingLegsForRoutes, BUS_COMMERCIAL_SPEED_MS, BUS_APPROACH_MAX_OFFSET_M, BUS_APPROACH_MAX_DISTANCE_M, BUS_NEAR_FOCUS_DISTANCE_M, BUS_NEAR_FOCUS_MAX_ETA_MIN, BUS_PASSED_TOLERANCE_M, BUS_MAX_BEARING_DIFF_DEG, BUS_TRACKED_VEHICLES_LIMIT, BUS_SCHEDULE_MAX_IMMINENT_MIN, DIRECTIONS_TIMING_TICK_MS });
+export { normalizeDirectionStationKey, stationDestinationMatchesList, filterArrivalsByDirection, getBusVehicleBearing, classifyExplicitBusDirectionTag, isBusHeadsignOpposite, detectLiveBusBranchSchemaMismatch, getSubteLegArrivals, getTrainLegArrivals, getBusLegArrivals, getBuenosAiresClock, getBusLegScheduledArrivals, getLegUpcomingArrivals, formatClockTimeAR, getAccessWalkMetrics, formatArrivalEtaShort, formatArrivalWithDistance, computeRouteDepartureTiming, getTimingToneClass, isTrackedBusNearForFocus, buildRouteTimingHtml, syncRouteDurationWithTiming, refreshDirectionsTimings, stopDirectionsTimingLoop, startDirectionsTimingLoop, syncRouteAfterWalkEnrichment, enrichAccessWalkingLegsForRoutes, BUS_COMMERCIAL_SPEED_MS, BUS_APPROACH_MAX_OFFSET_M, BUS_APPROACH_MAX_DISTANCE_M, BUS_NEAR_FOCUS_DISTANCE_M, BUS_NEAR_FOCUS_MAX_ETA_MIN, BUS_PASSED_TOLERANCE_M, BUS_MAX_BEARING_DIFF_DEG, BUS_TRACKED_VEHICLES_LIMIT, BUS_SCHEDULE_MAX_IMMINENT_MIN, DIRECTIONS_TIMING_TICK_MS };

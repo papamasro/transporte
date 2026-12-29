@@ -13,6 +13,20 @@ const BUS_MAX_RESULTS = 2;
 
 // Encuentra el índice del punto del shape más cercano a un punto geográfico,
 // dentro del radio dado. Devuelve -1 si ningún punto está en rango.
+// Modelo físico de tiempo de viaje del colectivo: cuando conocemos la cantidad real de paradas del tramo,
+// combina marcha (~27 km/h) + detención por parada (~26 s), capturando recorridos con menos paradas sin bonos arbitrarios.
+// Si no conocemos paradas, ajusta la velocidad comercial por longitud (13,5 km/h en tramos cortos hasta 20 km/h en largos).
+function estimateBusRideMinutes(distMeters, stopsCount = null) {
+    const d = Math.max(0, Number(distMeters) || 0);
+    if (Number.isFinite(Number(stopsCount)) && Number(stopsCount) >= 1) {
+        const rawSec = (d / 7.5) + Number(stopsCount) * 26;
+        const minSec = d > 0 ? (d / (42 * 1000 / 3600)) : 180;
+        const maxSec = d > 0 ? (d / (10 * 1000 / 3600)) : 180;
+        return Math.max(3, Math.round(Math.min(maxSec, Math.max(minSec, rawSec)) / 60));
+    }
+    const kmh = d <= 2000 ? 13.5 : (d >= 10000 ? 20 : 13.5 + (d - 2000) / 8000 * 6.5);
+    return Math.max(3, Math.round(d / (kmh * 1000 / 60)));
+}
 function findNearestShapePoint(shape, lat, lon, radiusM) {
     let bestIdx = -1;
     let bestDist = radiusM;
@@ -130,9 +144,6 @@ async function findBusRoutesFromStatic(origin, destination) {
 
             // Distancia real del recorrido en colectivo (siguiendo el shape)
             const busDist = Math.round(shapeSegmentLengthM(shape, nearO.idx, nearD.idx) * 1.05);
-            const busMin = Math.max(3, Math.round(busDist / 220)); // ~13 km/h promedio en CABA
-
-            const totalDurationMin = walk1Min + 5 + busMin + walk2Min; // 5 min espera promedio
 
             const lineShort = variant.short || base;
             const headsign = variant.headsign || '';
@@ -189,6 +200,10 @@ async function findBusRoutesFromStatic(origin, destination) {
                 if (boardStop) legStops.push({ name: boardStop.name, lat: boardStop.lat, lon: boardStop.lon, role: 'board' });
                 if (alightStop) legStops.push({ name: alightStop.name, lat: alightStop.lat, lon: alightStop.lon, role: 'alight' });
             }
+
+            const stopsCount = legStops.length >= 2 ? legStops.length - 1 : null;
+            const busMin = estimateBusRideMinutes(busDist, stopsCount);
+            const totalDurationMin = walk1Min + 5 + busMin + walk2Min; // 5 min espera promedio (luego sincronizada con horarios/GPS)
 
             const boardName = boardStop?.name || `Parada ${lineShort}`;
             const alightName = alightStop?.name || `Parada ${lineShort} (bajada)`;
@@ -534,6 +549,7 @@ function selectDirectionsRoute(index, { fitBounds = true } = {}) {
     // En la lista acordeón mantenemos todas las opciones visibles y expandimos inline la elegida.
     renderDirectionsResults();
     syncDirectionsStepperUI();
+    if (typeof syncDirectionsSaveTripButton === 'function') syncDirectionsSaveTripButton();
 
     if (isMobileSheetViewport() && typeof setSheetState === 'function') {
         const cur = typeof getSheetState === 'function' ? getSheetState() : 'half';
@@ -571,5 +587,5 @@ function selectDirectionsRoute(index, { fitBounds = true } = {}) {
     }).catch(() => {});
 }
 
-Object.assign(globalThis, { findNearestShapePoint, shapeSegmentLengthM, findBusRoutesFromStatic, findBusRouteOptions, getWalkRouterBaseUrl, walkCacheKey, setWalkCacheEntry, anchorWalkEndpoints, fetchWalkingStreetPath, enrichRouteWalkingLegs, selectDirectionsRoute, BUS_MIN_COVERAGE, BUS_MAX_CANDIDATES, BUS_MAX_RESULTS, WALK_ROUTER_DEFAULT_URL, WALK_ROUTE_TIMEOUT_MS, WALK_ROUTE_CACHE_MAX, WALK_ROUTE_MIN_METERS, walkRouteCache, walkRouteInflight });
-export { findNearestShapePoint, shapeSegmentLengthM, findBusRoutesFromStatic, findBusRouteOptions, getWalkRouterBaseUrl, walkCacheKey, setWalkCacheEntry, anchorWalkEndpoints, fetchWalkingStreetPath, enrichRouteWalkingLegs, selectDirectionsRoute, BUS_MIN_COVERAGE, BUS_MAX_CANDIDATES, BUS_MAX_RESULTS, WALK_ROUTER_DEFAULT_URL, WALK_ROUTE_TIMEOUT_MS, WALK_ROUTE_CACHE_MAX, WALK_ROUTE_MIN_METERS, walkRouteCache, walkRouteInflight };
+Object.assign(globalThis, { estimateBusRideMinutes, findNearestShapePoint, shapeSegmentLengthM, findBusRoutesFromStatic, findBusRouteOptions, getWalkRouterBaseUrl, walkCacheKey, setWalkCacheEntry, anchorWalkEndpoints, fetchWalkingStreetPath, enrichRouteWalkingLegs, selectDirectionsRoute, BUS_MIN_COVERAGE, BUS_MAX_CANDIDATES, BUS_MAX_RESULTS, WALK_ROUTER_DEFAULT_URL, WALK_ROUTE_TIMEOUT_MS, WALK_ROUTE_CACHE_MAX, WALK_ROUTE_MIN_METERS, walkRouteCache, walkRouteInflight });
+export { estimateBusRideMinutes, findNearestShapePoint, shapeSegmentLengthM, findBusRoutesFromStatic, findBusRouteOptions, getWalkRouterBaseUrl, walkCacheKey, setWalkCacheEntry, anchorWalkEndpoints, fetchWalkingStreetPath, enrichRouteWalkingLegs, selectDirectionsRoute, BUS_MIN_COVERAGE, BUS_MAX_CANDIDATES, BUS_MAX_RESULTS, WALK_ROUTER_DEFAULT_URL, WALK_ROUTE_TIMEOUT_MS, WALK_ROUTE_CACHE_MAX, WALK_ROUTE_MIN_METERS, walkRouteCache, walkRouteInflight };

@@ -28,6 +28,12 @@ const UI_ACTIONS = {
     'directions-toggle-options': () => globalThis.toggleDirectionsOptionsDrawer?.(),
     'directions-toggle-fav-trip': () => globalThis.toggleDirectionsFavoriteTrip?.(),
     'directions-camera': arg => globalThis.setDirectionsCameraMode?.(arg),
+    'directions-select-branch': (arg, target) => {
+        const routeIdx = Number(target?.dataset?.routeIdx);
+        if (Number.isInteger(routeIdx)) {
+            globalThis.selectDirectionsBusBranch?.(routeIdx, String(arg || 'all'));
+        }
+    },
     'directions-focus-step': (arg, target) => {
         const routeIdx = Number(target?.dataset?.routeIdx);
         const stepIdx = Number(arg);

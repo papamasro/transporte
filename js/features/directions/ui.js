@@ -758,6 +758,7 @@ function renderRecentDestinations() {
                 directionsState.origin = { ...trip.origin };
                 directionsState.destination = { ...trip.destination };
                 directionsState.originManualEdited = true;
+                directionsState.pendingPreferredBranch = trip.preferredBranch ? { ...trip.preferredBranch } : null;
                 if (trip.walkBlocks) {
                     directionsState.walkBlocks = normalizeWalkBlocks(trip.walkBlocks);
                     renderWalkBlocksControl();
@@ -788,11 +789,38 @@ function renderRecentDestinations() {
     }
 }
 
+function getActiveSelectedBusBranchMeta() {
+    const idx = directionsState.selectedRouteIndex;
+    const route = Number.isInteger(idx) ? directionsState.routes?.[idx] : null;
+    if (!route || route.type !== 'bus') return null;
+    const busLeg = (route.legs || []).find(l => l && l.mode === 'bus');
+    if (!busLeg) return null;
+    const allBranches = Array.isArray(busLeg._allBranches) && busLeg._allBranches.length > 0
+        ? busLeg._allBranches
+        : (Array.isArray(busLeg.validBranches) ? busLeg.validBranches : []);
+    const pinnedLine = String(busLeg.selectedBranch || '').trim();
+    const soleBranch = !pinnedLine && allBranches.length === 1 ? allBranches[0] : null;
+    if (!pinnedLine && !soleBranch) return null;
+    const chosen = pinnedLine
+        ? (allBranches.find(b => String(b?.line || '').toUpperCase() === pinnedLine.toUpperCase()) || { line: pinnedLine })
+        : soleBranch;
+    const line = String(chosen?.line || pinnedLine || '').replace(/^Línea\s*/i, '').trim();
+    if (!line) return null;
+    return {
+        line,
+        lineBase: line.replace(/[^0-9]/g, '') || line,
+        destination: String(chosen?.destination || busLeg.destination || '').trim(),
+        serviceType: String(chosen?.serviceType || busLeg.serviceType || '').trim(),
+        serviceTier: String(route.serviceTier || busLeg.serviceTier || '').trim()
+    };
+}
+
 function syncDirectionsSaveTripButton() {
     const btn = document.getElementById('directions-save-trip-btn');
     if (!btn) return;
+    const branchMeta = getActiveSelectedBusBranchMeta();
     const target = directionsState.origin && directionsState.destination && typeof getTripFavoriteTarget === 'function'
-        ? getTripFavoriteTarget(directionsState.origin, directionsState.destination, directionsState.walkBlocks)
+        ? getTripFavoriteTarget(directionsState.origin, directionsState.destination, directionsState.walkBlocks, branchMeta)
         : null;
     if (!target) {
         btn.hidden = true;
@@ -804,18 +832,33 @@ function syncDirectionsSaveTripButton() {
     btn.hidden = false;
     btn.setAttribute('aria-pressed', String(saved));
     btn.classList.toggle('is-saved', saved);
-    btn.title = saved ? 'Quitar viaje de favoritos' : 'Guardar este viaje en favoritos';
+    const branchTag = branchMeta?.line ? ` (${branchMeta.line})` : '';
+    btn.title = saved
+        ? `Quitar viaje${branchTag} de favoritos`
+        : (branchMeta?.line ? `Guardar solo el ramal ${branchMeta.line} en favoritos` : 'Guardar este viaje en favoritos');
     const starEl = btn.querySelector?.('.dir-save-trip-star');
     const labelEl = document.getElementById('directions-save-trip-label');
     if (starEl) starEl.textContent = saved ? '★' : '☆';
-    if (labelEl) labelEl.textContent = saved ? 'Guardado' : 'Guardar viaje';
+    if (labelEl) labelEl.textContent = saved ? `Guardado${branchTag}` : `Guardar viaje${branchTag}`;
+
+    // También actualizar el botón inline dentro del selector de ramal si está visible
+    const inlineBtn = document.querySelector?.('.dir-branch-save-btn');
+    if (inlineBtn && branchMeta?.line) {
+        inlineBtn.classList?.toggle('is-saved', saved);
+        inlineBtn.setAttribute?.('aria-pressed', String(saved));
+        inlineBtn.textContent = saved
+            ? `★ Ramal ${branchMeta.line} guardado en Favoritos`
+            : `☆ Guardar solo ramal ${branchMeta.line} para ver cuándo viene`;
+    }
 }
 
 function toggleDirectionsFavoriteTrip() {
     if (!directionsState.origin || !directionsState.destination) return;
     if (typeof getTripFavoriteTarget !== 'function' || typeof toggleFavorite !== 'function') return;
-    const target = getTripFavoriteTarget(directionsState.origin, directionsState.destination, directionsState.walkBlocks);
+    const branchMeta = getActiveSelectedBusBranchMeta();
+    const target = getTripFavoriteTarget(directionsState.origin, directionsState.destination, directionsState.walkBlocks, branchMeta);
     if (target) toggleFavorite(target);
+    syncDirectionsSaveTripButton();
 }
 
 // ─── Auto-localización inteligente y discreta (sin saltos ni errores gruesos) ─
@@ -978,7 +1021,8 @@ function toggleDirectionsPanel(options = {}) {
 async function openDirectionsPanel(options = {}) {
     if (typeof isFeatureEnabled === 'function' && !isFeatureEnabled('directionsPanel')) return;
 
-    const { autoLocate = true, intent = null, origin = null, destination = null, walkBlocks = null } = options;
+    const { autoLocate = true, intent = null, origin = null, destination = null, walkBlocks = null, preferredBranch = null } = options;
+    directionsState.pendingPreferredBranch = preferredBranch ? { ...preferredBranch } : null;
     if (intent === 'directions') {
         directionsState.chosenIntent = 'directions';
     }
@@ -1020,6 +1064,7 @@ async function openDirectionsPanel(options = {}) {
 
     // Si se pasó un destino nuevo desde buscador/Place Card/Viaje guardado y ya tenemos origen, calcular directo
     if (destination && directionsState.origin && directionsState.destination) {
+        hideSuggestions();
         directionsState.comparedRouteIndices?.clear?.();
         directionsState.modeFilter = 'all';
         renderDirectionsInputs();
@@ -1351,11 +1396,14 @@ function formatWalkSummaryBlocks(route) {
 }
 
 function buildBusCartelSummaryLine(route, safeHtml) {
-    const busLegs = (route?.legs || []).filter(leg => leg?.mode === 'bus' && ((Array.isArray(leg.validBranches) && leg.validBranches.length > 0) || leg.destinationSummary || leg.destination));
+    const busLegs = (route?.legs || []).filter(leg => leg?.mode === 'bus' && ((Array.isArray(leg._allBranches) && leg._allBranches.length > 0) || (Array.isArray(leg.validBranches) && leg.validBranches.length > 0) || leg.destinationSummary || leg.destination));
     if (busLegs.length === 0) return null;
     const leg = busLegs[0];
     const lineLabel = String(leg.displayLineName || leg.lineName || 'Colectivo').replace(/^Línea\s*/i, '');
-    const count = Array.isArray(leg.validBranches) && leg.validBranches.length > 0 ? leg.validBranches.length : 1;
+    const allBranches = Array.isArray(leg._allBranches) && leg._allBranches.length > 0
+        ? leg._allBranches
+        : (Array.isArray(leg.validBranches) ? leg.validBranches : []);
+    const count = allBranches.length > 0 ? allBranches.length : 1;
     const destText = leg.destinationSummary || leg.destination || '';
     const fastTypes = Array.isArray(leg.serviceTypes) && leg.serviceTypes.length > 0
         ? leg.serviceTypes
@@ -1363,15 +1411,306 @@ function buildBusCartelSummaryLine(route, safeHtml) {
     const fastTag = fastTypes.length > 0
         ? `<span class="dir-service-badge is-fast"><span aria-hidden="true">${/diferencial/i.test(fastTypes[0]) ? '⭐' : '⚡'}</span> ${safeHtml(fastTypes[0])}</span>`
         : '';
+    const selectedTag = leg.selectedBranch
+        ? `<span class="dir-branch-selected-tag">Solo ${safeHtml(leg.selectedBranch)}</span>`
+        : '';
+    const prefix = leg.selectedBranch ? '' : (count > 1 ? `${count} ramales · ` : '');
     return {
         lineLabel,
         count,
         destText,
         fastTag,
-        compactHtml: destText
-            ? `<div class="dir-compact-cartel-line"><span class="dir-compact-cartel-text">${count > 1 ? `${count} ramales · ` : ''}${safeHtml(destText)}</span>${fastTag}</div>`
+        compactHtml: (destText || selectedTag)
+            ? `<div class="dir-compact-cartel-line">${selectedTag}<span class="dir-compact-cartel-text">${prefix}${safeHtml(destText)}</span>${fastTag}</div>`
             : ''
     };
+}
+
+function getBranchDisplayMinutes(branch, serviceId) {
+    if (!branch) return null;
+    if (branch.rideMinByService && typeof branch.rideMinByService === 'object') {
+        const svcVal = Number(branch.rideMinByService[serviceId] ?? branch.rideMinByService.HI ?? Object.values(branch.rideMinByService)[0]);
+        if (Number.isFinite(svcVal) && svcVal > 0) return Math.round(svcVal);
+    }
+    const raw = Number(branch.busMinutes);
+    return Number.isFinite(raw) && raw > 0 ? Math.round(raw) : null;
+}
+
+function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.now()) {
+    const busLeg = (route?.legs || []).find(leg => leg?.mode === 'bus');
+    if (!busLeg) return '';
+    const allBranches = Array.isArray(busLeg._allBranches) && busLeg._allBranches.length > 0
+        ? busLeg._allBranches
+        : (Array.isArray(busLeg.validBranches) ? busLeg.validBranches : []);
+    if (allBranches.length === 0) return '';
+
+    const fmtStop = name => (typeof formatBusStopName === 'function' ? formatBusStopName(name) : name);
+    const serviceId = typeof getBuenosAiresClock === 'function' ? getBuenosAiresClock(nowMs).serviceId : 'HI';
+    const rawLine = String(busLeg.displayLineName || busLeg.lineName || 'Colectivo').replace(/^Línea\s*/i, '');
+    const baseLine = rawLine.replace(/[^0-9]/g, '') || rawLine;
+    const selected = String(busLeg.selectedBranch || '').trim();
+
+    const buildInlineSaveBranchBtn = (branchObj) => {
+        if (!directionsState.origin || !directionsState.destination || !branchObj?.line) return '';
+        const bMeta = {
+            line: branchObj.line,
+            lineBase: String(branchObj.line).replace(/[^0-9]/g, '') || baseLine,
+            destination: branchObj.destination || busLeg.destination || '',
+            serviceType: branchObj.serviceType || busLeg.serviceType || '',
+            serviceTier: route.serviceTier || busLeg.serviceTier || ''
+        };
+        const favTarget = typeof getTripFavoriteTarget === 'function'
+            ? getTripFavoriteTarget(directionsState.origin, directionsState.destination, directionsState.walkBlocks, bMeta)
+            : null;
+        const isSaved = !!(favTarget && typeof isFavorite === 'function' && isFavorite(favTarget));
+        return `
+            <button type="button" class="dir-branch-save-btn${isSaved ? ' is-saved' : ''}" data-action="directions-toggle-fav-trip" data-action-stop="true" aria-pressed="${isSaved}">
+                ${isSaved ? `★ Ramal ${safeHtml(branchObj.line)} guardado en Favoritos` : `☆ Guardar solo ramal ${safeHtml(branchObj.line)} para ver cuándo viene`}
+            </button>
+        `;
+    };
+
+    if (allBranches.length === 1 && !selected) {
+        const b = allBranches[0];
+        const bMin = getBranchDisplayMinutes(b, serviceId);
+        const fastBadge = b.serviceType
+            ? `<span class="dir-service-badge is-fast"><span aria-hidden="true">${/diferencial/i.test(b.serviceType) ? '⭐' : '⚡'}</span> ${safeHtml(b.serviceType)}</span>`
+            : '<span class="dir-service-badge is-common">Común</span>';
+        const metaParts = [b.via, bMin ? `~${bMin} min viaje` : '', Number.isFinite(Number(b.stopsCount)) ? `${b.stopsCount} par.` : ''].filter(Boolean);
+        return `
+            <div class="dir-branch-picker is-single">
+                <div class="dir-branch-picker-head">
+                    <span class="dir-branch-picker-title">🚌 Ramal <strong>${safeHtml(b.line || rawLine)}</strong> · ${safeHtml(b.destination || busLeg.destination || '')}</span>
+                    ${fastBadge}
+                </div>
+                ${metaParts.length ? `<div class="dir-branch-single-meta">${safeHtml(metaParts.join(' · '))}</div>` : ''}
+                ${buildInlineSaveBranchBtn(b)}
+            </div>
+        `;
+    }
+
+    const allChip = `
+        <button type="button" class="dir-branch-chip is-all${!selected ? ' is-selected' : ''}" data-action="directions-select-branch" data-route-idx="${routeIndex}" data-action-arg="all" data-action-stop="true" aria-pressed="${!selected}">
+            <span class="dir-branch-chip-main">Todos (${allBranches.length})</span>
+            <span class="dir-branch-chip-sub">Cualquier ${safeHtml(baseLine)} que pase</span>
+        </button>
+    `;
+
+    const branchChips = allBranches.map(b => {
+        const isPicked = Boolean(selected && selected.toUpperCase() === String(b.line || '').toUpperCase());
+        const bMin = getBranchDisplayMinutes(b, serviceId);
+        const fastBadge = b.serviceType
+            ? `<span class="dir-service-badge is-fast"><span aria-hidden="true">${/diferencial/i.test(b.serviceType) ? '⭐' : '⚡'}</span> ${safeHtml(b.serviceType)}</span>`
+            : '<span class="dir-service-badge is-common">Común</span>';
+        const subParts = [];
+        if (b.via) subParts.push(b.via);
+        if (bMin) subParts.push(`~${bMin}'`);
+        if (Number.isFinite(Number(b.stopsCount)) && Number(b.stopsCount) > 0) subParts.push(`${b.stopsCount} par.`);
+        if (b.sameStop === false && b.boardStop) subParts.push(`desde ${fmtStop(b.boardStop)}`);
+        const destLabel = b.destination || b.headsign || b.line || '';
+        return `
+            <button type="button" class="dir-branch-chip${isPicked ? ' is-selected' : ''}${b.serviceType ? ' is-fast-branch' : ''}" data-action="directions-select-branch" data-route-idx="${routeIndex}" data-action-arg="${safeHtml(b.line || '')}" data-action-stop="true" aria-pressed="${isPicked}" title="Filtrar mapa y horarios solo al ramal ${safeHtml(b.line || '')}">
+                <span class="dir-branch-chip-top">
+                    <span class="dir-branch-code">${safeHtml(b.line || '')}</span>
+                    <span class="dir-branch-chip-dest">${safeHtml(destLabel)}</span>
+                    ${fastBadge}
+                </span>
+                ${subParts.length ? `<span class="dir-branch-chip-sub">${safeHtml(subParts.join(' · '))}</span>` : ''}
+            </button>
+        `;
+    }).join('');
+
+    const selectedBranchObj = selected
+        ? allBranches.find(b => String(b?.line || '').toUpperCase() === selected.toUpperCase())
+        : null;
+
+    return `
+        <div class="dir-branch-picker" role="group" aria-label="Elegir ramal de Línea ${safeHtml(baseLine)}">
+            <div class="dir-branch-picker-head">
+                <span class="dir-branch-picker-title">🚌 Ramales del ${safeHtml(baseLine)} (${allBranches.length})</span>
+                ${selected
+                    ? `<span class="dir-branch-active-pill">Solo ${safeHtml(selected)} en mapa</span>`
+                    : '<span class="dir-branch-picker-hint">Tocá un ramal para ver solo ese</span>'}
+            </div>
+            <div class="dir-branch-chip-grid">
+                ${allChip}
+                ${branchChips}
+            </div>
+            ${selectedBranchObj ? buildInlineSaveBranchBtn(selectedBranchObj) : ''}
+        </div>
+    `;
+}
+
+function selectDirectionsBusBranch(routeIndex, branchLine) {
+    const routes = directionsState.routes;
+    if (!Array.isArray(routes) || !routes[routeIndex]) return false;
+    const route = routes[routeIndex];
+    const busLegIdx = (route.legs || []).findIndex(l => l && l.mode === 'bus');
+    if (busLegIdx < 0) return false;
+    const busLeg = route.legs[busLegIdx];
+
+    if (!route._branchAllSnapshot) {
+        const origBranches = Array.isArray(busLeg.validBranches) ? busLeg.validBranches.slice() : [];
+        busLeg._allBranches = origBranches;
+        route._branchAllSnapshot = {
+            title: route.title,
+            durationMin: route.durationMin,
+            distanceMeters: route.distanceMeters,
+            summaryPills: (route.summaryPills || []).map(p => ({ ...p })),
+            steps: (route.steps || []).map(s => ({ ...s })),
+            legs: (route.legs || []).map(l => ({
+                ...l,
+                ...(Array.isArray(l.validBranches) ? { validBranches: l.validBranches.slice() } : {}),
+                ...(Array.isArray(l.serviceTypes) ? { serviceTypes: l.serviceTypes.slice() } : {}),
+            })),
+        };
+    }
+
+    const snap = route._branchAllSnapshot;
+    const allBranches = Array.isArray(busLeg._allBranches) ? busLeg._allBranches : (snap.legs[busLegIdx]?.validBranches || []);
+    const targetRaw = String(branchLine || 'all').trim();
+    const currentlySelected = String(busLeg.selectedBranch || '').trim();
+    const shouldResetAll = !targetRaw
+        || targetRaw.toLowerCase() === 'all'
+        || (currentlySelected && currentlySelected.toUpperCase() === targetRaw.toUpperCase());
+
+    const fmtStop = name => (typeof formatBusStopName === 'function' ? formatBusStopName(name) : name);
+    const fmtDist = m => (typeof formatDistanceText === 'function' ? formatDistanceText(m) : `${Math.round(m)} m`);
+
+    if (shouldResetAll) {
+        route.title = snap.title;
+        route.durationMin = snap.durationMin;
+        route.distanceMeters = snap.distanceMeters;
+        route.summaryPills = snap.summaryPills.map(p => ({ ...p }));
+        route.steps = snap.steps.map(s => ({ ...s }));
+        route.legs = snap.legs.map(l => ({
+            ...l,
+            ...(Array.isArray(l.validBranches) ? { validBranches: l.validBranches.slice() } : {}),
+            ...(Array.isArray(l.serviceTypes) ? { serviceTypes: l.serviceTypes.slice() } : {}),
+        }));
+        route.legs[busLegIdx]._allBranches = allBranches;
+        delete route.legs[busLegIdx].selectedBranch;
+    } else {
+        const chosen = allBranches.find(b => String(b?.line || '').toUpperCase() === targetRaw.toUpperCase());
+        if (!chosen) return false;
+
+        const baseLeg = snap.legs[busLegIdx];
+        const nextLegs = snap.legs.map(l => ({ ...l }));
+        const nextBus = nextLegs[busLegIdx];
+        const branchLabel = `Línea ${chosen.line}`;
+        const boardName = chosen.boardStop ? fmtStop(chosen.boardStop) : baseLeg.fromName;
+        const alightName = chosen.alightStop ? fmtStop(chosen.alightStop) : baseLeg.toName;
+
+        nextBus.selectedBranch = chosen.line;
+        nextBus._allBranches = allBranches;
+        nextBus.validBranches = [chosen];
+        nextBus.lineName = branchLabel;
+        nextBus.displayLineName = branchLabel;
+        nextBus.headsign = chosen.headsign || baseLeg.headsign || '';
+        nextBus.destination = chosen.destination || chosen.line;
+        nextBus.destinationSummary = chosen.destination || chosen.line;
+        nextBus.serviceType = chosen.serviceType || '';
+        nextBus.serviceTypes = chosen.serviceType ? [chosen.serviceType] : [];
+        nextBus.hasCommonService = !chosen.serviceType;
+        nextBus.via = chosen.via || '';
+        nextBus.fromName = boardName;
+        nextBus.toName = alightName;
+        if (Number.isFinite(Number(chosen.directionId))) nextBus.directionId = Number(chosen.directionId);
+        if (Number.isFinite(Number(chosen.busMinutes)) && Number(chosen.busMinutes) > 0) {
+            nextBus.durationMin = Math.round(Number(chosen.busMinutes));
+        }
+        nextBus.rideMinByService = chosen.rideMinByService || null;
+        if (Number.isFinite(Number(chosen.distanceMeters)) && Number(chosen.distanceMeters) > 0) {
+            nextBus.distanceMeters = Math.round(Number(chosen.distanceMeters));
+        }
+        if (Number.isFinite(Number(chosen.stopsCount)) && Number(chosen.stopsCount) > 0) {
+            nextBus.stopsCount = Number(chosen.stopsCount);
+        }
+        if (chosen.timeSource) nextBus.timeSource = chosen.timeSource;
+        nextBus.schedule = chosen.schedule || null;
+        if (Array.isArray(chosen.coords) && chosen.coords.length >= 2) {
+            nextBus.coords = chosen.coords;
+        }
+        if (Array.isArray(chosen.approachCoords) && chosen.approachCoords.length >= 2) {
+            nextBus.approachCoords = chosen.approachCoords;
+        }
+        if (Array.isArray(chosen.stops) && chosen.stops.length >= 2) {
+            nextBus.stops = chosen.stops.map(s => ({ ...s, name: fmtStop(s.name) }));
+        }
+
+        // Si el ramal elegido sube o baja en otra parada, actualizar las caminatas de acceso/egreso.
+        const origPt = directionsState.origin;
+        const destPt = directionsState.destination;
+        const walkBefore = busLegIdx > 0 && nextLegs[busLegIdx - 1]?.mode === 'walk' ? nextLegs[busLegIdx - 1] : null;
+        const walkAfter = busLegIdx + 1 < nextLegs.length && nextLegs[busLegIdx + 1]?.mode === 'walk' ? nextLegs[busLegIdx + 1] : null;
+        if (walkBefore && Number.isFinite(Number(chosen.walkToStopMeters))) {
+            walkBefore.distanceMeters = Math.round(Number(chosen.walkToStopMeters));
+            walkBefore.durationMin = Math.max(1, Math.round(Number(chosen.walkToStopMinutes) || (walkBefore.distanceMeters / 80)));
+            walkBefore.toName = boardName;
+            if (origPt && Number.isFinite(Number(chosen.boardLat)) && Number.isFinite(Number(chosen.boardLon))) {
+                walkBefore.coords = [[origPt.lat, origPt.lon], [Number(chosen.boardLat), Number(chosen.boardLon)]];
+            }
+        }
+        if (walkAfter && Number.isFinite(Number(chosen.walkFromStopMeters))) {
+            walkAfter.distanceMeters = Math.round(Number(chosen.walkFromStopMeters));
+            walkAfter.durationMin = Math.max(1, Math.round(Number(chosen.walkFromStopMinutes) || (walkAfter.distanceMeters / 80)));
+            walkAfter.fromName = alightName;
+            if (destPt && Number.isFinite(Number(chosen.alightLat)) && Number.isFinite(Number(chosen.alightLon))) {
+                walkAfter.coords = [[Number(chosen.alightLat), Number(chosen.alightLon)], [destPt.lat, destPt.lon]];
+            }
+        }
+
+        const totalDist = nextLegs.reduce((sum, l) => sum + (Number(l.distanceMeters) || 0), 0);
+        const destPart = chosen.destination ? ` hacia ${chosen.destination}` : '';
+        const extras = [chosen.serviceType, chosen.via].filter(Boolean).join(' · ');
+        const stopsNote = Number.isFinite(Number(nextBus.stopsCount)) ? `${nextBus.stopsCount} paradas; ` : '';
+        const nextSteps = [];
+        const nextPills = [];
+        if (walkBefore && walkBefore.distanceMeters >= 30) {
+            nextSteps.push({ icon: '🚶', text: `Caminar ${fmtDist(walkBefore.distanceMeters)} (~${walkBefore.durationMin} min) hasta ${boardName}` });
+            nextPills.push({ icon: '🚶', text: `${walkBefore.durationMin}m`, color: '#64748b' });
+        }
+        nextSteps.push({
+            icon: '🚌',
+            text: `Tomar ${branchLabel}${destPart}${extras ? ` (${extras})` : ''} en ${boardName} y bajar en ${alightName} (${stopsNote}viaje ~${nextBus.durationMin} min)`
+        });
+        nextPills.push({ icon: '🚌', text: branchLabel, color: nextBus.color || '#f59e0b' });
+        if (walkAfter && walkAfter.distanceMeters >= 30) {
+            nextSteps.push({ icon: '🚶', text: `Caminar ${fmtDist(walkAfter.distanceMeters)} (~${walkAfter.durationMin} min) hasta destino` });
+            nextPills.push({ icon: '🚶', text: `${walkAfter.durationMin}m`, color: '#64748b' });
+        }
+
+        route.legs = nextLegs;
+        route.title = chosen.destination ? `${branchLabel} · ${chosen.destination}` : branchLabel;
+        route.distanceMeters = totalDist;
+        route.summaryPills = nextPills;
+        route.steps = nextSteps;
+    }
+
+    const nowMs = Date.now();
+    const timing = computeRouteDepartureTiming(route, nowMs);
+    if (typeof syncRouteDurationWithTiming === 'function') {
+        syncRouteDurationWithTiming(route, timing, nowMs);
+    }
+    route._timing = timing;
+
+    directionsState.selectedRouteIndex = routeIndex;
+    directionsState.step = 'route';
+    directionsState.cameraMode = 'boarding';
+    directionsState.userMovedCamera = false;
+
+    renderDirectionsResults();
+    syncDirectionsSaveTripButton();
+    if (typeof drawDirectionsRoute === 'function') {
+        drawDirectionsRoute(route, { fitBounds: true });
+    }
+    if (typeof renderMarkers === 'function') {
+        renderMarkers();
+    }
+    if (typeof enrichAccessWalkingLegsForRoutes === 'function') {
+        enrichAccessWalkingLegsForRoutes([route], { selectedIndex: 0 });
+    }
+    return true;
 }
 
 function buildBusCartelCompactHtml(route, safeHtml) {
@@ -1527,24 +1866,40 @@ function renderDirectionsResults() {
         const accentColor = route.legs?.find(l => l && l.mode !== 'walk')?.color || '#4f46e5';
         const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
         const timing = computeRouteDepartureTiming(route, nowMs);
+        if (typeof syncRouteDurationWithTiming === 'function') {
+            syncRouteDurationWithTiming(route, timing, nowMs);
+        }
         route._timing = timing;
         const timingHtml = buildRouteTimingHtml(timing, { routeIndex: index, compact: !isActive });
         const walkSummary = formatWalkSummaryBlocks(route);
 
-        const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => `
-            ${pIdx > 0 ? '<span class="leg-arrow" aria-hidden="true">➔</span>' : ''}
-            <span class="leg-pill${pill.icon === '🚶' ? ' is-walk-pill' : ''}" style="background-color: ${safeHtml(pill.color)}15; color: ${safeHtml(pill.color)}; border: 1px solid ${safeHtml(pill.color)}40;">
-                <span aria-hidden="true">${safeHtml(pill.icon)}</span>
-                <span>${safeHtml(pill.text)}</span>
-            </span>
-        `).join('');
+        const busLegsForPills = (route.legs || []).filter(l => l && l.mode === 'bus');
+        let busPillCursor = 0;
+        const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => {
+            let pillText = pill.text;
+            if (pill.icon === '🚌') {
+                const matchingLeg = busLegsForPills[busPillCursor++];
+                const rideMin = Number(matchingLeg?.durationMin);
+                if (Number.isFinite(rideMin) && rideMin > 0 && !/\d+\s*(?:m|min)\b/i.test(pillText)) {
+                    const compactName = pillText.replace(/^Línea\s+/i, '').trim() || pillText;
+                    pillText = `${compactName} · ${rideMin}m`;
+                }
+            }
+            return `
+                ${pIdx > 0 ? '<span class="leg-arrow" aria-hidden="true">➔</span>' : ''}
+                <span class="leg-pill${pill.icon === '🚶' ? ' is-walk-pill' : ''}" style="background-color: ${safeHtml(pill.color)}15; color: ${safeHtml(pill.color)}; border: 1px solid ${safeHtml(pill.color)}40;">
+                    <span aria-hidden="true">${safeHtml(pill.icon)}</span>
+                    <span>${safeHtml(pillText)}</span>
+                </span>
+            `;
+        }).join('');
         const boardStopHtml = buildCardBoardStopHtml(route, safeHtml);
         const cartelMeta = buildBusCartelSummaryLine(route, safeHtml);
         const cartelCompactHtml = !isActive && cartelMeta ? cartelMeta.compactHtml : '';
 
         let expandedHtml = '';
         if (isActive) {
-            const validBranchesHtml = buildBusCartelDetailHtml(route, safeHtml);
+            const branchPickerHtml = buildBusBranchSelectorHtml(route, index, safeHtml, nowMs);
             const steps = route.steps || [];
             const stepsHtml = steps.map((step, sIdx) => `
                 <li class="dir-timeline-step is-clickable" role="button" tabindex="0" data-action="directions-focus-step" data-route-idx="${index}" data-action-arg="${sIdx}" data-action-stop="true" title="Ver este tramo en el mapa">
@@ -1556,25 +1911,8 @@ function renderDirectionsResults() {
             const expandedSections = directionsState.expandedCardSections instanceof Set
                 ? directionsState.expandedCardSections
                 : (directionsState.expandedCardSections = new Set());
-            const branchesKey = `${index}:branches`;
             const stepsKey = `${index}:steps`;
-            const branchesOpen = expandedSections.has(branchesKey);
             const stepsOpen = expandedSections.has(stepsKey);
-
-            const branchesToggleHtml = validBranchesHtml ? `
-                <div class="dir-collapsible-block${branchesOpen ? ' is-open' : ''}">
-                    <button type="button" class="dir-detail-toggle" data-toggle-section="branches" data-route-idx="${index}" data-action-stop="true" aria-expanded="${branchesOpen}">
-                        <span class="dir-detail-toggle-main">
-                            <span class="dir-detail-toggle-title">🚌 Carteles del ${safeHtml(cartelMeta?.lineLabel || '')}${cartelMeta && cartelMeta.count > 1 ? ` (${cartelMeta.count})` : ''}</span>
-                            ${cartelMeta?.destText ? `<span class="dir-detail-toggle-preview">${safeHtml(cartelMeta.destText)}</span>` : ''}
-                        </span>
-                        <span class="dir-detail-toggle-cta">${branchesOpen ? 'Ocultar ▴' : 'Ver ▾'}</span>
-                    </button>
-                    <div class="dir-detail-panel" data-section-panel="branches" ${branchesOpen ? '' : 'hidden'}>
-                        ${validBranchesHtml}
-                    </div>
-                </div>
-            ` : '';
 
             const stepsToggleHtml = steps.length > 0 ? `
                 <div class="dir-collapsible-block${stepsOpen ? ' is-open' : ''}">
@@ -1602,7 +1940,7 @@ function renderDirectionsResults() {
                     <div class="card-timing-slot" data-timing-slot="${index}" data-timing-expanded="true">
                         ${timingHtml}
                     </div>
-                    ${branchesToggleHtml}
+                    ${branchPickerHtml}
                     ${stepsToggleHtml}
                 </div>
             `;
@@ -1724,7 +2062,11 @@ function renderSelectedRouteDetail(route, index) {
     const safeHtml = typeof escapeHtml === 'function' ? escapeHtml : str => String(str || '');
     const fmtDur = typeof formatDurationText === 'function' ? formatDurationText : m => `${m} min`;
     const tagBadge = route.tag ? `<span class="card-tag ${route.tagClass || ''}">${safeHtml(route.tag)}</span>` : '';
-    const timing = computeRouteDepartureTiming(route, Date.now());
+    const nowMs = Date.now();
+    const timing = computeRouteDepartureTiming(route, nowMs);
+    if (typeof syncRouteDurationWithTiming === 'function') {
+        syncRouteDurationWithTiming(route, timing, nowMs);
+    }
     route._timing = timing;
     const timingHtml = buildRouteTimingHtml(timing, { routeIndex: index });
     const walkSummary = formatWalkSummaryBlocks(route);
@@ -1979,6 +2321,7 @@ globalThis.clearDirectionsField = clearDirectionsField;
 globalThis.resetDirectionsForm = resetDirectionsForm;
 globalThis.startDirectionsMapPick = startDirectionsMapPick;
 globalThis.selectDirectionsRoute = selectDirectionsRoute;
+globalThis.selectDirectionsBusBranch = selectDirectionsBusBranch;
 globalThis.calculateDirectionsRoutes = calculateDirectionsRoutes;
 globalThis.computeDirectionsRoutes = computeRoutes;
 globalThis.computeRouteDepartureTiming = computeRouteDepartureTiming;
@@ -1995,5 +2338,5 @@ globalThis.showMoreDirectionsRoutes = showMoreDirectionsRoutes;
 globalThis.renderDirectionsModeTabs = renderDirectionsModeTabs;
 globalThis.getFilteredDirectionsEntries = getFilteredDirectionsEntries;
 
-Object.assign(globalThis, { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, isDirectionsEmptyState, syncDirectionsEmptySheetState, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsOptionsDrawer, routeMatchesModeFilter, getFilteredDirectionsEntries, renderDirectionsModeTabs, setDirectionsModeFilter, toggleDirectionsCompareRoute, showMoreDirectionsRoutes, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, buildCardBoardStopHtml, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents });
-export { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, isDirectionsEmptyState, syncDirectionsEmptySheetState, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsOptionsDrawer, routeMatchesModeFilter, getFilteredDirectionsEntries, renderDirectionsModeTabs, setDirectionsModeFilter, toggleDirectionsCompareRoute, showMoreDirectionsRoutes, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, buildCardBoardStopHtml, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents };
+Object.assign(globalThis, { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, isDirectionsEmptyState, syncDirectionsEmptySheetState, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsOptionsDrawer, routeMatchesModeFilter, getFilteredDirectionsEntries, renderDirectionsModeTabs, setDirectionsModeFilter, toggleDirectionsCompareRoute, showMoreDirectionsRoutes, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, buildCardBoardStopHtml, buildBusBranchSelectorHtml, selectDirectionsBusBranch, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents });
+export { cancelOriginGpsLocate, setFieldStatus, syncDirectionsGpsButtonUI, isDirectionsWizardStep, updateDirectionsMapBanner, syncDirectionsHeaderStatus, renderDirectionsTripSummary, isDirectionsEmptyState, syncDirectionsEmptySheetState, syncDirectionsStepperUI, clearDirectionsAutoAdvance, scheduleDirectionsAutoAdvance, showDirectionsWizardSheet, goToDirectionsStep, confirmDirectionsOriginStep, chooseDirectionsIntent, preloadServicesForLocation, confirmDirectionsDestinationStep, confirmDirectionsWalkStep, chooseDirectionsWalkBlocks, backToDirectionsOptions, handleDirectionsBack, toggleDirectionsOptionsDrawer, routeMatchesModeFilter, getFilteredDirectionsEntries, renderDirectionsModeTabs, setDirectionsModeFilter, toggleDirectionsCompareRoute, showMoreDirectionsRoutes, toggleDirectionsMapPeek, isUsefulRecentLabel, readRecentDestinations, rememberRecentDestination, renderRecentDestinations, requestDirectionsOriginGPS, toggleDirectionsPanel, openDirectionsPanel, closeDirectionsPanel, renderDirectionsInputs, setOriginToCurrentLocation, swapDirectionsLocations, clearDirectionsField, resetDirectionsForm, hideSuggestions, renderDirectionsInitialPrompt, renderDirectionsLoading, formatWalkSummaryBlocks, buildCardBoardStopHtml, buildBusBranchSelectorHtml, selectDirectionsBusBranch, renderDirectionsResults, renderSelectedRouteDetail, renderWalkBlocksControl, setWalkBlocks, initWalkBlocksControl, initDirectionsEvents };

@@ -12,7 +12,7 @@ const directionsState = {
     routes: [],
     selectedRouteIndex: null,
     modeFilter: 'all', // 'all' | 'bus' | 'subte' | 'train' | 'bike' | 'walk'
-    visibleCount: 6,
+    visibleCount: 8,
     comparedRouteIndices: new Set(),
     optionsOpen: false,
     activeField: null,
@@ -38,7 +38,8 @@ const directionsState = {
     cameraMode: 'boarding', // 'boarding' | 'buses' | 'full' | 'alighting'
     userMovedCamera: false,
     programmaticMoveUntil: 0,
-    cameraGuardBound: false
+    cameraGuardBound: false,
+    pendingPreferredBranch: null
 };
 
 // ─── Máximo a caminar en total (en cuadras) ───────────────────────────────────

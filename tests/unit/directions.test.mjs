@@ -2244,12 +2244,14 @@ test('renderDirectionsResults y renderSelectedRouteDetail muestran destinos del 
     app.directionsState.selectedRouteIndex = 0;
     app.renderDirectionsResults();
     const listHtml = mockElements.get('directions-results').innerHTML;
-    assert.match(listHtml, /Carteles del 60/);
-    assert.match(listHtml, /Est\. Escobar · Ing\. Maschwitz · Rincón de Milberg/);
+    assert.match(listHtml, /Ramales del 60 \(5\)/);
+    assert.match(listHtml, /data-action="directions-select-branch"/);
+    assert.match(listHtml, /Est\. Escobar/);
+    assert.match(listHtml, /Ing\. Maschwitz/);
     assert.match(listHtml, /Semirrápido/);
     assert.match(listHtml, /Rápido/);
     assert.match(listHtml, /Común/);
-    assert.doesNotMatch(listHtml, /60Q|60V|60W|60K|60Ñ/);
+    assert.match(listHtml, /60W/);
 
     app.renderSelectedRouteDetail(route, 0);
     const detailHtml = mockElements.get('directions-results').innerHTML;
@@ -2259,7 +2261,6 @@ test('renderDirectionsResults y renderSelectedRouteDetail muestran destinos del 
     assert.match(detailHtml, /Semirrápido/);
     assert.match(detailHtml, /Rápido/);
     assert.match(detailHtml, /También desde/);
-    assert.doesNotMatch(detailHtml, />60Q<|>60V<|>60W<|>60K<|>60L</);
 });
 
 test('selectTopDirectionsRoutes prioriza colectivo/subte/tren como #1 en viajes > 2.2 km por sobre pedalear en Ecobici', () => {
@@ -2378,4 +2379,223 @@ test('cámara inteligente enfoca Dónde subo (maxZoom 17) sin alejar a destino l
     app.focusDirectionsStepOnMap(0, 2);
     assert.equal(fitCalls.at(-1).maxZoom, 17);
     assert.ok(fitCalls.at(-1).points.some(pt => Math.abs(pt[0] - (-34.5895)) < 1e-4));
+});
+
+test('estimateBusRideMinutes: viajes largos usan velocidad comercial mayor que los cortos y consideran paradas', () => {
+    const app = loadScripts(['js/shared/utils.js', 'js/features/directions.js'], {});
+    assert.equal(app.estimateBusRideMinutes(1000), 4);
+    // ~10,5 km por avenidas (ej. 60 Cabildo -> Olivos): ~32 min, no ~48 min
+    const long = app.estimateBusRideMinutes(10500);
+    assert.ok(long >= 28 && long <= 36, `esperado 28-36, fue ${long}`);
+    assert.ok(app.estimateBusRideMinutes(5000) < 5000 / (13.2 * 1000 / 60) + 0.5);
+    // Misma distancia, menos paradas => más rápido (sin bono arbitrario por nombre)
+    const fastStops = app.estimateBusRideMinutes(10800, 10);
+    const localStops = app.estimateBusRideMinutes(10800, 42);
+    assert.ok(fastStops < localStops, `10 paradas (${fastStops}m) debe ser más rápido que 42 paradas (${localStops}m)`);
+});
+
+test('syncRouteDurationWithTiming: descuenta espera duplicada cuando caminás 10 min y el bondi llega en 10 min, y usa HI/DI del GTFS', () => {
+    const app = loadScripts(['js/shared/utils.js', 'js/features/directions.js'], {});
+    const route = {
+        type: 'bus',
+        durationMin: 60,
+        legs: [
+            { mode: 'walk', durationMin: 10, distanceMeters: 780 },
+            { mode: 'bus', lineName: 'Línea 60W', durationMin: 35, rideMinByService: { HI: 34, SI: 29, DI: 28 } },
+            { mode: 'walk', durationMin: 7, distanceMeters: 540 }
+        ]
+    };
+    // Lunes 20:50 AR (HI): caminás 10 min y el bondi pasa en 10 min => espera 0 min -> 10 + 34 + 7 = 51 min
+    const mondayMs = Date.UTC(2026, 4, 4, 23, 50, 0);
+    const timingMon = { status: 'leave-now', walkToStopMin: 10, catchableArrivalMin: 10, nextArrivalMin: 10, leaveInMin: 0 };
+    const durMon = app.syncRouteDurationWithTiming(route, timingMon, mondayMs);
+    assert.equal(durMon, 51);
+    assert.equal(timingMon.waitAtStopMin, 0);
+    assert.ok(timingMon.arriveAtText, 'calcula hora estimada de llegada');
+
+    // Domingo 14:00 AR (DI): usa rideMinByService.DI (28 min) -> 10 + 28 + 7 = 45 min
+    const sundayMs = Date.UTC(2026, 4, 3, 17, 0, 0);
+    const timingSun = { status: 'leave-later', walkToStopMin: 10, catchableArrivalMin: 16, nextArrivalMin: 16, leaveInMin: 6 };
+    const durSun = app.syncRouteDurationWithTiming(route, timingSun, sundayMs);
+    assert.equal(durSun, 45);
+    assert.equal(timingSun.waitAtStopMin, 0);
+
+    // Ya en la parada (walk 0) esperando 6 min -> 0 + 6 + 34 + 7 = 47 min
+    const atStopRoute = {
+        type: 'bus',
+        durationMin: 40,
+        legs: [
+            { mode: 'bus', lineName: 'Línea 60W', durationMin: 34 },
+            { mode: 'walk', durationMin: 7, distanceMeters: 540 }
+        ]
+    };
+    const timingAtStop = { status: 'at-stop', walkToStopMin: 0, nextArrivalMin: 6, catchableArrivalMin: 6, leaveInMin: 0 };
+    assert.equal(app.syncRouteDurationWithTiming(atStopRoute, timingAtStop, mondayMs), 47);
+});
+
+test('selectDirectionsBusBranch: aislar ramal 60W actualiza tiempos, horarios, mapa y filtra GPS solo a 60W; volver a Todos restaura', () => {
+    const mockElements = new Map();
+    const makeEl = id => {
+        const el = {
+            id,
+            hidden: false,
+            innerHTML: '',
+            textContent: '',
+            value: '',
+            dataset: {},
+            style: {},
+            classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+            setAttribute() {},
+            addEventListener() {},
+            querySelector() { return null; },
+            querySelectorAll() { return []; }
+        };
+        mockElements.set(id, el);
+        return el;
+    };
+    ['search', 'directions-results', 'directions-camera-bar', 'directions-camera-buses', 'directions-camera-alighting'].forEach(makeEl);
+
+    const nowTs = Math.floor(Date.now() / 1000);
+    const busVehicles = [
+        { id: 'vW', route_short_name: '60W', direction: 0, latitude: -34.5605, longitude: -58.4565, speed: 6, timestamp: nowTs, trip_headsign: 'Rápido - IDA' },
+        { id: 'vS', route_short_name: '60S', direction: 0, latitude: -34.5600, longitude: -58.4570, speed: 5, timestamp: nowTs, trip_headsign: 'a Escobar' },
+        { id: 'vPlain', route_short_name: '60', direction: 0, latitude: -34.5602, longitude: -58.4568, speed: 5, timestamp: nowTs, trip_headsign: 'a Escobar' }
+    ];
+
+    const ctx = loadScripts(['js/shared/utils.js', 'js/features/markers-bus-overlay.js', 'js/features/markers-ui.js', 'js/features/markers.js', 'js/features/directions.js'], {
+        document: {
+            getElementById: id => mockElements.get(id) || null,
+            querySelectorAll: () => [],
+            querySelector: () => null,
+            addEventListener() {},
+            body: { dataset: {}, classList: { toggle() {} } }
+        },
+        cache: { bus: busVehicles },
+        activeTypes: { bus: true, subte: false, train: false, bike: false },
+        map: {
+            getZoom: () => 15,
+            getBounds: () => ({ contains: () => true }),
+            fitBounds() {},
+            on() {},
+            off() {},
+            addLayer() {},
+            removeLayer() {}
+        },
+        L: {
+            latLngBounds: pts => ({ pts }),
+            layerGroup: () => ({ addTo() { return this; }, clearLayers() {}, addLayer() {} }),
+            polyline: () => ({ addTo() { return this; }, bindTooltip() { return this; } }),
+            circleMarker: () => ({ addTo() { return this; }, bindTooltip() { return this; } }),
+            marker: () => ({ addTo() { return this; }, bindTooltip() { return this; }, on() { return this; } }),
+            divIcon: opts => opts
+        }
+    });
+
+    const schedW = { offsetSec: 300, windows: { HI: [[0, 86400, 480]] } };
+    const schedS = { offsetSec: 600, windows: { HI: [[0, 86400, 1800]] } };
+    const multiRoute = {
+        id: 'bus-60-multi',
+        type: 'bus',
+        title: 'Línea 60 · Est. Escobar · Maschwitz',
+        durationMin: 60,
+        distanceMeters: 11800,
+        summaryPills: [
+            { icon: '🚶', text: '10m', color: '#64748b' },
+            { icon: '🚌', text: 'Línea 60', color: '#f59e0b' },
+            { icon: '🚶', text: '7m', color: '#64748b' }
+        ],
+        steps: [{ icon: '🚌', text: 'Tomar Línea 60' }],
+        legs: [
+            { mode: 'walk', durationMin: 10, distanceMeters: 780, coords: [[-34.565, -58.474], [-34.5574, -58.4602]] },
+            {
+                mode: 'bus',
+                lineName: 'Línea 60S',
+                displayLineName: 'Línea 60',
+                color: '#f59e0b',
+                durationMin: 48,
+                distanceMeters: 10500,
+                directionId: 0,
+                headsign: 'a Escobar',
+                fromName: '2647 CABILDO AV.',
+                toName: 'PARANA 3919',
+                coords: [[-34.5574, -58.4602], [-34.5080, -58.5260]],
+                approachCoords: [[-34.564, -58.452], [-34.560, -58.457], [-34.5574, -58.4602]],
+                stops: [
+                    { name: '2647 CABILDO AV.', lat: -34.5574, lon: -58.4602, role: 'board' },
+                    { name: 'PARANA 3919', lat: -34.5080, lon: -58.5260, role: 'alight' }
+                ],
+                schedule: schedS,
+                validBranches: [
+                    { line: '60W', branch: 'W', destination: 'Est. Escobar', serviceType: 'Rápido', via: 'x Autopista', busMinutes: 31, stopsCount: 16, distanceMeters: 10500, boardStop: '2647 CABILDO AV.', alightStop: 'PARANA 3919', sameStop: true, schedule: schedW },
+                    { line: '60S', branch: 'S', destination: 'Escobar', busMinutes: 48, stopsCount: 16, distanceMeters: 10500, boardStop: '2647 CABILDO AV.', alightStop: 'PARANA 3919', sameStop: true, schedule: schedS }
+                ]
+            },
+            { mode: 'walk', durationMin: 7, distanceMeters: 540, coords: [[-34.5080, -58.5260], [-34.5078, -58.5273]] }
+        ]
+    };
+
+    ctx.directionsState.isOpen = true;
+    ctx.directionsState.origin = { lat: -34.565, lon: -58.474, label: 'Roosevelt 3088' };
+    ctx.directionsState.destination = { lat: -34.5078, lon: -58.5273, label: 'Paraná 3745' };
+    ctx.directionsState.routes = [multiRoute];
+    ctx.directionsState.selectedRouteIndex = 0;
+    let renderMarkersCalls = 0;
+    ctx.renderMarkers = () => { renderMarkersCalls += 1; };
+
+    // 1. Aislar 60W Rápido
+    assert.equal(ctx.selectDirectionsBusBranch(0, '60W'), true);
+    assert.ok(renderMarkersCalls >= 1, 'vuelve a renderizar marcadores al aislar ramal');
+    const busLegAfter = multiRoute.legs[1];
+    assert.equal(busLegAfter.selectedBranch, '60W');
+    assert.equal(busLegAfter.lineName, 'Línea 60W');
+    assert.equal(busLegAfter.durationMin, 31);
+    assert.deepEqual(busLegAfter.schedule, schedW);
+
+    // 2. Filtro de mapa y GPS deja pasar SOLO 60W (oculta 60S y el 60 sin letra)
+    const activeTransit = ctx.getActiveRouteTransitIds(multiRoute, [multiRoute]);
+    assert.deepEqual([...activeTransit.busLineBranches.get('60')], ['W']);
+    assert.equal(activeTransit.exactBranchOnlyLines.has('60'), true);
+    assert.equal(ctx.matchesDirectionsActiveBus(busVehicles[0], activeTransit), true, '60W debe mostrarse');
+    assert.equal(ctx.matchesDirectionsActiveBus(busVehicles[1], activeTransit), false, '60S debe ocultarse');
+    assert.equal(ctx.matchesDirectionsActiveBus(busVehicles[2], activeTransit), false, '60 sin ramal debe ocultarse al fijar 60W');
+
+    const arrivalsOnlyW = ctx.getBusLegArrivals(busLegAfter, nowTs);
+    assert.equal(arrivalsOnlyW.length, 1);
+    assert.equal(arrivalsOnlyW[0].vehicleKey, 'vW');
+
+    // 3. El HTML muestra el selector con 60W seleccionado y badge "Solo 60W en mapa"
+    const html = mockElements.get('directions-results').innerHTML;
+    assert.match(html, /Solo 60W en mapa/);
+    assert.match(html, /data-action="directions-select-branch"/);
+
+    // 4. Volver a "all" restaura ambos ramales (60W y 60S)
+    assert.equal(ctx.selectDirectionsBusBranch(0, 'all'), true);
+    assert.equal(multiRoute.legs[1].selectedBranch, undefined);
+    assert.equal(multiRoute.legs[1].validBranches.length, 2);
+});
+
+test('favoritos de viaje guardan ramal específico (60W) y detectLiveBusBranchSchemaMismatch resguarda GPS cuando GCBA renumera letras', () => {
+    const app = loadScripts(['js/shared/utils.js', 'js/features/favorites.js', 'js/features/directions.js'], {});
+    const origin = { lat: -34.5646, lon: -58.4744, label: 'Roosevelt 3088' };
+    const dest = { lat: -34.5078, lon: -58.5273, label: 'Paraná 3745' };
+    const branchMeta = { line: '60W', lineBase: '60', destination: 'Est. Escobar', serviceType: 'Rápido', serviceTier: 'fast' };
+
+    const target = app.getTripFavoriteTarget(origin, dest, 20, branchMeta);
+    assert.ok(target);
+    assert.match(target.id, /_60W$/);
+    assert.match(target.label, /60W Rápido/);
+    const sanitized = app.sanitizeFavorite(target);
+    assert.equal(sanitized?.preferredBranch?.line, '60W');
+    assert.equal(sanitized?.preferredBranch?.serviceType, 'Rápido');
+    assert.match(app.getTripFavoriteInfo(sanitized), /Solo 60W/);
+
+    // Si el feed en vivo tiene 60A..60H (sin 60W ni 60V), detecta renumeración de GCBA
+    const renamedFleet = [
+        { route_short_name: '60A' },
+        { route_short_name: '60D' },
+        { route_short_name: '60H' }
+    ];
+    assert.equal(app.detectLiveBusBranchSchemaMismatch(renamedFleet, '60', new Set(['W', 'V'])), true);
+    // Si el feed en vivo sí reporta 60W, mantiene filtrado estricto
+    assert.equal(app.detectLiveBusBranchSchemaMismatch([...renamedFleet, { route_short_name: '60W' }], '60', new Set(['W', 'V'])), false);
 });

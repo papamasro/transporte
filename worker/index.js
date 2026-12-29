@@ -39,6 +39,8 @@ const BUS_ROUTE_ORIGIN_STOP_LIMIT = 90;
 const BUS_ROUTE_DESTINATION_STOP_LIMIT = 90;
 const BUS_FINAL_WALK_MAX_METERS = 500;
 const BUS_DIRECT_MAX_LINES = 4;
+const BUS_DIRECT_MAX_ROUTES = 8;
+const BUS_MAX_BRANCHES_PER_LINE = 12;
 
 // Tiempos en segundos. ttl = fresco; swr = se sirve vencido mientras se refresca en segundo
 // plano; sie = se sirve vencido si el upstream falla.
@@ -1401,7 +1403,7 @@ async function handlePlanificarColectivo(request, url, env, ctx, cors) {
     syncMemoVersion(version);
 
     return serveCached(request, ctx, cors, {
-        key: `gtfs:${version}:bus-route-v18:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
+        key: `gtfs:${version}:bus-route-v20:${originKey.lat},${originKey.lon}:${destinationKey.lat},${destinationKey.lon}:w${maxWalkMeters}`,
         policy: POLICY.gtfsRoute,
         load: () => loadBusRouteOptions(request, ctx, db, version, origin, destination, maxWalkMeters),
     });
@@ -1842,7 +1844,7 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                     const walkFromStopMeters = Math.round(alightStop.distance * 1.25);
                     const walkToStopMinutes = Math.ceil(walkToStopMeters / 80);
                     const walkFromStopMinutes = Math.ceil(walkFromStopMeters / 80);
-                    const busMinutes = Math.max(3, Math.round(estimatedBusDistance / 220));
+                    const busMinutes = estimateBusRideByStopsAndDistance(estimatedBusDistance, null);
                     const estimatedDuration = walkToStopMinutes + 5 + busMinutes + walkFromStopMinutes;
                     const softPenalty = isSoft ? ((totalAirWalk - maxWalkMeters) / 100) * 2.5 : 0;
                     const rankingScore = estimatedDuration + ((walkToStopMeters + walkFromStopMeters) / 100) * 1.2 + softPenalty;
@@ -1951,6 +1953,7 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                         rankingScore: item.rankingScore,
                         totalAirWalk: item.totalAirWalk,
                         directionId: dirId,
+                        candidate,
                     });
                 }
                 if (!item.softWalk || !hasStrictMatches) {
@@ -1967,6 +1970,9 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                 const rawBranches = [...(branchesByBaseLine.get(baseKey)?.values() || [])]
                     .filter(b => winnerDir === null || b.directionId === null || b.directionId === winnerDir);
                 rawBranches.sort((a, b) => {
+                    const aFast = a.serviceType ? 0 : 1;
+                    const bFast = b.serviceType ? 0 : 1;
+                    if (aFast !== bFast) return aFast - bFast;
                     const aSame = a.boardStopId === winnerStopId ? 0 : 1;
                     const bSame = b.boardStopId === winnerStopId ? 0 : 1;
                     if (aSame !== bSame) return aSame - bSame;
@@ -1977,7 +1983,8 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
                     if (destCmp !== 0) return destCmp;
                     return (a.serviceType || '').localeCompare(b.serviceType || '', 'es');
                 });
-                winner.validBranches = rawBranches.map(b => ({
+                winner._branchEntries = rawBranches.slice(0, BUS_MAX_BRANCHES_PER_LINE);
+                winner.validBranches = winner._branchEntries.map(b => ({
                     line: b.line,
                     branch: b.branch,
                     destination: b.destination,
@@ -2007,12 +2014,24 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
     const shortlisted = [...bestByBaseLine.values()]
         .sort((a, b) => a.rankingScore - b.rankingScore || a.totalAirWalk - b.totalAirWalk)
         .slice(0, BUS_DIRECT_MAX_LINES);
-    const winningTripIds = shortlisted.map(item => resolveCanonicalTripId(item.boarding.shape_id, item.tripId));
-    const winningShapeIds = shortlisted.map(item => item.boarding.shape_id);
+    const tripIdsToLoad = new Set();
+    const shapeIdsToLoad = new Set();
+    for (const item of shortlisted) {
+        const entries = Array.isArray(item._branchEntries) && item._branchEntries.length > 0
+            ? item._branchEntries
+            : [{ candidate: item }];
+        for (const entry of entries) {
+            const c = entry.candidate || item;
+            tripIdsToLoad.add(resolveCanonicalTripId(c.boarding.shape_id, c.tripId));
+            if (c.boarding.shape_id !== null && c.boarding.shape_id !== undefined) {
+                shapeIdsToLoad.add(c.boarding.shape_id);
+            }
+        }
+    }
     const [tripStops, shapes, schedules] = await Promise.all([
-        loadStopsForTrips(db, stats, winningTripIds),
-        loadShapes(db, stats, winningShapeIds),
-        loadShapeSchedules(db, stats, winningShapeIds),
+        loadStopsForTrips(db, stats, [...tripIdsToLoad]),
+        loadShapes(db, stats, [...shapeIdsToLoad]),
+        loadShapeSchedules(db, stats, [...shapeIdsToLoad]),
     ]);
     const stopsByTripId = new Map();
     for (const stop of tripStops) {
@@ -2021,16 +2040,108 @@ async function findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters
         stopsByTripId.get(tripId).push(stop);
     }
 
-    const routes = shortlisted
-        .map(item => {
-            const lookupId = resolveCanonicalTripId(item.boarding.shape_id, item.tripId);
-            return buildBusRouteOption({
-                ...item,
-                tripStops: stopsByTripId.get(lookupId) || stopsByTripId.get(item.tripId) || [],
+    const routes = [];
+    for (const item of shortlisted) {
+        const entries = Array.isArray(item._branchEntries) && item._branchEntries.length > 0
+            ? item._branchEntries
+            : [{
+                line: formatBusShortName(item.boarding.route_short_name),
+                branch: extractBusBranchCode(item.boarding.route_short_name),
+                headsign: fixMojibake(item.boarding.trip_headsign || ''),
+                destination: '',
+                serviceType: '',
+                via: '',
+                boardStopId: String(item.boardStop.stop_id),
+                boardStop: item.boardStop.name || item.boardStop.stop_name || '',
+                alightStop: item.alightStop.name || item.alightStop.stop_name || '',
+                walkToStopMeters: item.walkToStopMeters,
+                walkFromStopMeters: item.walkFromStopMeters,
+                directionId: parseDirectionId(item.boarding.direction_id),
+                candidate: item,
+            }];
+
+        const evaluated = entries.map(entry => {
+            const c = entry.candidate || item;
+            const lookupId = resolveCanonicalTripId(c.boarding.shape_id, c.tripId);
+            const cTripStops = stopsByTripId.get(lookupId) || stopsByTripId.get(c.tripId) || [];
+            const cShape = shapes.get(String(c.boarding.shape_id)) || [];
+            const cSchedule = schedules?.get(String(c.boarding.shape_id)) || null;
+            const metrics = evaluateBusBranchMetrics(c, cTripStops, cShape, cSchedule);
+            return { entry, candidate: c, tripStops: cTripStops, metrics };
+        });
+
+        evaluated.sort((a, b) =>
+            a.metrics.totalDuration - b.metrics.totalDuration
+            || (a.candidate.walkToStopMeters + a.candidate.walkFromStopMeters) - (b.candidate.walkToStopMeters + b.candidate.walkFromStopMeters)
+            || (a.entry.destination || '').localeCompare(b.entry.destination || '', 'es')
+        );
+
+        const fastGroup = evaluated.filter(e => Boolean(e.entry.serviceType));
+        const commonGroup = evaluated.filter(e => !e.entry.serviceType);
+        const tierGroups = (fastGroup.length > 0 && commonGroup.length > 0)
+            ? [
+                { tier: 'fast', items: fastGroup },
+                { tier: 'common', items: commonGroup },
+            ]
+            : [{ tier: fastGroup.length > 0 ? 'fast' : 'common', items: evaluated }];
+
+        for (const { tier, items: groupItems } of tierGroups) {
+            const primary = groupItems[0];
+            const primaryBoardId = String(primary.candidate.boardStop.stop_id);
+            const primaryAlightId = String(primary.candidate.alightStop.stop_id);
+            const primaryDist = primary.metrics.busDistance;
+            const primaryStopsCount = primary.metrics.stopsCount;
+            const richBranches = groupItems.map(({ entry, candidate: c, metrics }) => {
+                const sameBoard = String(c.boardStop.stop_id) === primaryBoardId;
+                const sameAlight = String(c.alightStop.stop_id) === primaryAlightId;
+                const diffGeometry = !sameBoard || !sameAlight
+                    || Math.abs(metrics.busDistance - primaryDist) > 250
+                    || Math.abs(metrics.stopsCount - primaryStopsCount) >= 3;
+                return {
+                    line: entry.line,
+                    branch: entry.branch,
+                    destination: entry.destination,
+                    ...(entry.serviceType ? { serviceType: entry.serviceType } : {}),
+                    ...(entry.via ? { via: entry.via } : {}),
+                    ...(entry.headsign ? { headsign: entry.headsign } : {}),
+                    boardStop: entry.boardStop,
+                    boardLat: Number(c.boardStop.lat),
+                    boardLon: Number(c.boardStop.lon),
+                    alightStop: entry.alightStop,
+                    alightLat: Number(c.alightStop.lat),
+                    alightLon: Number(c.alightStop.lon),
+                    walkToStopMeters: c.walkToStopMeters,
+                    walkToStopMinutes: c.walkToStopMinutes,
+                    walkFromStopMeters: c.walkFromStopMeters,
+                    walkFromStopMinutes: c.walkFromStopMinutes,
+                    busMinutes: metrics.busMinutes,
+                    durationMin: metrics.totalDuration,
+                    stopsCount: metrics.stopsCount,
+                    distanceMeters: Math.round(metrics.busDistance),
+                    timeSource: metrics.timeSource,
+                    ...(metrics.rideMinByService ? { rideMinByService: metrics.rideMinByService } : {}),
+                    ...(metrics.schedule ? { schedule: metrics.schedule } : {}),
+                    ...(entry.directionId !== null ? { directionId: entry.directionId } : {}),
+                    sameStop: sameBoard,
+                    ...(diffGeometry ? {
+                        coords: downsampleCoords(metrics.busCoords, 80),
+                        approachCoords: downsampleCoords(metrics.approachCoords, 60),
+                        stops: metrics.stops,
+                    } : {}),
+                };
+            });
+
+            const built = buildBusRouteOption({
+                ...primary.candidate,
+                tripStops: primary.tripStops,
+                validBranches: richBranches,
+                serviceTier: tier,
+                precomputedMetrics: primary.metrics,
             }, shapes, origin, destination, schedules);
-        })
-        .filter(Boolean);
-    return { routes: dedupeBusRoutes(routes), ...scanContext };
+            if (built) routes.push(built);
+        }
+    }
+    return { routes: dedupeBusRoutes(routes).slice(0, BUS_DIRECT_MAX_ROUTES), ...scanContext };
 }
 
 // Elige hasta `limit` pares (trip, parada más cercana) diversificando por línea base y sentido
@@ -2136,7 +2247,7 @@ async function loadBusRouteOptions(request, ctx, db, version, origin, destinatio
     const direct = await findDirectBusRoutes(db, stats, origin, destination, maxWalkMeters);
     const directRoutes = direct.routes;
     if (directRoutes.length >= 2 || (directRoutes.length === 1 && directRoutes[0].durationMin < 65)) {
-        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_ROUTES), estimated: true }, 200, stats);
     }
 
     // Solo al calcular transbordos (hasta 120 trips) conviene precargar route_catalog (~2.095 filas, 1x por isolate)
@@ -2180,13 +2291,13 @@ async function loadBusRouteOptions(request, ctx, db, version, origin, destinatio
     } else {
         [originStops, destinationStops] = await findNearbyBusStopsForRoute(db, stats, origin, destination, maxWalkMeters);
         if (!originStops.length || !destinationStops.length) {
-            return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+            return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_ROUTES), estimated: true }, 200, stats);
         }
         boardRowList = await queryStopTripsForTransfer(db, stats, originStops.map(stop => String(stop.stop_id)));
     }
 
     if (!originStops.length || !destinationStops.length) {
-        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_ROUTES), estimated: true }, 200, stats);
     }
 
     const originStopById = new Map(originStops.map(stop => [String(stop.stop_id), stop]));
@@ -2194,7 +2305,7 @@ async function loadBusRouteOptions(request, ctx, db, version, origin, destinatio
         .map(({ row, stop }) => ({ boarding: row, boardStop: stop }));
     const tripIds = [...new Set(primaryBoardings.map(item => String(item.boarding.trip_id)).filter(Boolean))];
     if (!tripIds.length) {
-        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_LINES), estimated: true }, 200, stats);
+        return jsonEntry({ routes: directRoutes.slice(0, BUS_DIRECT_MAX_ROUTES), estimated: true }, 200, stats);
     }
 
     const tripStops = await loadStopsForTrips(db, stats, tripIds);
@@ -2222,7 +2333,7 @@ async function loadBusRouteOptions(request, ctx, db, version, origin, destinatio
             return !bases.some(b => directBaseLines.has(b));
         });
     return jsonEntry({
-        routes: dedupeBusRoutes([...directRoutes, ...usefulTransfers]).slice(0, 6),
+        routes: dedupeBusRoutes([...directRoutes, ...usefulTransfers]).slice(0, BUS_DIRECT_MAX_ROUTES),
         estimated: true,
     }, 200, stats);
 }
@@ -2241,7 +2352,7 @@ function dedupeBusRoutes(routes) {
         || walkMeters(a) - walkMeters(b)
         || a.durationMin - b.durationMin)) {
         const lineNames = route.legs.filter(leg => leg.mode === 'bus').map(leg => leg.lineName);
-        const routeKey = `${lineNames.join('|')}|${route.legs.map(leg => leg.toName).join('|')}`;
+        const routeKey = `${lineNames.join('|')}|${route.serviceTier || ''}|${route.legs.map(leg => leg.toName).join('|')}`;
         if (seenRoutes.has(routeKey)) continue;
         seenRoutes.add(routeKey);
         uniqueRoutes.push(route);
@@ -2431,8 +2542,40 @@ function buildBusTransferRouteOption(option, shapes, origin, destination, schedu
     const walkToMinutes = Math.ceil(walkToMeters / 80);
     const walkTransferMinutes = walkTransferMeters >= 30 ? Math.max(1, Math.ceil(walkTransferMeters / 80)) : 0;
     const walkFromMinutes = Math.ceil(walkFromMeters / 80);
-    const firstMinutes = Math.max(3, Math.round(firstDistance / 220));
-    const secondMinutes = Math.max(3, Math.round(secondDistance / 220));
+    const firstStops = option.firstTripStops
+        .filter(stop => stop.stop_sequence >= option.boarding.stop_sequence
+            && stop.stop_sequence <= transferAlight.stop_sequence)
+        .map(stop => ({
+            name: stop.name, lat: stop.lat, lon: stop.lon,
+            role: String(stop.stop_id) === String(option.boarding.stop_id) ? 'board'
+                : String(stop.stop_id) === String(transferAlight.stop_id) ? 'alight' : undefined,
+        }));
+    const secondStops = option.secondStops
+        .filter(stop => stop.stop_sequence >= option.secondBoarding.stop_sequence
+            && stop.stop_sequence <= option.alightStop.stop_sequence)
+        .map(stop => ({
+            name: stop.name, lat: stop.lat, lon: stop.lon,
+            role: String(stop.stop_id) === String(option.secondBoarding.stop_id) ? 'board'
+                : String(stop.stop_id) === String(option.alightStop.stop_id) ? 'alight' : undefined,
+        }));
+    const firstTiming = computeBusRideTiming(
+        schedules?.get(String(option.boarding.shape_id)),
+        option.firstTripStops,
+        option.boarding,
+        transferAlight,
+        firstDistance,
+        Math.max(1, firstStops.length - 1)
+    );
+    const secondTiming = computeBusRideTiming(
+        schedules?.get(String(option.secondBoarding.shape_id)),
+        option.secondStops,
+        option.secondBoarding,
+        option.alightStop,
+        secondDistance,
+        Math.max(1, secondStops.length - 1)
+    );
+    const firstMinutes = firstTiming.busMinutes;
+    const secondMinutes = secondTiming.busMinutes;
     const linePair = `Línea ${firstLine} + Línea ${secondLine}`;
     const legs = [];
     const steps = [];
@@ -2458,19 +2601,14 @@ function buildBusTransferRouteOption(option, shapes, origin, destination, schedu
     );
     legs.push({
         mode: 'bus', lineName: `Línea ${firstLine}`, durationMin: firstMinutes,
+        ...(firstTiming.rideMinByService ? { rideMinByService: firstTiming.rideMinByService } : {}),
+        timeSource: firstTiming.timeSource,
         distanceMeters: firstDistance, headsign: fixMojibake(option.boarding.trip_headsign || ''),
         ...(firstDirectionId !== null ? { directionId: firstDirectionId } : {}),
         ...(firstApproachCoords.length >= 2 ? { approachCoords: firstApproachCoords } : {}),
         ...(firstSchedule ? { schedule: firstSchedule } : {}),
         fromName: option.boardStop.name, toName: transferName, coords: firstCoords,
-        stops: option.firstTripStops
-            .filter(stop => stop.stop_sequence >= option.boarding.stop_sequence
-                && stop.stop_sequence <= transferAlight.stop_sequence)
-            .map(stop => ({
-                name: stop.name, lat: stop.lat, lon: stop.lon,
-                role: String(stop.stop_id) === String(option.boarding.stop_id) ? 'board'
-                    : String(stop.stop_id) === String(transferAlight.stop_id) ? 'alight' : undefined,
-            })),
+        stops: firstStops,
     });
     steps.push({ icon: '🚌', text: `Tomar Línea ${firstLine} en ${option.boardStop.name} y bajar en ${transferName} (~${firstMinutes} min)` });
     summaryPills.push({ icon: '🚌', text: `Línea ${firstLine}`, color: '#f59e0b' });
@@ -2494,19 +2632,14 @@ function buildBusTransferRouteOption(option, shapes, origin, destination, schedu
     );
     legs.push({
         mode: 'bus', lineName: `Línea ${secondLine}`, durationMin: secondMinutes,
+        ...(secondTiming.rideMinByService ? { rideMinByService: secondTiming.rideMinByService } : {}),
+        timeSource: secondTiming.timeSource,
         distanceMeters: secondDistance, headsign: fixMojibake(option.secondBoarding.trip_headsign || ''),
         ...(secondDirectionId !== null ? { directionId: secondDirectionId } : {}),
         ...(secondApproachCoords.length >= 2 ? { approachCoords: secondApproachCoords } : {}),
         ...(secondSchedule ? { schedule: secondSchedule } : {}),
         fromName: transferBoardName, toName: option.alightStop.name, coords: secondCoords,
-        stops: option.secondStops
-            .filter(stop => stop.stop_sequence >= option.secondBoarding.stop_sequence
-                && stop.stop_sequence <= option.alightStop.stop_sequence)
-            .map(stop => ({
-                name: stop.name, lat: stop.lat, lon: stop.lon,
-                role: String(stop.stop_id) === String(option.secondBoarding.stop_id) ? 'board'
-                    : String(stop.stop_id) === String(option.alightStop.stop_id) ? 'alight' : undefined,
-            })),
+        stops: secondStops,
     });
     steps.push({ icon: '🔁', text: `En ${transferBoardName}, combinar con Línea ${secondLine} hacia ${option.alightStop.name}` });
     summaryPills.push({ icon: '🚌', text: `Línea ${secondLine}`, color: '#f59e0b' });
@@ -2676,16 +2809,22 @@ async function loadStopsForTrips(db, stats, tripIds) {
     return allStops;
 }
 
-function buildBusRouteOption(option, shapes, origin, destination, schedules = null) {
+function downsampleCoords(coords, maxPoints = 80) {
+    if (!Array.isArray(coords) || coords.length <= maxPoints) return coords;
+    const step = (coords.length - 1) / (maxPoints - 1);
+    const out = [];
+    for (let i = 0; i < maxPoints - 1; i += 1) {
+        out.push(coords[Math.round(i * step)]);
+    }
+    out.push(coords[coords.length - 1]);
+    return out;
+}
+
+function evaluateBusBranchMetrics(option, tripStops, shape, shapeSchedule) {
     const {
-        boarding, boardStop, alightStop, tripStops,
-        estimatedBusDistance, walkToStopMeters, walkFromStopMeters,
-        walkToStopMinutes, walkFromStopMinutes, validBranches,
+        boarding, boardStop, alightStop,
+        estimatedBusDistance, walkToStopMinutes, walkFromStopMinutes,
     } = option;
-    const line = formatBusShortName(boarding.route_short_name);
-    const baseLine = baseBusLineKey(line);
-    const headsign = fixMojibake(boarding.trip_headsign || '');
-    const shape = shapes.get(String(boarding.shape_id)) || [];
     const startIndex = nearestShapePointIndex(shape, boardStop);
     const endIndex = nearestShapePointIndex(shape, alightStop);
     const shapeSegment = startIndex >= 0 && endIndex > startIndex
@@ -2698,15 +2837,65 @@ function buildBusRouteOption(option, shapes, origin, destination, schedules = nu
     ];
     const busDistance = shapeSegment.length > 1
         ? pathLengthMeters(busCoords)
-        : Math.round(estimatedBusDistance);
-    const busMinutes = Math.max(3, Math.round(busDistance / 220));
+        : Math.round(estimatedBusDistance || Math.max(distanceMeters(boardStop, alightStop) * 1.3, 300));
+    const stops = (tripStops || [])
+        .filter(stop => stop.stop_sequence >= boarding.stop_sequence && stop.stop_sequence <= alightStop.stop_sequence)
+        .map(stop => ({
+            name: stop.name,
+            lat: stop.lat,
+            lon: stop.lon,
+            role: String(stop.stop_id) === String(boarding.stop_id) ? 'board'
+                : String(stop.stop_id) === String(alightStop.stop_id) ? 'alight' : undefined,
+        }));
+    const stopsCount = Math.max(1, stops.length - 1);
+    const rideTiming = computeBusRideTiming(shapeSchedule, tripStops, boarding, alightStop, busDistance, stopsCount);
+    const busMinutes = rideTiming.busMinutes;
     const totalDuration = walkToStopMinutes + 5 + busMinutes + walkFromStopMinutes;
+    const approachCoords = buildBusApproachCoords(shape, startIndex, boardStop);
+    const schedule = buildLegSchedule(shapeSchedule, tripStops, boarding.stop_id, boarding.stop_sequence);
+    return {
+        startIndex,
+        endIndex,
+        busCoords,
+        busDistance,
+        stops,
+        stopsCount,
+        busMinutes,
+        rideMinByService: rideTiming.rideMinByService,
+        timeSource: rideTiming.timeSource,
+        totalDuration,
+        approachCoords,
+        schedule,
+    };
+}
+
+function buildBusRouteOption(option, shapes, origin, destination, schedules = null) {
+    const {
+        boarding, boardStop, alightStop, tripStops,
+        walkToStopMeters, walkFromStopMeters,
+        walkToStopMinutes, walkFromStopMinutes, validBranches,
+        serviceTier = '',
+        precomputedMetrics = null,
+    } = option;
+    const line = formatBusShortName(boarding.route_short_name);
+    const baseLine = baseBusLineKey(line);
+    const headsign = fixMojibake(boarding.trip_headsign || '');
+    const shape = shapes.get(String(boarding.shape_id)) || [];
+    const shapeSchedule = schedules?.get(String(boarding.shape_id)) || null;
+    const metrics = precomputedMetrics || evaluateBusBranchMetrics(option, tripStops, shape, shapeSchedule);
+    const {
+        busCoords, busDistance, stops, stopsCount,
+        busMinutes, rideMinByService, timeSource,
+        totalDuration, approachCoords, schedule: busSchedule,
+    } = metrics;
     const boardingName = boardStop.name || boardStop.stop_name || 'Parada de ascenso';
     const alightingName = alightStop.name || alightStop.stop_name || 'Parada de descenso';
     const lineName = `Línea ${line}`;
-    const displayLineName = baseLine ? `Línea ${baseLine}` : lineName;
     const branchList = Array.isArray(validBranches) && validBranches.length > 0 ? validBranches : null;
     const hasMultipleBranches = Boolean(branchList && branchList.length > 1);
+    const displayLineName = (!hasMultipleBranches && serviceTier === 'fast')
+        ? lineName
+        : (baseLine ? `Línea ${baseLine}` : lineName);
     const sameStopBranches = hasMultipleBranches ? branchList.filter(b => b.sameStop) : [];
     const otherStopBranches = hasMultipleBranches ? branchList.filter(b => !b.sameStop) : [];
     const directionId = parseDirectionId(boarding.direction_id);
@@ -2722,15 +2911,6 @@ function buildBusRouteOption(option, shapes, origin, destination, schedules = nu
         via: primaryParsed.via,
     }]);
     const color = '#f59e0b';
-    const stops = tripStops
-        .filter(stop => stop.stop_sequence >= boarding.stop_sequence && stop.stop_sequence <= alightStop.stop_sequence)
-        .map(stop => ({
-            name: stop.name,
-            lat: stop.lat,
-            lon: stop.lon,
-            role: String(stop.stop_id) === String(boarding.stop_id) ? 'board'
-                : String(stop.stop_id) === String(alightStop.stop_id) ? 'alight' : undefined,
-        }));
     const legs = [];
     const steps = [];
     const summaryPills = [];
@@ -2748,20 +2928,17 @@ function buildBusRouteOption(option, shapes, origin, destination, schedules = nu
         summaryPills.push({ icon: '🚶', text: `${walkToStopMinutes} min`, color: '#64748b' });
     }
 
-    const approachCoords = buildBusApproachCoords(shape, startIndex, boardStop);
-    const busSchedule = buildLegSchedule(
-        schedules?.get(String(boarding.shape_id)),
-        tripStops,
-        boarding.stop_id,
-        boarding.stop_sequence
-    );
     legs.push({
         mode: 'bus',
         lineName,
         displayLineName,
         color,
         durationMin: busMinutes,
-        distanceMeters: busDistance,
+        ...(rideMinByService ? { rideMinByService } : {}),
+        timeSource,
+        stopsCount,
+        ...(serviceTier ? { serviceTier } : {}),
+        distanceMeters: Math.round(busDistance),
         headsign,
         destination: primaryParsed.destination,
         ...(primaryParsed.serviceType ? { serviceType: primaryParsed.serviceType } : {}),
@@ -2841,18 +3018,19 @@ function buildBusRouteOption(option, shapes, origin, destination, schedules = nu
     }
 
     const route = {
-        id: `bus-${boarding.trip_id}-${boarding.stop_id}-${alightStop.stop_id}`,
+        id: `bus-${boarding.trip_id}-${boarding.stop_id}-${alightStop.stop_id}${serviceTier ? `-${serviceTier}` : ''}`,
         type: 'bus',
+        ...(serviceTier ? { serviceTier } : {}),
         ...(option.softWalk ? { softWalk: true } : {}),
         title: branchSummary.destinationSummary
             ? `${displayLineName} · ${branchSummary.destinationSummary}`
             : displayLineName,
         durationMin: totalDuration,
-        distanceMeters: walkToStopMeters + busDistance + walkFromStopMeters,
+        distanceMeters: walkToStopMeters + Math.round(busDistance) + walkFromStopMeters,
         summaryPills,
         legs,
         steps,
-        estimated: true,
+        estimated: timeSource !== 'gtfs',
     };
     return route;
 }
@@ -2861,6 +3039,114 @@ function parseDirectionId(value) {
     if (value === null || value === undefined || value === '') return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;
+}
+
+function getRealGtfsStopIndex(tripStops, stopId, stopSequence) {
+    if (!Array.isArray(tripStops) || tripStops.length === 0) {
+        return { realIdx: -1, realCount: 0, isVirtual: false };
+    }
+    const sid = String(stopId ?? '');
+    if (sid.startsWith('vstop_')) {
+        return { realIdx: -1, realCount: 0, isVirtual: true };
+    }
+    const realStops = tripStops.filter(s => !String(s.stop_id ?? '').startsWith('vstop_'));
+    if (realStops.length === 0) {
+        return { realIdx: -1, realCount: 0, isVirtual: false };
+    }
+    const seq = Number(stopSequence);
+    let found = -1;
+    if (sid && Number.isFinite(seq)) {
+        found = realStops.findIndex(s => String(s.stop_id) === sid && Number(s.stop_sequence) === seq);
+    }
+    if (found < 0 && sid) {
+        found = realStops.findIndex(s => String(s.stop_id) === sid);
+    }
+    if (found < 0 && Number.isFinite(seq)) {
+        found = realStops.findIndex(s => Number(s.stop_sequence) === seq);
+    }
+    return { realIdx: found, realCount: realStops.length, isVirtual: false };
+}
+
+// Modelo físico de respaldo basado en distancia y cantidad real de paradas (sin bonos arbitrarios por nombre):
+// ~27 km/h de velocidad en marcha entre paradas + ~26 s por parada (frenado, ascenso/descenso, semáforos).
+function estimateBusRideByStopsAndDistance(distMeters, stopsCount = null) {
+    const d = Math.max(0, Number(distMeters) || 0);
+    if (Number.isFinite(Number(stopsCount)) && Number(stopsCount) >= 1) {
+        const movingSec = d / 7.5;
+        const dwellSec = Number(stopsCount) * 26;
+        const rawSec = movingSec + dwellSec;
+        const minSec = d > 0 ? (d / (42 * 1000 / 3600)) : 180;
+        const maxSec = d > 0 ? (d / (10 * 1000 / 3600)) : 180;
+        const clampedSec = Math.min(maxSec, Math.max(minSec, rawSec));
+        return Math.max(3, Math.round(clampedSec / 60));
+    }
+    const kmh = d <= 2000 ? 13.5 : (d >= 10000 ? 20 : 13.5 + ((d - 2000) / 8000) * 6.5);
+    return Math.max(3, Math.round(d / (kmh * 1000 / 60)));
+}
+
+function computeBusRideTiming(shapeSchedule, tripStops, boardStop, alightStop, busDistance, stopsCount) {
+    const fallbackMin = estimateBusRideByStopsAndDistance(busDistance, stopsCount);
+    const timepointsBySvc = shapeSchedule?.t && typeof shapeSchedule.t === 'object' ? shapeSchedule.t : null;
+    if (!timepointsBySvc || !Array.isArray(tripStops) || tripStops.length < 2) {
+        return { busMinutes: fallbackMin, rideMinByService: null, timeSource: 'stops-distance' };
+    }
+    const boardInfo = getRealGtfsStopIndex(tripStops, boardStop?.stop_id, boardStop?.stop_sequence);
+    const alightInfo = getRealGtfsStopIndex(tripStops, alightStop?.stop_id, alightStop?.stop_sequence);
+
+    // Si una punta es una parada virtual backfilleada (vstop_) fuera del rango de stop_times,
+    // aprovechar igualmente el tiempo real de GTFS en el subtramo real y estimar solo la cola virtual.
+    const realStops = tripStops.filter(s => !String(s.stop_id ?? '').startsWith('vstop_'));
+    let effBoardIdx = boardInfo.realIdx;
+    let effAlightIdx = alightInfo.realIdx;
+    let extraVirtualSec = 0;
+
+    if ((boardInfo.isVirtual || alightInfo.isVirtual) && realStops.length >= 2) {
+        const boardSeq = Number(boardStop?.stop_sequence);
+        const alightSeq = Number(alightStop?.stop_sequence);
+        const firstRealSeq = Number(realStops[0]?.stop_sequence);
+        const lastRealSeq = Number(realStops[realStops.length - 1]?.stop_sequence);
+        if (boardInfo.isVirtual && Number.isFinite(boardSeq) && Number.isFinite(firstRealSeq) && boardSeq < firstRealSeq) {
+            effBoardIdx = 0;
+            const headDist = distanceMeters(boardStop, realStops[0]) * 1.15;
+            const headStops = tripStops.filter(s => s.stop_sequence >= boardSeq && s.stop_sequence < firstRealSeq).length;
+            extraVirtualSec += estimateBusRideByStopsAndDistance(headDist, Math.max(1, headStops)) * 60;
+        }
+        if (alightInfo.isVirtual && Number.isFinite(alightSeq) && Number.isFinite(lastRealSeq) && alightSeq > lastRealSeq) {
+            effAlightIdx = realStops.length - 1;
+            const tailDist = distanceMeters(realStops[realStops.length - 1], alightStop) * 1.15;
+            const tailStops = tripStops.filter(s => s.stop_sequence > lastRealSeq && s.stop_sequence <= alightSeq).length;
+            extraVirtualSec += estimateBusRideByStopsAndDistance(tailDist, Math.max(1, tailStops)) * 60;
+        }
+    }
+
+    if (effBoardIdx < 0 || effAlightIdx <= effBoardIdx) {
+        return { busMinutes: fallbackMin, rideMinByService: null, timeSource: 'stops-distance' };
+    }
+
+    const rideMinByService = {};
+    for (const [svc, pts] of Object.entries(timepointsBySvc)) {
+        if (!Array.isArray(pts) || pts.length < 2) continue;
+        const minIdx = Number(pts[0]?.[0]);
+        const maxIdx = Number(pts[pts.length - 1]?.[0]);
+        if (!Number.isFinite(minIdx) || !Number.isFinite(maxIdx)) continue;
+        if (effBoardIdx < minIdx || effAlightIdx > maxIdx) continue;
+        const startSec = interpolateTimepointOffset(pts, effBoardIdx);
+        const endSec = interpolateTimepointOffset(pts, effAlightIdx);
+        const deltaSec = (endSec - startSec) + extraVirtualSec;
+        if (deltaSec < 120) continue;
+        if (busDistance > 300) {
+            const kmh = (busDistance / 1000) / (deltaSec / 3600);
+            if (kmh < 7 || kmh > 65) continue;
+        }
+        rideMinByService[svc] = Math.max(3, Math.round(deltaSec / 60));
+    }
+
+    const svcKeys = Object.keys(rideMinByService);
+    if (svcKeys.length === 0) {
+        return { busMinutes: fallbackMin, rideMinByService: null, timeSource: 'stops-distance' };
+    }
+    const primaryMin = rideMinByService.HI ?? rideMinByService[svcKeys[0]];
+    return { busMinutes: primaryMin, rideMinByService, timeSource: 'gtfs' };
 }
 
 function interpolateTimepointOffset(points, stopIndex) {
@@ -2886,8 +3172,9 @@ function buildLegSchedule(shapeSchedule, tripStops, boardingStopId, boardingStop
     const svcKeys = Object.keys(shapeSchedule.f).filter(k => Array.isArray(shapeSchedule.f[k]) && shapeSchedule.f[k].length > 0);
     if (svcKeys.length === 0) return null;
 
-    let boardIdx = 0;
-    if (Array.isArray(tripStops) && tripStops.length > 0) {
+    const realInfo = getRealGtfsStopIndex(tripStops, boardingStopId, boardingStopSequence);
+    let boardIdx = realInfo.realIdx >= 0 ? realInfo.realIdx : 0;
+    if (realInfo.realIdx < 0 && Array.isArray(tripStops) && tripStops.length > 0) {
         const sid = String(boardingStopId ?? '');
         const seq = Number(boardingStopSequence);
         let found = -1;

@@ -213,6 +213,7 @@ function getActiveRouteTransitIds(route, allRoutes, routeTiming = null) {
     const busLinesWithoutDirection = new Set();
     const busLineBranches = new Map();
     const strictBranchLines = new Set();
+    const exactBranchOnlyLines = new Set();
     const busLegContexts = [];
     const trackedBusKeys = new Set(
         (Array.isArray(routeTiming?.trackedVehicles) ? routeTiming.trackedVehicles : [])
@@ -245,22 +246,50 @@ function getActiveRouteTransitIds(route, allRoutes, routeTiming = null) {
                 const base = parts.base || short.replace(/[^0-9]/g, '') || short;
                 busLines.add(base);
                 busLines.add(short);
-                if (parts.branch) {
-                    if (!busLineBranches.has(base)) busLineBranches.set(base, new Set());
-                    busLineBranches.get(base).add(parts.branch);
+                const selectedBranchRaw = String(leg.selectedBranch || '').trim();
+                const selectedBranchParsed = selectedBranchRaw
+                    ? (typeof parseBusLineParts === 'function'
+                        ? parseBusLineParts(selectedBranchRaw)
+                        : { base, branch: selectedBranchRaw.replace(/^[0-9]+/, '').trim().toUpperCase() })
+                    : null;
+                const selectedBranchCode = selectedBranchParsed?.branch || '';
+                const expectedForMismatch = new Set();
+                if (selectedBranchCode) expectedForMismatch.add(selectedBranchCode);
+                if (parts.branch) expectedForMismatch.add(parts.branch);
+                const knownList = Array.isArray(leg._allBranches) ? leg._allBranches : (Array.isArray(leg.validBranches) ? leg.validBranches : []);
+                for (const item of knownList) {
+                    const rawLine = typeof item === 'string' ? item : String(item?.line || '').trim();
+                    const p = typeof parseBusLineParts === 'function' ? parseBusLineParts(rawLine) : { branch: String(item?.branch || '').trim().toUpperCase() };
+                    const c = p.branch || (typeof item === 'object' ? String(item?.branch || '').trim().toUpperCase() : '');
+                    if (c) expectedForMismatch.add(c);
                 }
-                if (Array.isArray(leg.validBranches) && leg.validBranches.length > 0) {
-                    if (!busLineBranches.has(base)) busLineBranches.set(base, new Set());
-                    for (const item of leg.validBranches) {
-                        const rawLine = typeof item === 'string' ? item : String(item?.line || '').trim();
-                        const parsedBranch = typeof parseBusLineParts === 'function'
-                            ? parseBusLineParts(rawLine)
-                            : { base, branch: String(item?.branch || '').trim().toUpperCase() };
-                        const branchCode = parsedBranch.branch || (typeof item === 'object' ? String(item?.branch || '').trim().toUpperCase() : '');
-                        if (rawLine) busLines.add(rawLine);
-                        if (branchCode) {
-                            busLineBranches.get(base).add(branchCode);
-                            strictBranchLines.add(base);
+                const liveVehicles = Array.isArray(globalThis.cache?.bus) ? globalThis.cache.bus : [];
+                const branchSchemaMismatch = typeof detectLiveBusBranchSchemaMismatch === 'function'
+                    && detectLiveBusBranchSchemaMismatch(liveVehicles, base, expectedForMismatch);
+
+                if (selectedBranchCode && !branchSchemaMismatch) {
+                    busLines.add(selectedBranchRaw);
+                    busLineBranches.set(base, new Set([selectedBranchCode]));
+                    strictBranchLines.add(base);
+                    exactBranchOnlyLines.add(base);
+                } else if (!branchSchemaMismatch) {
+                    if (parts.branch) {
+                        if (!busLineBranches.has(base)) busLineBranches.set(base, new Set());
+                        busLineBranches.get(base).add(parts.branch);
+                    }
+                    if (Array.isArray(leg.validBranches) && leg.validBranches.length > 0) {
+                        if (!busLineBranches.has(base)) busLineBranches.set(base, new Set());
+                        for (const item of leg.validBranches) {
+                            const rawLine = typeof item === 'string' ? item : String(item?.line || '').trim();
+                            const parsedBranch = typeof parseBusLineParts === 'function'
+                                ? parseBusLineParts(rawLine)
+                                : { base, branch: String(item?.branch || '').trim().toUpperCase() };
+                            const branchCode = parsedBranch.branch || (typeof item === 'object' ? String(item?.branch || '').trim().toUpperCase() : '');
+                            if (rawLine) busLines.add(rawLine);
+                            if (branchCode) {
+                                busLineBranches.get(base).add(branchCode);
+                                strictBranchLines.add(base);
+                            }
                         }
                     }
                 }
@@ -321,6 +350,7 @@ function getActiveRouteTransitIds(route, allRoutes, routeTiming = null) {
         busLinesWithoutDirection,
         busLineBranches,
         strictBranchLines,
+        exactBranchOnlyLines,
         busLegContexts,
         trackedBusKeys,
         subteLines,

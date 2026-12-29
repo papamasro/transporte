@@ -328,14 +328,6 @@ test('selección orgánica con 2 toques directos en el mapa y cámara inicial en
     await page.mouse.click(pts.b.x, pts.b.y);
     await expect(page.locator('#directions-results .directions-card').first()).toBeVisible({ timeout: 10000 });
     await expect(page.locator('#directions-camera-bar')).toBeVisible();
-    await page.waitForTimeout(2500);
-    console.log('DBG', JSON.stringify(await page.evaluate(() => {
-        const r = directionsState.routes[directionsState.selectedRouteIndex];
-        const s = getBoardingCameraSpec(r, r._timing);
-        const z0 = map.getZoom();
-        applyDirectionsCameraFocus(r, { mode: 'boarding' });
-        return { z0, z1: map.getZoom(), pts: s.points, mz: map.getMaxZoom(), pad: getMapFitPadding({ maxZoom: 17 }) };
-    })));
     await expect.poll(() => page.evaluate(() => globalThis.map.getZoom()), { timeout: 8000 }).toBeGreaterThanOrEqual(15);
 
     expect(errors).toEqual([]);

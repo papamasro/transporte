@@ -148,11 +148,17 @@ function matchesDirectionsActiveBus(vehicle, activeTransit, { requireExactBranch
 
     const isStrictLine = activeTransit.strictBranchLines instanceof Set
         && (activeTransit.strictBranchLines.has(lineBase) || activeTransit.strictBranchLines.has(routeBase));
-    if ((requireExactBranch || isStrictLine) && activeTransit.busLineBranches instanceof Map && activeTransit.busLineBranches.size > 0) {
+    const isExactOnlyLine = activeTransit.exactBranchOnlyLines instanceof Set
+        && (activeTransit.exactBranchOnlyLines.has(lineBase) || activeTransit.exactBranchOnlyLines.has(routeBase));
+    if ((requireExactBranch || isStrictLine || isExactOnlyLine) && activeTransit.busLineBranches instanceof Map && activeTransit.busLineBranches.size > 0) {
         const allowedBranches = activeTransit.busLineBranches.get(lineBase) || activeTransit.busLineBranches.get(routeBase);
         if (allowedBranches && allowedBranches.size > 0) {
             const vBranch = lineParts.branch || routeParts.branch || '';
-            if (vBranch && !allowedBranches.has(vBranch)) return false;
+            if (isExactOnlyLine) {
+                if (!vBranch || !allowedBranches.has(vBranch)) return false;
+            } else if (vBranch && !allowedBranches.has(vBranch)) {
+                return false;
+            }
         }
     }
 

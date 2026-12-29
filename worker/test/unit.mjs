@@ -717,26 +717,116 @@ function SOFSE_BREAKER_MAX_CALLS() {
     const env = { ...baseEnv, MY_FEED: fakeMultiBranchDb };
     const res = await call(worker, '/planificar-colectivo?origin_lat=-34.5574&origin_lon=-58.4606&destination_lat=-34.5079&destination_lon=-58.5266', {}, env);
     const body = await res.json();
-    const route = body.routes?.[0];
-    const busLeg = route?.legs?.find(l => l.mode === 'bus');
-    const branches = busLeg?.validBranches || [];
-    const vBranch = branches.find(b => b.line === '60V');
-    const enieBranch = branches.find(b => b.line === '60Ñ');
-    const stepText = route?.steps?.map(s => s.text).join(' ') || '';
-    check('planificar-colectivo expone destinos reales y modalidad (Semirrápido/común) sin letras sueltas en la UI',
+    const fastRoute = body.routes?.find(r => r.serviceTier === 'fast');
+    const commonRoute = body.routes?.find(r => r.serviceTier === 'common');
+    const fastBusLeg = fastRoute?.legs?.find(l => l.mode === 'bus');
+    const commonBusLeg = commonRoute?.legs?.find(l => l.mode === 'bus');
+    const vBranch = fastBusLeg?.validBranches?.find(b => b.line === '60V');
+    const enieBranch = commonBusLeg?.validBranches?.find(b => b.line === '60Ñ');
+    const fastSteps = fastRoute?.steps?.map(s => s.text).join(' ') || '';
+    const commonSteps = commonRoute?.steps?.map(s => s.text).join(' ') || '';
+    check('planificar-colectivo separa ramales rápidos/semirrápidos de comunes con destinos legibles y detalle por ramal',
         res.status === 200
+        && body.routes?.length === 2
         && vBranch?.destination === 'Est. Escobar'
         && vBranch?.serviceType === 'Semirrápido'
+        && Number.isFinite(vBranch?.busMinutes)
+        && fastBusLeg?.serviceTypes?.includes('Semirrápido')
         && enieBranch?.destination === 'Rincón de Milberg'
         && enieBranch?.via === 'x Av. Fleming'
-        && busLeg?.serviceTypes?.includes('Semirrápido')
-        && busLeg?.hasCommonService === true
-        && route?.summaryPills?.some(p => p.text === 'Línea 60')
-        && /Est\. Escobar/.test(stepText)
-        && /Rincón de Milberg/.test(stepText)
-        && /Semirrápido/.test(stepText)
-        && /2975 CABILDO AV\./.test(stepText),
-        JSON.stringify({ title: route?.title, destSum: busLeg?.destinationSummary, serviceTypes: busLeg?.serviceTypes, vBranch, enieBranch }));
+        && commonBusLeg?.hasCommonService === true
+        && commonRoute?.summaryPills?.some(p => p.text === 'Línea 60')
+        && /Est\. Escobar/.test(fastSteps)
+        && /Semirrápido/.test(fastSteps)
+        && /Rincón de Milberg/.test(commonSteps)
+        && /2975 CABILDO AV\./.test(commonSteps),
+        JSON.stringify({ routes: body.routes?.map(r => ({ title: r.title, tier: r.serviceTier })), vBranch, enieBranch }));
+}
+
+// 14. /planificar-colectivo usa tiempos reales de GTFS (shape_schedules.t) ignorando vstop_ y distingue rapidez por paradas
+{
+    const fakeGtfsTimingDb = {
+        prepare(sql) {
+            return {
+                bind(...params) {
+                    return {
+                        async all() {
+                            if (/FROM trips t/i.test(sql) && /JOIN routes r/i.test(sql)) {
+                                const rows = [
+                                    { trip_id: 'T60W', shape_id: 'SH60W', trip_headsign: 'Rápido - IDA', direction_id: 0, route_short_name: '60W', route_desc: 'W - Pza. Italia x Autop. - Est. Escobar' },
+                                    { trip_id: 'T60S', shape_id: 'SH60S', trip_headsign: 'a Escobar', direction_id: 0, route_short_name: '60S', route_desc: 'S - Barracas x Autop. - Est. Escobar' },
+                                ];
+                                const out = rows.filter(r => params.includes(r.trip_id));
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            if (/canonical_stop_times/i.test(sql)) {
+                                return {
+                                    results: [
+                                        { trip_id: 'T60W', stop_id: 'S_CAB', stop_sequence: 1, stop_name: '2647 CABILDO AV.', lat: -34.5574, lon: -58.4602, side: 'o' },
+                                        { trip_id: 'T60W', stop_id: 'S_PAR', stop_sequence: 11, stop_name: 'PARANA 3919', lat: -34.5080, lon: -58.5260, side: 'd' },
+                                        { trip_id: 'T60S', stop_id: 'S_CAB', stop_sequence: 1, stop_name: '2647 CABILDO AV.', lat: -34.5574, lon: -58.4602, side: 'o' },
+                                        { trip_id: 'T60S', stop_id: 'S_PAR', stop_sequence: 11, stop_name: 'PARANA 3919', lat: -34.5080, lon: -58.5260, side: 'd' },
+                                    ],
+                                    meta: { rows_read: 4 },
+                                };
+                            }
+                            if (/FROM canonical_trip_stops/i.test(sql)) {
+                                // Incluye vstop_ al principio (seq -1) para verificar que el índice de stop_times ignora vstop_
+                                const makeStops = () => {
+                                    const arr = [['vstop_pre', -1, 'VIRTUAL PRE', -34.57, -58.45], ['S_0', 0, 'INICIO', -34.565, -58.455]];
+                                    for (let s = 1; s <= 11; s++) {
+                                        const frac = (s - 1) / 10;
+                                        arr.push([
+                                            s === 1 ? 'S_CAB' : (s === 11 ? 'S_PAR' : `S_${s}`),
+                                            s,
+                                            s === 1 ? '2647 CABILDO AV.' : (s === 11 ? 'PARANA 3919' : `PARADA ${s}`),
+                                            -34.5574 + frac * (-34.5080 - (-34.5574)),
+                                            -58.4602 + frac * (-58.5260 - (-58.4602)),
+                                        ]);
+                                    }
+                                    return JSON.stringify(arr);
+                                };
+                                const json = makeStops();
+                                return { results: params.map(id => ({ trip_id: id, stops_json: json })), meta: { rows_read: params.length } };
+                            }
+                            if (/FROM shape_geoms/i.test(sql)) {
+                                const coords = '[[-34.565,-58.455],[-34.5574,-58.4602],[-34.53,-58.495],[-34.508,-58.526]]';
+                                return { results: params.map(id => ({ shape_id: id, coords })), meta: { rows_read: params.length } };
+                            }
+                            if (/FROM shape_schedules/i.test(sql)) {
+                                // SH60W: entre realIdx 1 (S_CAB) y 11 (S_PAR) -> 1800 s (30 min HI) / 1500 s (25 min DI)
+                                // SH60S: entre realIdx 1 y 11 -> 2820 s (47 min HI) / 2400 s (40 min DI)
+                                const byShape = {
+                                    SH60W: JSON.stringify({ f: { HI: [[21600, 79200, 480]], DI: [[25200, 75600, 900]] }, t: { HI: [[0, 0], [1, 300], [11, 2100]], DI: [[0, 0], [1, 240], [11, 1740]] } }),
+                                    SH60S: JSON.stringify({ f: { HI: [[21600, 79200, 1800]], DI: [[25200, 75600, 2400]] }, t: { HI: [[0, 0], [1, 420], [11, 3240]], DI: [[0, 0], [1, 360], [11, 2760]] } }),
+                                };
+                                const out = params.filter(id => byShape[id]).map(id => ({ shape_id: id, schedule_json: byShape[id] }));
+                                return { results: out, meta: { rows_read: out.length } };
+                            }
+                            return { results: [], meta: { rows_read: 0 } };
+                        },
+                    };
+                },
+            };
+        },
+    };
+    const worker = await freshWorker();
+    const env = { ...baseEnv, MY_FEED: fakeGtfsTimingDb };
+    const res = await call(worker, '/planificar-colectivo?origin_lat=-34.5574&origin_lon=-58.4606&destination_lat=-34.5079&destination_lon=-58.5266', {}, env);
+    const body = await res.json();
+    const fastLeg = body.routes?.find(r => r.serviceTier === 'fast')?.legs?.find(l => l.mode === 'bus');
+    const commonLeg = body.routes?.find(r => r.serviceTier === 'common')?.legs?.find(l => l.mode === 'bus');
+    check('planificar-colectivo usa tiempos reales de GTFS (HI/DI) ignorando vstop_ y ordena 60W Rápido antes que 60S Común',
+        res.status === 200
+        && fastLeg?.timeSource === 'gtfs'
+        && fastLeg?.durationMin === 30
+        && fastLeg?.rideMinByService?.HI === 30
+        && fastLeg?.rideMinByService?.DI === 25
+        && fastLeg?.schedule?.offsetSec === 300
+        && commonLeg?.timeSource === 'gtfs'
+        && commonLeg?.durationMin === 47
+        && body.routes?.[0]?.serviceTier === 'fast',
+        JSON.stringify({ fast: { dur: fastLeg?.durationMin, bySvc: fastLeg?.rideMinByService, off: fastLeg?.schedule?.offsetSec }, common: { dur: commonLeg?.durationMin }, first: body.routes?.[0]?.title }));
 }
 
 console.log(failures === 0 ? '\nTodo OK' : `\n${failures} fallas`);

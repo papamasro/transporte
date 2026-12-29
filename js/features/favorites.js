@@ -65,6 +65,23 @@ function shortTripLabel(label, fallback) {
     return (firstPart || clean).slice(0, 36);
 }
 
+function sanitizeFavoritePreferredBranch(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const line = cleanFavoriteText(raw.line, 20);
+    if (!line) return null;
+    const lineBase = cleanFavoriteText(raw.lineBase, 12) || line.replace(/[^0-9]/g, '') || line;
+    const destination = cleanFavoriteText(raw.destination, 48);
+    const serviceType = cleanFavoriteText(raw.serviceType, 24);
+    const serviceTier = raw.serviceTier === 'fast' || raw.serviceTier === 'common' ? raw.serviceTier : '';
+    return {
+        line,
+        lineBase,
+        ...(destination ? { destination } : {}),
+        ...(serviceType ? { serviceType } : {}),
+        ...(serviceTier ? { serviceTier } : {})
+    };
+}
+
 // null si no es un favorito válido. Solo se conservan campos conocidos.
 function sanitizeFavorite(raw) {
     if (!raw || typeof raw !== 'object') return null;
@@ -79,7 +96,10 @@ function sanitizeFavorite(raw) {
         const origin = sanitizeFavoriteEndpoint(raw.origin, 'Salida');
         const destination = sanitizeFavoriteEndpoint(raw.destination, 'Destino');
         if (!origin || !destination) return null;
-        const fallbackLabel = `${shortTripLabel(origin.label, 'Salida')} → ${shortTripLabel(destination.label, 'Destino')}`;
+        const preferredBranch = sanitizeFavoritePreferredBranch(raw.preferredBranch);
+        const fallbackLabel = preferredBranch
+            ? `${preferredBranch.line}${preferredBranch.serviceType ? ` ${preferredBranch.serviceType}` : ''}: ${shortTripLabel(origin.label, 'Salida')} → ${shortTripLabel(destination.label, 'Destino')}`
+            : `${shortTripLabel(origin.label, 'Salida')} → ${shortTripLabel(destination.label, 'Destino')}`;
         const item = {
             kind,
             type,
@@ -91,6 +111,7 @@ function sanitizeFavorite(raw) {
         };
         const blocks = Number(raw.walkBlocks);
         if (FAVORITE_VALID_WALK_BLOCKS.includes(blocks)) item.walkBlocks = blocks;
+        if (preferredBranch) item.preferredBranch = preferredBranch;
         return item;
     }
 
@@ -166,22 +187,32 @@ function getSavedTrips() {
 
 // ─── Objetivos (lo que se guarda al tocar ☆) ─────────────────────────────────
 
-function getTripFavoriteTarget(origin, destination, walkBlocks = null) {
+function getTripFavoriteTarget(origin, destination, walkBlocks = null, preferredBranch = null) {
     const o = sanitizeFavoriteEndpoint(origin, 'Salida');
     const d = sanitizeFavoriteEndpoint(destination, 'Destino');
     if (!o || !d) return null;
-    const id = `${o.lat.toFixed(4)},${o.lon.toFixed(4)}_${d.lat.toFixed(4)},${d.lon.toFixed(4)}`;
-    const label = `${shortTripLabel(o.label, 'Salida')} → ${shortTripLabel(d.label, 'Destino')}`;
+    const branch = sanitizeFavoritePreferredBranch(preferredBranch);
+    const branchSuffix = branch ? `_${branch.line.replace(/[^0-9A-Za-zÑñ]/g, '').slice(0, 12)}` : '';
+    const id = `${o.lat.toFixed(4)},${o.lon.toFixed(4)}_${d.lat.toFixed(4)},${d.lon.toFixed(4)}${branchSuffix}`;
+    const shortO = shortTripLabel(o.label, 'Salida');
+    const shortD = shortTripLabel(d.label, 'Destino');
+    const label = branch
+        ? `${branch.line}${branch.serviceType ? ` ${branch.serviceType}` : ''}: ${shortO} → ${shortD}`.slice(0, 80)
+        : `${shortO} → ${shortD}`;
     const blocks = Number(walkBlocks);
+    const color = branch && typeof getColor === 'function'
+        ? getColor('bus', branch.line)
+        : FAVORITE_DEFAULT_COLORS.directions;
     return {
         kind: 'trip',
         type: 'directions',
         id,
         label,
-        color: FAVORITE_DEFAULT_COLORS.directions,
+        color,
         origin: o,
         destination: d,
-        ...(FAVORITE_VALID_WALK_BLOCKS.includes(blocks) ? { walkBlocks: blocks } : {})
+        ...(FAVORITE_VALID_WALK_BLOCKS.includes(blocks) ? { walkBlocks: blocks } : {}),
+        ...(branch ? { preferredBranch: branch } : {})
     };
 }
 
@@ -419,6 +450,14 @@ function getBikeStationFavoriteInfo(item) {
 }
 
 function getTripFavoriteInfo(item) {
+    if (item.preferredBranch?.line) {
+        const b = item.preferredBranch;
+        const parts = [`🚌 Solo ${b.line}`];
+        if (b.destination) parts.push(b.destination);
+        if (b.serviceType) parts.push(b.serviceType);
+        parts.push('Tocá para ver cuándo viene');
+        return parts.join(' · ');
+    }
     const walkPart = item.walkBlocks ? ` · hasta ${item.walkBlocks} cuadras` : '';
     return `Viaje guardado${walkPart} · Tocá para calcular`;
 }
@@ -494,6 +533,7 @@ async function openFavoriteItem(item) {
                 origin: item.origin,
                 destination: item.destination,
                 walkBlocks: item.walkBlocks || null,
+                preferredBranch: item.preferredBranch || null,
                 autoLocate: false
             });
         }

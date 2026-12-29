@@ -7,11 +7,13 @@ import { getMaxWalkPathMeters, getRouteTotalWalkMeters } from './state.js';
 function getRouteBusLinesKey(route) {
     const busLegs = (route?.legs || []).filter(l => l.mode === 'bus');
     if (busLegs.length === 0) return route?.title || route?.id || 'bus';
-    return busLegs.map(l => {
+    const baseKey = busLegs.map(l => {
         const name = l.lineName || '';
         const digits = name.replace(/[^0-9]/g, '');
         return digits || name.toLowerCase().replace(/línea\s*/, '').trim();
     }).join('+');
+    const tier = String(route?.serviceTier || busLegs[0]?.serviceTier || '').trim().toLowerCase();
+    return tier ? `${baseKey}:${tier}` : baseKey;
 }
 
 function getBusFinalWalkMaxMeters() {
