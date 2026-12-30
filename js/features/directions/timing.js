@@ -1169,16 +1169,17 @@ function buildRouteTimingHtml(timing, options = {}) {
             const schedTimeText = timing.status === 'scheduled-later'
                 ? (firstClock || shortNext)
                 : (firstClock ? `${firstClock} (${shortNext})` : shortNext);
-            const compactWalk = timing.walkToStopMin > 0
-                ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">A la parada: <strong>${timing.walkToStopMin} min</strong></span>`
-                : '';
+            const rawHeadline = String(timing.headline || '');
+            // Evitar "Programado · 🕒 Programado 23:16 (~10 min) · Próx. 23:16 (~10 min)"
+            const cleanHeadline = rawHeadline.replace(/^Programado\s+/i, '').trim() || rawHeadline;
+            const headlineAlreadyHasClock = !!(firstClock && rawHeadline.includes(firstClock));
+            const showExtraNext = timing.status !== 'scheduled-later' && !!schedTimeText && !headlineAlreadyHasClock;
             return `
                 <div class="card-timing-box is-compact ${toneClass}">
                     <div class="card-timing-compact-row">
                         ${schedBadge}
-                        <span class="card-timing-action"><span aria-hidden="true">${actionIcon}</span> ${safeHtml(timing.headline)}</span>
-                        ${timing.status !== 'scheduled-later' && schedTimeText ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">Próx. <strong>${safeHtml(schedTimeText)}</strong></span>` : ''}
-                        ${compactWalk}
+                        <span class="card-timing-action"><span aria-hidden="true">${actionIcon}</span> ${safeHtml(cleanHeadline)}</span>
+                        ${showExtraNext ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">Próx. <strong>${safeHtml(schedTimeText)}</strong></span>` : ''}
                     </div>
                 </div>
             `;
@@ -1187,22 +1188,18 @@ function buildRouteTimingHtml(timing, options = {}) {
         const compactNext = timing.source === 'none'
             ? ''
             : `<span class="card-timing-item">${liveDot}${safeHtml(nextPrefix)}<strong>${safeHtml(shortNext)}</strong></span>`;
-        const compactWalk = timing.walkToStopMin > 0
-            ? `<span class="card-timing-item">A la parada: <strong>${timing.walkToStopMin} min</strong></span>`
-            : '';
         return `
             <div class="card-timing-box is-compact ${toneClass}">
                 <div class="card-timing-compact-row">
                     <span class="card-timing-action"><span aria-hidden="true">${actionIcon}</span> ${safeHtml(timing.headline)}</span>
                     ${compactNext ? `<span class="card-timing-sep" aria-hidden="true">·</span>${compactNext}` : ''}
-                    ${compactWalk ? `<span class="card-timing-sep" aria-hidden="true">·</span>${compactWalk}` : ''}
                 </div>
             </div>
         `;
     }
 
     const schedBadgeHtml = isScheduled
-        ? '<span class="timing-scheduled-badge" title="Sin tiempo real (GPS)">Horario programado · Sin tiempo real</span>'
+        ? '<span class="timing-scheduled-badge" title="Sin tiempo real (GPS)">Programado · sin GPS</span>'
         : '';
     const arrivalsList = Array.isArray(timing.arrivals) ? timing.arrivals : [];
     const targetEtaVal = Number.isFinite(timing.catchableArrivalMin) ? timing.catchableArrivalMin : timing.nextArrivalMin;
@@ -1226,11 +1223,18 @@ function buildRouteTimingHtml(timing, options = {}) {
     } else if (isScheduled && timing.scheduledClockText && timing.status !== 'scheduled-later' && !headlineStr.includes(timing.scheduledClockText)) {
         nextInlineHtml = `<span class="card-timing-next-inline"><strong>${safeHtml(timing.scheduledClockText)}</strong></span>`;
     }
-    const headwayHtml = isScheduled && Number.isFinite(timing.headwayMin) && timing.status !== 'scheduled-later'
-        ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">cada ~${timing.headwayMin} min</span>`
-        : '';
-    const arriveHtml = timing.arriveAtText
-        ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">Llegás <strong>~${safeHtml(timing.arriveAtText)}</strong></span>`
+    const detailParts = [];
+    if (timing.walkToStopMin === 0) {
+        detailParts.push('<span class="card-timing-item">🚶 <strong>Ya estás en la parada</strong></span>');
+    }
+    if (isScheduled && Number.isFinite(timing.headwayMin) && timing.status !== 'scheduled-later') {
+        detailParts.push(`<span class="card-timing-item">Cada ~${timing.headwayMin} min</span>`);
+    }
+    if (timing.arriveAtText) {
+        detailParts.push(`<span class="card-timing-item">Llegás <strong>~${safeHtml(timing.arriveAtText)}</strong></span>`);
+    }
+    const detailsRowHtml = detailParts.length > 0
+        ? `<div class="card-timing-details">${detailParts.join('<span class="card-timing-sep" aria-hidden="true">·</span>')}</div>`
         : '';
 
     const liveMismatchNoticeHtml = timing.pinnedBranchMissingInLive && Array.isArray(timing.liveCorridorBranches) && timing.liveCorridorBranches.length > 0 && routeIndex !== null
@@ -1248,11 +1252,7 @@ function buildRouteTimingHtml(timing, options = {}) {
                 ${schedBadgeHtml}
                 ${nextInlineHtml}
             </div>
-            <div class="card-timing-details">
-                <span class="card-timing-item">🚶 A la parada: <strong>${safeHtml(shortWalkText)}</strong></span>
-                ${headwayHtml}
-                ${arriveHtml}
-            </div>
+            ${detailsRowHtml}
         </div>
     `;
 }
@@ -1295,18 +1295,18 @@ function syncRouteDurationWithTiming(route, timing, nowMs = Date.now()) {
     const walkToStopMin = Number.isFinite(Number(timing?.walkToStopMin)) ? Math.max(0, Math.round(Number(timing.walkToStopMin))) : 0;
 
     if (status === 'at-stop' && Number.isFinite(Number(timing?.nextArrivalMin))) {
-        boardingWaitMin = Math.min(30, Math.max(0, Math.round(Number(timing.nextArrivalMin))));
+        boardingWaitMin = Math.min(20, Math.max(0, Math.round(Number(timing.nextArrivalMin))));
         hasKnownCatchable = true;
     } else if (status === 'leave-now' || status === 'leave-now-next' || status === 'hurry') {
         const targetEta = Number.isFinite(Number(timing?.catchableArrivalMin))
             ? Number(timing.catchableArrivalMin)
             : Number(timing?.nextArrivalMin);
-        boardingWaitMin = Number.isFinite(targetEta) ? Math.max(0, Math.round(targetEta - walkToStopMin)) : 0;
+        boardingWaitMin = Number.isFinite(targetEta) ? Math.min(20, Math.max(0, Math.round(targetEta - walkToStopMin))) : 0;
         hasKnownCatchable = true;
-    } else if (status === 'leave-soon' || status === 'leave-later' || status === 'leave-later-next') {
-        // Al recomendar "Salí en X min", llegás justo a la parada: el viaje puerta a puerta no suma la espera en casa.
+    } else if (status === 'leave-soon' || status === 'leave-later' || status === 'leave-later-next' || status === 'scheduled-later') {
+        // Al recomendar "Salí en X min" o un horario de mañana, el tiempo de viaje no suma espera en casa ni espera fantasma.
         boardingWaitMin = 0;
-        hasKnownCatchable = true;
+        hasKnownCatchable = status !== 'scheduled-later';
     } else if (Number.isFinite(Number(timing?.headwayMin)) && Number(timing.headwayMin) >= 2) {
         boardingWaitMin = Math.min(10, Math.max(3, Math.round(Number(timing.headwayMin) / 2)));
     }

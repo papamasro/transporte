@@ -1654,7 +1654,7 @@ function selectDirectionsBusBranch(routeIndex, branchLine) {
         const walkAfter = busLegIdx + 1 < nextLegs.length && nextLegs[busLegIdx + 1]?.mode === 'walk' ? nextLegs[busLegIdx + 1] : null;
         if (walkBefore && Number.isFinite(Number(chosen.walkToStopMeters))) {
             walkBefore.distanceMeters = Math.round(Number(chosen.walkToStopMeters));
-            walkBefore.durationMin = Math.max(1, Math.round(Number(chosen.walkToStopMinutes) || (walkBefore.distanceMeters / 80)));
+            walkBefore.durationMin = walkBefore.distanceMeters < 30 ? 0 : Math.max(1, Math.round(walkBefore.distanceMeters / 80));
             walkBefore.toName = boardName;
             if (origPt && Number.isFinite(Number(chosen.boardLat)) && Number.isFinite(Number(chosen.boardLon))) {
                 walkBefore.coords = [[origPt.lat, origPt.lon], [Number(chosen.boardLat), Number(chosen.boardLon)]];
@@ -1662,7 +1662,7 @@ function selectDirectionsBusBranch(routeIndex, branchLine) {
         }
         if (walkAfter && Number.isFinite(Number(chosen.walkFromStopMeters))) {
             walkAfter.distanceMeters = Math.round(Number(chosen.walkFromStopMeters));
-            walkAfter.durationMin = Math.max(1, Math.round(Number(chosen.walkFromStopMinutes) || (walkAfter.distanceMeters / 80)));
+            walkAfter.durationMin = walkAfter.distanceMeters < 30 ? 0 : Math.max(1, Math.round(walkAfter.distanceMeters / 80));
             walkAfter.fromName = alightName;
             if (destPt && Number.isFinite(Number(chosen.alightLat)) && Number.isFinite(Number(chosen.alightLon))) {
                 walkAfter.coords = [[Number(chosen.alightLat), Number(chosen.alightLon)], [destPt.lat, destPt.lon]];
@@ -1883,11 +1883,19 @@ function renderDirectionsResults() {
         const walkSummary = formatWalkSummaryBlocks(route);
 
         const busLegsForPills = (route.legs || []).filter(l => l && l.mode === 'bus');
+        const walkLegsForPills = (route.legs || []).filter(l => l && l.mode === 'walk');
         let busPillCursor = 0;
+        let walkPillCursor = 0;
         const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => {
             let pillText = String(pill.text || '');
             if (pill.icon === '🚶') {
-                pillText = pillText.replace(/\s*min\b/i, 'm');
+                const matchingWalk = walkLegsForPills[walkPillCursor++];
+                const walkDur = Number(matchingWalk?.durationMin);
+                if (Number.isFinite(walkDur) && walkDur > 0) {
+                    pillText = route.type === 'walk' ? `${Math.round(walkDur)} min` : `${Math.round(walkDur)}m`;
+                } else {
+                    pillText = pillText.replace(/\s*min\b/i, 'm');
+                }
             } else if (pill.icon === '🚌') {
                 const matchingLeg = busLegsForPills[busPillCursor++];
                 const rideMin = Number(matchingLeg?.durationMin);

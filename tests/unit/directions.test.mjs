@@ -1013,7 +1013,7 @@ test('renderDirectionsResults muestra en la tarjeta el próximo arribo, caminata
     assert.match(html, /card-timing-box/);
     assert.match(html, /Salí en \d+ min/);
     assert.match(html, /Próximo:.*8 min/);
-    assert.match(html, /A la parada:.*4 min/);
+    assert.match(html, /4m/);
 });
 
 test('computeRouteDepartureTiming cubre respaldo geométrico de colectivo sin approachCoords y estados límite', () => {
@@ -1979,10 +1979,9 @@ test('computeRouteDepartureTiming usa horario programado con aviso cuando no hay
     assert.match(compactHtml, /10:12/);
 
     const detailHtml = app.buildRouteTimingHtml(timing, { routeIndex: 0, compact: false });
-    assert.match(detailHtml, /Horario programado/);
-    assert.match(detailHtml, /Sin tiempo real/);
+    assert.match(detailHtml, /Programado · sin GPS/);
     assert.match(detailHtml, /10:12/);
-    assert.match(detailHtml, /cada ~10 min/);
+    assert.match(detailHtml, /cada ~10 min/i);
 
     // Sábado 19/12/2026 08:05:00 AR (11:05:00 UTC) -> usa service_id SI (offset 10 min, cada 15 min desde 08:00 -> 08:10, 08:25)
     const satMs = Date.UTC(2026, 11, 19, 11, 5, 0);
@@ -2821,4 +2820,54 @@ test('mergeSameLineBusRoutes fusiona Común y Expreso de la misma línea (ej. 19
     assert.equal(busLeg.hasCommonService, true);
     assert.deepEqual([...busLeg.serviceTypes], ['Expreso']);
 });
+
+test('syncRouteDurationWithTiming acota esperas nocturnas extremas, no suma espera fantasma en scheduled-later y evita repetir Programado', () => {
+    const { app } = createDirectionsApp();
+    const route = {
+        id: 'bus-168a-night',
+        type: 'bus',
+        durationMin: 69,
+        legs: [
+            { mode: 'walk', durationMin: 4, distanceMeters: 320 },
+            { mode: 'bus', lineName: 'Línea 168A', durationMin: 59, distanceMeters: 13850 }
+        ]
+    };
+
+    // 1) Espera nocturna extrema (targetEta = 165 min): se acota a máx 20 min, nunca 224 min (3h 44m)
+    const nightTiming = {
+        kind: 'transit',
+        mode: 'bus',
+        source: 'scheduled',
+        status: 'leave-now-next',
+        walkToStopMin: 4,
+        catchableArrivalMin: 165,
+        nextArrivalMin: 10,
+        scheduledClockText: '23:16',
+        headline: 'Programado 23:16 (~10 min)'
+    };
+    app.syncRouteDurationWithTiming(route, nightTiming, Date.now());
+    assert.equal(route.durationMin, 83, 'Debe acotar la espera a 20 min (4 + 59 + 20 = 83), no sumar 161 min');
+
+    // 2) scheduled-later (recién mañana): no suma espera fantasma de 10 min
+    const tomorrowTiming = {
+        kind: 'transit',
+        mode: 'bus',
+        source: 'scheduled',
+        status: 'scheduled-later',
+        walkToStopMin: 4,
+        headwayMin: 20,
+        nextArrivalMin: 400,
+        scheduledClockText: 'mañana 06:49',
+        headline: 'Próximo programado mañana 06:49'
+    };
+    app.syncRouteDurationWithTiming(route, tomorrowTiming, Date.now());
+    assert.equal(route.durationMin, 63, 'scheduled-later debe mostrar el tiempo neto de viaje (4 + 59 = 63)');
+
+    // 3) Compacto programado con headline "Programado 23:16 (~10 min)" no repite "Programado" ni "Próx. 23:16"
+    const compactHtml = app.buildRouteTimingHtml({ ...nightTiming, status: 'missed' }, { compact: true });
+    const visibleText = compactHtml.replace(/<[^>]+>/g, ' ');
+    assert.equal((visibleText.match(/23:16/g) || []).length, 1, 'No debe repetir la hora 23:16 dos veces');
+    assert.equal((visibleText.match(/Programado/gi) || []).length, 1, 'No debe repetir la palabra Programado dos veces');
+});
+
 
