@@ -2863,11 +2863,22 @@ test('syncRouteDurationWithTiming acota esperas nocturnas extremas, no suma espe
     app.syncRouteDurationWithTiming(route, tomorrowTiming, Date.now());
     assert.equal(route.durationMin, 63, 'scheduled-later debe mostrar el tiempo neto de viaje (4 + 59 = 63)');
 
-    // 3) Compacto programado con headline "Programado 23:16 (~10 min)" no repite "Programado" ni "Próx. 23:16"
+    // 3) Compacto y expandido programado no repiten "Programado" ni "Próx. 23:16"
     const compactHtml = app.buildRouteTimingHtml({ ...nightTiming, status: 'missed' }, { compact: true });
     const visibleText = compactHtml.replace(/<[^>]+>/g, ' ');
     assert.equal((visibleText.match(/23:16/g) || []).length, 1, 'No debe repetir la hora 23:16 dos veces');
     assert.equal((visibleText.match(/Programado/gi) || []).length, 1, 'No debe repetir la palabra Programado dos veces');
+
+    const tomorrowExpandedHtml = app.buildRouteTimingHtml(tomorrowTiming, { compact: false });
+    const tomorrowVisible = tomorrowExpandedHtml.replace(/<[^>]+>/g, ' ');
+    assert.equal((tomorrowVisible.match(/Programado/gi) || []).length, 1, 'En tarjeta expandida no debe repetir Programado dos veces');
+
+    // 4) selectTopDirectionsRoutes oculta combinaciones lentísimas de relleno (> 1.6x de la mejor opción)
+    const fastCombo = { id: 'c1', type: 'bus', durationMin: 184, legs: [{ mode: 'bus', durationMin: 60 }, { mode: 'bus', durationMin: 120 }] };
+    const okCombo = { id: 'c2', type: 'bus', durationMin: 210, legs: [{ mode: 'bus', durationMin: 90 }, { mode: 'bus', durationMin: 115 }] };
+    const absurdCombo = { id: 'c3', type: 'bus', durationMin: 319, legs: [{ mode: 'bus', durationMin: 160 }, { mode: 'bus', durationMin: 155 }] };
+    const picked = app.selectTopDirectionsRoutes([fastCombo, okCombo, absurdCombo], 8);
+    assert.deepEqual([...picked.map(r => r.id)], ['c1', 'c2'], 'Debe ocultar la combinación de 5h 19m cuando hay una de 3h 4m');
 });
 
 

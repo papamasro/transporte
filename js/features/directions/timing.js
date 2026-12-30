@@ -1170,8 +1170,12 @@ function buildRouteTimingHtml(timing, options = {}) {
                 ? (firstClock || shortNext)
                 : (firstClock ? `${firstClock} (${shortNext})` : shortNext);
             const rawHeadline = String(timing.headline || '');
-            // Evitar "Programado · 🕒 Programado 23:16 (~10 min) · Próx. 23:16 (~10 min)"
-            const cleanHeadline = rawHeadline.replace(/^Programado\s+/i, '').trim() || rawHeadline;
+            // Evitar repetir "Programado" cuando el badge "Programado" ya está al lado
+            const cleanHeadline = rawHeadline
+                .replace(/^Próximo programado\s+/i, 'Próximo ')
+                .replace(/^Programado ahora\b/i, 'Sale ahora')
+                .replace(/^Programado\s+/i, 'A las ')
+                .trim() || rawHeadline;
             const headlineAlreadyHasClock = !!(firstClock && rawHeadline.includes(firstClock));
             const showExtraNext = timing.status !== 'scheduled-later' && !!schedTimeText && !headlineAlreadyHasClock;
             return `
@@ -1244,11 +1248,20 @@ function buildRouteTimingHtml(timing, options = {}) {
            </div>`
         : '';
 
+    const rawExpandedHeadline = String(timing.headline || '');
+    const displayExpandedHeadline = isScheduled
+        ? (rawExpandedHeadline
+            .replace(/^Próximo programado\s+/i, 'Próximo ')
+            .replace(/^Programado ahora\b/i, 'Sale ahora')
+            .replace(/^Programado\s+/i, 'A las ')
+            .trim() || rawExpandedHeadline)
+        : rawExpandedHeadline;
+
     return `
         <div class="card-timing-box is-clean ${toneClass}">
             ${liveMismatchNoticeHtml}
             <div class="card-timing-row-top">
-                <span class="card-timing-action">${liveDot}<span aria-hidden="true">${actionIcon}</span> ${safeHtml(timing.headline)}</span>
+                <span class="card-timing-action">${liveDot}<span aria-hidden="true">${actionIcon}</span> ${safeHtml(displayExpandedHeadline)}</span>
                 ${schedBadgeHtml}
                 ${nextInlineHtml}
             </div>

@@ -269,7 +269,23 @@ function isMotorizedPublicTransitRoute(route) {
 
 function selectTopDirectionsRoutes(routes, limit = 3) {
     const sorted = [...(Array.isArray(routes) ? routes : [])].sort(compareDirectionsRoutes);
-    const topRoutes = sorted.slice(0, limit);
+    // Ocultar combinaciones lentísimas de relleno (ej. 5h 19m cuando la mejor opción tarda 3h 4m).
+    const transitDurs = sorted
+        .filter(isMotorizedPublicTransitRoute)
+        .map(r => Number(r?.durationMin))
+        .filter(d => Number.isFinite(d) && d > 0);
+    const fastestTransit = transitDurs.length > 0 ? Math.min(...transitDurs) : null;
+    const maxTransferDur = fastestTransit !== null
+        ? Math.max(fastestTransit + 60, Math.round(fastestTransit * 1.6))
+        : Infinity;
+    const pruned = sorted.filter((r, idx) => {
+        if (idx < 2) return true;
+        if (!isMotorizedPublicTransitRoute(r)) return true;
+        if (getRouteTransferCount(r) === 0) return true;
+        const d = Number(r?.durationMin);
+        return !Number.isFinite(d) || d <= maxTransferDur;
+    });
+    const topRoutes = pruned.slice(0, limit);
 
     // En viajes medios/largos (> 2.2 km), garantizar que la recomendación #1 en "Todos" sea transporte público
     // (colectivo / subte / tren) en vez de pedalear varios km en Ecobici, manteniendo Ecobici visible debajo.
