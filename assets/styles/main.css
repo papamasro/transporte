@@ -7191,12 +7191,41 @@ html[data-map-theme="dark"] .leg-pill.is-walk-pill {
     color: var(--text-soft);
 }
 
+.dir-branch-collapsible .dir-detail-toggle-main {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.dir-branch-collapsible .dir-branch-active-pill {
+    align-self: center;
+}
+
+.dir-branch-panel {
+    padding-top: 6px;
+}
+
+.dir-branch-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.dir-branch-group-label {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
 .dir-branch-picker {
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 10px 11px;
-    border-radius: 12px;
+    padding: 8px 9px;
+    border-radius: 10px;
     border: 1px solid var(--line);
     background: var(--surface-sunken);
 }

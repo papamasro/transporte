@@ -1121,12 +1121,11 @@ function buildRouteTimingHtml(timing, options = {}) {
     if (timing.kind === 'bike') {
         const bikesText = Number.isFinite(timing.bikesAvailable)
             ? `${timing.bikesAvailable} ${timing.bikesAvailable === 1 ? 'bici disponible' : 'bicis disponibles'}`
-            : '';
+            : 'Estación Ecobici';
         return `
             <div class="card-timing-box is-bike${compact ? ' is-compact' : ''}">
                 <div class="card-timing-details">
-                    <span class="card-timing-item">🚶 <strong>${safeHtml(timing.walkLabel)}</strong></span>
-                    ${bikesText ? `<span class="card-timing-sep" aria-hidden="true">·</span><span class="card-timing-item">🚲 <strong>${safeHtml(bikesText)}</strong></span>` : ''}
+                    <span class="card-timing-item">🚲 <strong>${safeHtml(bikesText)}</strong></span>
                 </div>
             </div>
         `;
@@ -1203,7 +1202,7 @@ function buildRouteTimingHtml(timing, options = {}) {
     }
 
     const schedBadgeHtml = isScheduled
-        ? '<span class="timing-scheduled-badge" title="Sin tiempo real (GPS)">Programado · sin GPS</span>'
+        ? '<span class="timing-scheduled-badge" title="Horario programado, sin GPS en tiempo real">Programado</span>'
         : '';
     const arrivalsList = Array.isArray(timing.arrivals) ? timing.arrivals : [];
     const targetEtaVal = Number.isFinite(timing.catchableArrivalMin) ? timing.catchableArrivalMin : timing.nextArrivalMin;

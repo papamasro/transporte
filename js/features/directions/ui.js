@@ -1458,23 +1458,16 @@ function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.no
 
     const shortDest = raw => String(raw || '').replace(/^(?:Est\.|Estación)\s+/i, '').trim();
 
-    if (allBranches.length === 1 && !selected) {
-        const b = allBranches[0];
-        const bMin = getBranchDisplayMinutes(b, serviceId);
-        const fastBadge = b.serviceType
-            ? `<span class="dir-service-badge is-fast"><span aria-hidden="true">${/diferencial/i.test(b.serviceType) ? '⭐' : '⚡'}</span> ${safeHtml(b.serviceType)}</span>`
-            : '<span class="dir-service-badge is-common">Común</span>';
-        const metaParts = [b.via, bMin ? `~${bMin}'` : '', Number.isFinite(Number(b.stopsCount)) ? `${b.stopsCount} paradas` : ''].filter(Boolean);
-        return `
-            <div class="dir-branch-picker is-single">
-                <div class="dir-branch-picker-head">
-                    <span class="dir-branch-picker-title">Ramal <strong>${safeHtml(b.line || rawLine)}</strong> · ${safeHtml(b.destination || busLeg.destination || '')}</span>
-                    ${fastBadge}
-                </div>
-                ${metaParts.length ? `<div class="dir-branch-single-meta">${safeHtml(metaParts.join(' · '))}</div>` : ''}
-            </div>
-        `;
+    // Si la línea tiene un único ramal, no mostrar un selector aparte (ya está en el chip principal).
+    if (allBranches.length <= 1) {
+        return '';
     }
+
+    const expandedSections = directionsState.expandedCardSections instanceof Set
+        ? directionsState.expandedCardSections
+        : (directionsState.expandedCardSections = new Set());
+    const branchesKey = `${routeIndex}:branches`;
+    const branchesOpen = expandedSections.has(branchesKey);
 
     const allChip = `
         <button type="button" class="dir-branch-pill is-all${!selected ? ' is-selected' : ''}" data-action="directions-select-branch" data-route-idx="${routeIndex}" data-action-arg="all" data-action-stop="true" aria-pressed="${!selected}">
@@ -1485,7 +1478,7 @@ function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.no
     const uniqueDests = new Set(allBranches.map(b => shortDest(b.destination).toLowerCase()).filter(Boolean));
     const showDestInPill = uniqueDests.size > 1;
 
-    const branchChips = allBranches.map(b => {
+    const renderBranchChip = (b) => {
         const isPicked = Boolean(selected && selected.toUpperCase() === String(b.line || '').toUpperCase());
         const bMin = getBranchDisplayMinutes(b, serviceId);
         const icon = b.serviceType ? (/diferencial/i.test(b.serviceType) ? '⭐ ' : '⚡ ') : '';
@@ -1501,7 +1494,25 @@ function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.no
                 <span class="dir-branch-pill-label">${safeHtml(middleLabel)}${safeHtml(minTag)}</span>
             </button>
         `;
-    }).join('');
+    };
+
+    const fastBranches = allBranches.filter(b => Boolean(b.serviceType));
+    const commonBranches = allBranches.filter(b => !b.serviceType);
+    const hasBothGroups = fastBranches.length > 0 && commonBranches.length > 0;
+
+    const groupsHtml = hasBothGroups
+        ? `
+            <div class="dir-branch-pills-row">${allChip}</div>
+            <div class="dir-branch-group">
+                <div class="dir-branch-group-label">⚡ Rápido / Expreso (${fastBranches.length})</div>
+                <div class="dir-branch-pills-row">${fastBranches.map(renderBranchChip).join('')}</div>
+            </div>
+            <div class="dir-branch-group">
+                <div class="dir-branch-group-label">Común (${commonBranches.length})</div>
+                <div class="dir-branch-pills-row">${commonBranches.map(renderBranchChip).join('')}</div>
+            </div>
+        `
+        : `<div class="dir-branch-pills-row">${allChip}${allBranches.map(renderBranchChip).join('')}</div>`;
 
     const selectedBranchObj = selected
         ? allBranches.find(b => String(b?.line || '').toUpperCase() === selected.toUpperCase())
@@ -1516,29 +1527,27 @@ function buildBusBranchSelectorHtml(route, routeIndex, safeHtml, nowMs = Date.no
             selectedBranchObj.sameStop === false && selectedBranchObj.boardStop ? `subís en ${fmtStop(selectedBranchObj.boardStop)}` : ''
         ].filter(Boolean);
         footerMeta = parts.join(' · ');
-    } else {
-        const hasFast = allBranches.some(b => b.serviceType);
-        const hasCommon = allBranches.some(b => !b.serviceType);
-        const typesSummary = [
-            ...new Set(allBranches.map(b => b.serviceType).filter(Boolean)),
-            ...(hasCommon ? ['Común'] : [])
-        ].join(' / ');
-        const allDests = [...new Set(allBranches.map(b => b.destination).filter(Boolean))];
-        const destSum = busLeg.destinationSummary || allDests.slice(0, 3).join(' · ');
-        footerMeta = [destSum, (hasFast || hasCommon) ? typesSummary : ''].filter(Boolean).join(' · ');
     }
 
+    const summaryPillText = selected
+        ? `Solo ${selected}`
+        : `Todos`;
+
     return `
-        <div class="dir-branch-picker" role="group" aria-label="Ramales del ${safeHtml(baseLine)} (${allBranches.length})">
-            <div class="dir-branch-picker-head">
-                <span class="dir-branch-picker-title">Ramales del ${safeHtml(baseLine)} (${allBranches.length})</span>
-                ${selected ? `<span class="dir-branch-active-pill">Solo ${safeHtml(selected)} en mapa</span>` : ''}
+        <div class="dir-collapsible-block dir-branch-collapsible${branchesOpen ? ' is-open' : ''}">
+            <button type="button" class="dir-detail-toggle" data-toggle-section="branches" data-route-idx="${routeIndex}" data-action-stop="true" aria-expanded="${branchesOpen}">
+                <span class="dir-detail-toggle-main">
+                    <span class="dir-detail-toggle-title">🔀 Ramales del ${safeHtml(baseLine)} (${allBranches.length})</span>
+                    <span class="dir-branch-active-pill">${safeHtml(summaryPillText)}</span>
+                </span>
+                <span class="dir-detail-toggle-cta">${branchesOpen ? 'Ocultar ▴' : 'Elegir ▾'}</span>
+            </button>
+            <div class="dir-detail-panel dir-branch-panel" data-section-panel="branches" ${branchesOpen ? '' : 'hidden'}>
+                <div class="dir-branch-picker" role="group" aria-label="Ramales del ${safeHtml(baseLine)} (${allBranches.length})">
+                    ${groupsHtml}
+                    ${footerMeta ? `<div class="dir-branch-selected-meta">${safeHtml(footerMeta)}</div>` : ''}
+                </div>
             </div>
-            <div class="dir-branch-pills-row">
-                ${allChip}
-                ${branchChips}
-            </div>
-            ${footerMeta ? `<div class="dir-branch-selected-meta">${safeHtml(footerMeta)}</div>` : ''}
         </div>
     `;
 }
@@ -1883,25 +1892,27 @@ function renderDirectionsResults() {
         const walkSummary = formatWalkSummaryBlocks(route);
 
         const busLegsForPills = (route.legs || []).filter(l => l && l.mode === 'bus');
-        const walkLegsForPills = (route.legs || []).filter(l => l && l.mode === 'walk');
         let busPillCursor = 0;
-        let walkPillCursor = 0;
-        const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => {
+        // En viajes en transporte público o bici, ocultar píldoras de caminata del resumen (se explican en Paso a paso).
+        const visiblePills = route.type === 'walk'
+            ? (route.summaryPills || [])
+            : (route.summaryPills || []).filter(p => p && p.icon !== '🚶');
+        const pillsHtml = visiblePills.map((pill, pIdx) => {
             let pillText = String(pill.text || '');
-            if (pill.icon === '🚶') {
-                const matchingWalk = walkLegsForPills[walkPillCursor++];
-                const walkDur = Number(matchingWalk?.durationMin);
-                if (Number.isFinite(walkDur) && walkDur > 0) {
-                    pillText = route.type === 'walk' ? `${Math.round(walkDur)} min` : `${Math.round(walkDur)}m`;
-                } else {
-                    pillText = pillText.replace(/\s*min\b/i, 'm');
-                }
-            } else if (pill.icon === '🚌') {
+            if (pill.icon === '🚌') {
                 const matchingLeg = busLegsForPills[busPillCursor++];
-                const rideMin = Number(matchingLeg?.durationMin);
-                if (Number.isFinite(rideMin) && rideMin > 0 && !/\d+\s*(?:m|min)\b/i.test(pillText)) {
-                    const compactName = pillText.replace(/^Línea\s+/i, '').trim() || pillText;
-                    pillText = `${compactName} · ${rideMin}m`;
+                const compactName = pillText.replace(/^Línea\s+/i, '').trim() || pillText;
+                const allBr = Array.isArray(matchingLeg?._allBranches) && matchingLeg._allBranches.length > 0
+                    ? matchingLeg._allBranches
+                    : (Array.isArray(matchingLeg?.validBranches) ? matchingLeg.validBranches : []);
+                if (busLegsForPills.length === 1 && allBr.length <= 1) {
+                    const dest = String(matchingLeg?.destination || allBr[0]?.destination || '').trim();
+                    pillText = dest ? `${compactName} · ${dest}` : compactName;
+                } else {
+                    const rideMin = Number(matchingLeg?.durationMin);
+                    if (Number.isFinite(rideMin) && rideMin > 0 && !/\d+\s*(?:m|min)\b/i.test(pillText)) {
+                        pillText = `${compactName} · ${rideMin}m`;
+                    }
                 }
             }
             const pillColor = safeHtml(pill.color || '#4f46e5');
@@ -1996,7 +2007,6 @@ function renderDirectionsResults() {
                         <div class="card-header-row">
                             <div class="card-duration-wrap">
                                 <span class="card-duration">${safeHtml(fmtDur(route.durationMin))}</span>
-                                ${!isActive ? `<span class="card-distance">${safeHtml(walkSummary.replace(' a pie', ''))}</span>` : ''}
                             </div>
                             <div class="card-header-right">
                                 ${tagBadge}

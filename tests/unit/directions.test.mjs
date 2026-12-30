@@ -1013,7 +1013,7 @@ test('renderDirectionsResults muestra en la tarjeta el próximo arribo, caminata
     assert.match(html, /card-timing-box/);
     assert.match(html, /Salí en \d+ min/);
     assert.match(html, /Próximo:.*8 min/);
-    assert.match(html, /4m/);
+    assert.match(html, /Caminar .*~4 min/);
 });
 
 test('computeRouteDepartureTiming cubre respaldo geométrico de colectivo sin approachCoords y estados límite', () => {
@@ -1979,7 +1979,7 @@ test('computeRouteDepartureTiming usa horario programado con aviso cuando no hay
     assert.match(compactHtml, /10:12/);
 
     const detailHtml = app.buildRouteTimingHtml(timing, { routeIndex: 0, compact: false });
-    assert.match(detailHtml, /Programado · sin GPS/);
+    assert.match(detailHtml, /Programado/);
     assert.match(detailHtml, /10:12/);
     assert.match(detailHtml, /cada ~10 min/i);
 
@@ -2558,9 +2558,9 @@ test('selectDirectionsBusBranch: aislar ramal 60W actualiza tiempos, horarios, m
     assert.equal(arrivalsOnlyW.length, 1);
     assert.equal(arrivalsOnlyW[0].vehicleKey, 'vW');
 
-    // 3. El HTML muestra el selector con 60W seleccionado y badge "Solo 60W en mapa"
+    // 3. El HTML muestra el selector colapsable con 60W seleccionado y badge "Solo 60W"
     const html = mockElements.get('directions-results').innerHTML;
-    assert.match(html, /Solo 60W en mapa/);
+    assert.match(html, /Solo 60W/);
     assert.match(html, /data-action="directions-select-branch"/);
 
     // 4. Volver a "all" restaura ambos ramales (60W y 60S)
