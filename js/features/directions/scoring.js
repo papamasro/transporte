@@ -7,13 +7,93 @@ import { getMaxWalkPathMeters, getRouteTotalWalkMeters } from './state.js';
 function getRouteBusLinesKey(route) {
     const busLegs = (route?.legs || []).filter(l => l.mode === 'bus');
     if (busLegs.length === 0) return route?.title || route?.id || 'bus';
-    const baseKey = busLegs.map(l => {
+    return busLegs.map(l => {
         const name = l.lineName || '';
         const digits = name.replace(/[^0-9]/g, '');
         return digits || name.toLowerCase().replace(/línea\s*/, '').trim();
     }).join('+');
-    const tier = String(route?.serviceTier || busLegs[0]?.serviceTier || '').trim().toLowerCase();
-    return tier ? `${baseKey}:${tier}` : baseKey;
+}
+
+// Fusiona dos opciones de la misma línea base (p. ej. 194 Común y 194 Expreso) en una sola tarjeta
+// conservando todos los ramales ordenados del más rápido al más lento para elegirlos dentro de la tarjeta.
+function mergeSameLineBusRoutes(a, b) {
+    if (!a) return b;
+    if (!b) return a;
+    const primary = compareDirectionsRoutes(a, b) <= 0 ? a : b;
+    const secondary = primary === a ? b : a;
+    const pLegs = Array.isArray(primary.legs) ? primary.legs : [];
+    const sLegs = Array.isArray(secondary.legs) ? secondary.legs : [];
+    const pBusIdx = pLegs.findIndex(l => l && l.mode === 'bus');
+    const sBus = sLegs.find(l => l && l.mode === 'bus');
+    if (pBusIdx < 0 || !sBus) return primary;
+
+    const pBus = pLegs[pBusIdx];
+    const collectBranches = (leg, routeObj) => {
+        if (Array.isArray(leg.validBranches) && leg.validBranches.length > 0) return leg.validBranches;
+        const cleanLine = String(leg.lineName || '').replace(/^Línea\s+/i, '').trim();
+        if (!cleanLine) return [];
+        return [{
+            line: cleanLine,
+            destination: leg.destination || '',
+            ...(leg.serviceType ? { serviceType: leg.serviceType } : {}),
+            ...(leg.via ? { via: leg.via } : {}),
+            ...(leg.headsign ? { headsign: leg.headsign } : {}),
+            boardStop: leg.fromName || '',
+            alightStop: leg.toName || '',
+            busMinutes: leg.durationMin,
+            durationMin: routeObj?.durationMin,
+            distanceMeters: leg.distanceMeters,
+            stopsCount: leg.stopsCount,
+            ...(leg.timeSource ? { timeSource: leg.timeSource } : {}),
+            ...(leg.rideMinByService ? { rideMinByService: leg.rideMinByService } : {}),
+            ...(leg.schedule ? { schedule: leg.schedule } : {}),
+            ...(Number.isFinite(Number(leg.directionId)) ? { directionId: Number(leg.directionId) } : {}),
+            coords: leg.coords,
+            approachCoords: leg.approachCoords,
+            stops: leg.stops,
+            sameStop: true
+        }];
+    };
+
+    const byKey = new Map();
+    const allRaw = [...collectBranches(pBus, primary), ...collectBranches(sBus, secondary)];
+    for (const br of allRaw) {
+        if (!br) continue;
+        const code = String(br.line || br.branch || '').trim().toUpperCase();
+        const k = code || `${String(br.destination || '').toLowerCase()}|${String(br.serviceType || '').toLowerCase()}|${String(br.via || '').toLowerCase()}`;
+        const prev = byKey.get(k);
+        const brDur = Number(br.durationMin ?? br.busMinutes ?? 999);
+        const prevDur = prev ? Number(prev.durationMin ?? prev.busMinutes ?? 999) : Infinity;
+        if (!prev || brDur < prevDur) {
+            byKey.set(k, br);
+        }
+    }
+
+    const mergedBranches = Array.from(byKey.values()).sort((x, y) => {
+        const dx = Number(x.durationMin ?? x.busMinutes ?? 999);
+        const dy = Number(y.durationMin ?? y.busMinutes ?? 999);
+        if (dx !== dy) return dx - dy;
+        const fx = x.serviceType ? 0 : 1;
+        const fy = y.serviceType ? 0 : 1;
+        if (fx !== fy) return fx - fy;
+        return String(x.line || '').localeCompare(String(y.line || ''), 'es');
+    });
+
+    const serviceTypesSet = new Set(
+        mergedBranches.map(br => String(br.serviceType || '').trim()).filter(Boolean)
+    );
+    const hasCommonService = mergedBranches.some(br => !br.serviceType);
+    const mergedBusLeg = {
+        ...pBus,
+        validBranches: mergedBranches,
+        serviceTypes: Array.from(serviceTypesSet),
+        hasCommonService
+    };
+    const nextLegs = pLegs.map((l, idx) => (idx === pBusIdx ? mergedBusLeg : l));
+    return {
+        ...primary,
+        legs: nextLegs
+    };
 }
 
 function getBusFinalWalkMaxMeters() {
@@ -221,5 +301,5 @@ function selectTopDirectionsRoutes(routes, limit = 3) {
     return topRoutes;
 }
 
-Object.assign(globalThis, { getRouteBusLinesKey, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteBikeDistanceMeters, isMotorizedPublicTransitRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes, BIKE_LONG_TRIP_THRESHOLD_M });
-export { getRouteBusLinesKey, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteBikeDistanceMeters, isMotorizedPublicTransitRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes, BIKE_LONG_TRIP_THRESHOLD_M };
+Object.assign(globalThis, { getRouteBusLinesKey, mergeSameLineBusRoutes, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteBikeDistanceMeters, isMotorizedPublicTransitRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes, BIKE_LONG_TRIP_THRESHOLD_M });
+export { getRouteBusLinesKey, mergeSameLineBusRoutes, getBusFinalWalkMaxMeters, getBusLegColor, colorBusLegs, getBusLegEndpoint, getBusEgressWalkDistance, getNearbySingleBusRoute, getRouteBikeDistanceMeters, isMotorizedPublicTransitRoute, getRouteRankingScore, getRouteTransferCount, compareDirectionsRoutes, selectTopDirectionsRoutes, BIKE_LONG_TRIP_THRESHOLD_M };

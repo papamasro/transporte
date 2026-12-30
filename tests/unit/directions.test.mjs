@@ -20,6 +20,7 @@ function createDirectionsApp(cacheOverride = {}, runtimeGlobals = {}) {
                         const on = force !== undefined ? force : !this.owner.classes.has(c);
                         on ? this.owner.classes.add(c) : this.owner.classes.delete(c);
                     },
+                    
                     contains(c) { return this.owner.classes.has(c); }
                 },
                 setAttribute() {},
@@ -2768,3 +2769,56 @@ test('APP_CONFIG.DIRECTIONS permite ajustar margen de colectivos alcanzables y z
     app.selectDirectionsRoute(0);
     assert.equal(fitCalls[0]?.maxZoom, 14);
 });
+
+test('mergeSameLineBusRoutes fusiona Común y Expreso de la misma línea (ej. 194 y 57) en una sola tarjeta con todos los ramales', () => {
+    const { app } = createDirectionsApp();
+    const common194 = {
+        id: 'bus-194-common',
+        type: 'bus',
+        serviceTier: 'common',
+        title: 'Línea 194 · Zárate',
+        durationMin: 33,
+        distanceMeters: 10900,
+        legs: [
+            { mode: 'walk', distanceMeters: 850, durationMin: 11 },
+            {
+                mode: 'bus',
+                lineName: 'Línea 194',
+                durationMin: 16,
+                validBranches: [
+                    { line: '194A', destination: 'Zárate', busMinutes: 16, durationMin: 33 }
+                ]
+            },
+            { mode: 'walk', distanceMeters: 420, durationMin: 6 }
+        ]
+    };
+    const fast194 = {
+        id: 'bus-194-fast',
+        type: 'bus',
+        serviceTier: 'fast',
+        title: 'Línea 194 · Est. Escobar',
+        durationMin: 41,
+        distanceMeters: 10900,
+        legs: [
+            { mode: 'walk', distanceMeters: 850, durationMin: 11 },
+            {
+                mode: 'bus',
+                lineName: 'Línea 194',
+                durationMin: 15,
+                validBranches: [
+                    { line: '194E', destination: 'Est. Escobar', serviceType: 'Expreso', busMinutes: 15, durationMin: 41 }
+                ]
+            },
+            { mode: 'walk', distanceMeters: 420, durationMin: 5 }
+        ]
+    };
+
+    assert.equal(app.getRouteBusLinesKey(common194), app.getRouteBusLinesKey(fast194), 'Misma línea base debe tener la misma clave aunque difiera serviceTier');
+    const merged = app.mergeSameLineBusRoutes(common194, fast194);
+    const busLeg = merged.legs.find(l => l.mode === 'bus');
+    assert.equal(merged.durationMin, 33);
+    assert.deepEqual([...busLeg.validBranches.map(b => b.line)], ['194A', '194E']);
+    assert.equal(busLeg.hasCommonService, true);
+    assert.deepEqual([...busLeg.serviceTypes], ['Expreso']);
+});
+

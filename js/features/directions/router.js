@@ -14,6 +14,7 @@ import {
 } from './state.js';
 import {
     getRouteBusLinesKey,
+    mergeSameLineBusRoutes,
     colorBusLegs,
     getNearbySingleBusRoute,
     compareDirectionsRoutes,
@@ -393,12 +394,16 @@ async function computeRoutes(origin, destination, prestartedBusPromise = null) {
         const busRoutesToShow = nearbySingleBusRoutes.length >= 2
             ? nearbySingleBusRoutes.slice(0, 8)
             : normalizedBusRoutes;
-        // Deduplicar ramales que usan las mismas líneas base (ej: 114A+19 vs 114B+19 → solo el mejor)
+        // Deduplicar ramales que usan las mismas líneas base (fusiona Común + Rápido/Expreso en una sola tarjeta)
         const seenBusBases = new Map();
         for (const r of busRoutesToShow) {
             const key = getRouteBusLinesKey(r);
             const existing = seenBusBases.get(key);
-            if (!existing || compareDirectionsRoutes(r, existing) < 0) {
+            if (!existing) {
+                seenBusBases.set(key, r);
+            } else if (typeof mergeSameLineBusRoutes === 'function') {
+                seenBusBases.set(key, mergeSameLineBusRoutes(existing, r));
+            } else if (compareDirectionsRoutes(r, existing) < 0) {
                 seenBusBases.set(key, r);
             }
         }

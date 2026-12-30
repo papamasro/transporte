@@ -391,12 +391,16 @@ async function findBusRouteOptions(origin, destination) {
             return normalized;
         });
 
-    // Agrupar ramales del mismo conjunto de líneas: conservar el mejor por menos transbordos, menos caminata y duración
+    // Agrupar ramales del mismo conjunto de líneas en una sola tarjeta (combinando Común y Expreso/Rápido)
     const seenLineBases = new Map();
     for (const route of rawRoutes) {
         const key = getRouteBusLinesKey(route);
         const existing = seenLineBases.get(key);
-        if (!existing || compareDirectionsRoutes(route, existing) < 0) {
+        if (!existing) {
+            seenLineBases.set(key, route);
+        } else if (typeof mergeSameLineBusRoutes === 'function') {
+            seenLineBases.set(key, mergeSameLineBusRoutes(existing, route));
+        } else if (compareDirectionsRoutes(route, existing) < 0) {
             seenLineBases.set(key, route);
         }
     }

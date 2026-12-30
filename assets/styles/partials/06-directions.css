@@ -1459,17 +1459,16 @@ html[data-map-theme="dark"] .directions-card:hover .dir-card-cta { color: #fff; 
 }
 
 .directions-card.is-compact .card-legs-flow {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 5px;
-    overflow: hidden;
+    overflow: visible;
 }
 
 .directions-card.is-compact .leg-pill {
-    padding: 3.5px 8px;
-    font-size: 12px;
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
+    padding: 4px 9px;
+    font-size: 12.5px;
+    flex: 0 0 auto;
+    max-width: none;
     white-space: nowrap;
 }
 
@@ -1477,28 +1476,23 @@ html[data-map-theme="dark"] .directions-card:hover .dir-card-cta { color: #fff; 
     flex: 0 0 auto;
 }
 
-.directions-card.is-compact .leg-pill > span:last-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
 .card-timing-box.is-compact {
-    padding: 6px 10px;
+    padding: 7px 10px;
     border-radius: 10px;
-    font-size: 11.5px;
+    font-size: 12.5px;
 }
 
 .card-timing-compact-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 5px;
-    line-height: 1.3;
-    color: var(--text-muted);
+    gap: 6px;
+    line-height: 1.35;
+    color: var(--text-soft);
 }
 
 .card-timing-box.is-compact .card-timing-action {
-    font-size: 12px;
+    font-size: 12.5px;
 }
 
 .card-tag {
@@ -1543,6 +1537,9 @@ html[data-map-theme="dark"] .card-tag-direct {
     border-radius: 9px;
     font-weight: 700;
     font-size: 12.5px;
+    background-color: color-mix(in srgb, var(--pill-color, #4f46e5) 12%, transparent);
+    color: var(--pill-color, #4f46e5);
+    border: 1px solid color-mix(in srgb, var(--pill-color, #4f46e5) 34%, transparent);
 }
 
 .leg-arrow {

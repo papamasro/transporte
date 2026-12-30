@@ -4322,17 +4322,16 @@ html[data-map-theme="dark"] .directions-card:hover .dir-card-cta { color: #fff; 
 }
 
 .directions-card.is-compact .card-legs-flow {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 5px;
-    overflow: hidden;
+    overflow: visible;
 }
 
 .directions-card.is-compact .leg-pill {
-    padding: 3.5px 8px;
-    font-size: 12px;
-    flex: 0 1 auto;
-    min-width: 0;
-    max-width: 100%;
+    padding: 4px 9px;
+    font-size: 12.5px;
+    flex: 0 0 auto;
+    max-width: none;
     white-space: nowrap;
 }
 
@@ -4340,28 +4339,23 @@ html[data-map-theme="dark"] .directions-card:hover .dir-card-cta { color: #fff; 
     flex: 0 0 auto;
 }
 
-.directions-card.is-compact .leg-pill > span:last-child {
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
 .card-timing-box.is-compact {
-    padding: 6px 10px;
+    padding: 7px 10px;
     border-radius: 10px;
-    font-size: 11.5px;
+    font-size: 12.5px;
 }
 
 .card-timing-compact-row {
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 5px;
-    line-height: 1.3;
-    color: var(--text-muted);
+    gap: 6px;
+    line-height: 1.35;
+    color: var(--text-soft);
 }
 
 .card-timing-box.is-compact .card-timing-action {
-    font-size: 12px;
+    font-size: 12.5px;
 }
 
 .card-tag {
@@ -4406,6 +4400,9 @@ html[data-map-theme="dark"] .card-tag-direct {
     border-radius: 9px;
     font-weight: 700;
     font-size: 12.5px;
+    background-color: color-mix(in srgb, var(--pill-color, #4f46e5) 12%, transparent);
+    color: var(--pill-color, #4f46e5);
+    border: 1px solid color-mix(in srgb, var(--pill-color, #4f46e5) 34%, transparent);
 }
 
 .leg-arrow {
@@ -7137,21 +7134,42 @@ html[data-map-theme="dark"] .dir-stop-callout {
 .dir-accordion-card .card-legs-flow {
     display: flex;
     align-items: center;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 5px;
-    overflow-x: auto;
-    scrollbar-width: none;
-}
-
-.dir-accordion-card .card-legs-flow::-webkit-scrollbar {
-    display: none;
 }
 
 .dir-accordion-card .leg-pill {
-    flex-shrink: 0;
+    flex: 0 0 auto;
     max-width: none;
-    padding: 3px 8px;
-    font-size: 11.5px;
+    padding: 4px 9px;
+    font-size: 12.5px;
+    background-color: color-mix(in srgb, var(--pill-color, #4f46e5) 12%, transparent);
+    color: var(--pill-color, #4f46e5);
+    border: 1px solid color-mix(in srgb, var(--pill-color, #4f46e5) 34%, transparent);
+}
+
+html[data-map-theme="dark"] .dir-accordion-card .leg-pill,
+html[data-map-theme="dark"] .leg-pill {
+    background-color: color-mix(in srgb, var(--pill-color, #6366f1) 24%, rgba(15, 23, 42, 0.72));
+    color: color-mix(in srgb, var(--pill-color, #93c5fd) 36%, #ffffff);
+    border: 1px solid color-mix(in srgb, var(--pill-color, #818cf8) 54%, transparent);
+}
+
+html[data-map-theme="dark"] .dir-accordion-card .leg-pill.is-walk-pill,
+html[data-map-theme="dark"] .leg-pill.is-walk-pill {
+    background-color: rgba(148, 163, 184, 0.16);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.34);
+}
+
+.dir-accordion-card .card-board-stop {
+    font-size: 12.5px;
+    color: var(--text-soft);
+}
+
+.dir-accordion-card .dir-branches-compact {
+    font-size: 12px;
+    color: var(--text-soft);
 }
 
 .card-timing-box.is-clean {

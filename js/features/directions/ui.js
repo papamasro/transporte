@@ -1885,8 +1885,10 @@ function renderDirectionsResults() {
         const busLegsForPills = (route.legs || []).filter(l => l && l.mode === 'bus');
         let busPillCursor = 0;
         const pillsHtml = (route.summaryPills || []).map((pill, pIdx) => {
-            let pillText = pill.text;
-            if (pill.icon === '🚌') {
+            let pillText = String(pill.text || '');
+            if (pill.icon === '🚶') {
+                pillText = pillText.replace(/\s*min\b/i, 'm');
+            } else if (pill.icon === '🚌') {
                 const matchingLeg = busLegsForPills[busPillCursor++];
                 const rideMin = Number(matchingLeg?.durationMin);
                 if (Number.isFinite(rideMin) && rideMin > 0 && !/\d+\s*(?:m|min)\b/i.test(pillText)) {
@@ -1894,9 +1896,10 @@ function renderDirectionsResults() {
                     pillText = `${compactName} · ${rideMin}m`;
                 }
             }
+            const pillColor = safeHtml(pill.color || '#4f46e5');
             return `
                 ${pIdx > 0 ? '<span class="leg-arrow" aria-hidden="true">➔</span>' : ''}
-                <span class="leg-pill${pill.icon === '🚶' ? ' is-walk-pill' : ''}" style="background-color: ${safeHtml(pill.color)}15; color: ${safeHtml(pill.color)}; border: 1px solid ${safeHtml(pill.color)}40;">
+                <span class="leg-pill${pill.icon === '🚶' ? ' is-walk-pill' : ''}" style="--pill-color: ${pillColor};">
                     <span aria-hidden="true">${safeHtml(pill.icon)}</span>
                     <span>${safeHtml(pillText)}</span>
                 </span>
