@@ -110,6 +110,9 @@ test.describe('búsqueda con sugerencias', () => {
         await page.route('https://photon.komoot.io/**', route => route.fulfill({
             status: 200, contentType: 'application/json', body: JSON.stringify({ features: [] })
         }));
+        await page.route('https://nominatim.openstreetmap.org/**', route => route.fulfill({
+            status: 200, contentType: 'application/json', body: JSON.stringify([])
+        }));
         await bootApp(page);
         await focusSearch(page);
         const clear = page.locator('#search-clear');

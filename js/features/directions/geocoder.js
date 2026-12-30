@@ -223,55 +223,125 @@ async function searchUsigLocations(query, signal, requestedHouseNumber) {
     }
 }
 
+const AMBA_PHOTON_BBOX = '-59.0,-35.1,-57.8,-34.2';
+const AMBA_NOMINATIM_VIEWBOX = '-59.0,-34.2,-57.8,-35.1';
+
+function parsePhotonFeatures(features, query, requestedHouseNumber) {
+    const matches = [];
+    for (const feat of (Array.isArray(features) ? features : [])) {
+        const props = feat.properties || {};
+        const coords = feat.geometry?.coordinates;
+        if (!coords || coords.length < 2) continue;
+
+        const lon = Number(coords[0]);
+        const lat = Number(coords[1]);
+        if (!isInsideAmbaCoords(lat, lon)) continue;
+
+        const streetAddress = [props.street, props.housenumber].filter(Boolean).join(' ');
+        const featureName = String(props.name || '').trim();
+        const isIntersection = /\s(?:y|&|\/|con)\s/i.test(query) &&
+            /\s(?:y|&|\/|con)\s/i.test(featureName);
+        // Si el usuario busca un lugar (sin número de altura), priorizar el nombre del lugar (ej. "Centro Cultural Recoleta")
+        // en vez de taparlo con su dirección ("Junín 1930").
+        const title = (isIntersection && featureName)
+            || (requestedHouseNumber ? (streetAddress || featureName) : (featureName || streetAddress))
+            || props.city
+            || '';
+        const hasRequestedHouseNumber = !!requestedHouseNumber &&
+            String(props.housenumber || '').toLowerCase() === requestedHouseNumber;
+
+        const parts = [];
+        if (isIntersection && streetAddress) parts.push(streetAddress);
+        else if (!requestedHouseNumber && featureName && streetAddress && streetAddress !== featureName) parts.push(streetAddress);
+        else if (requestedHouseNumber && streetAddress && featureName && featureName !== props.street) parts.push(featureName);
+        const area = props.city || props.district || props.county || '';
+        if (area) parts.push(area);
+        if (props.state && props.state !== area) parts.push(props.state);
+        const subtitle = parts.join(', ') || 'Buenos Aires';
+
+        if (title) {
+            matches.push({
+                type: 'address',
+                source: 'photon',
+                title,
+                subtitle,
+                lat,
+                lon,
+                icon: '📍',
+                hasRequestedHouseNumber
+            });
+        }
+    }
+    matches.sort((a, b) => Number(b.hasRequestedHouseNumber) - Number(a.hasRequestedHouseNumber));
+    return matches;
+}
+
+async function searchNominatimLocations(query, signal, requestedHouseNumber) {
+    if (typeof fetch !== 'function') return [];
+    try {
+        const nomUrl = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(query)}&viewbox=${AMBA_NOMINATIM_VIEWBOX}&bounded=1&format=jsonv2&addressdetails=1&limit=6&accept-language=es`;
+        const resp = await fetch(nomUrl, { signal });
+        if (!resp?.ok) return [];
+        const rows = await resp.json();
+        if (!Array.isArray(rows)) return [];
+        const matches = [];
+        for (const row of rows) {
+            const lat = Number(row?.lat);
+            const lon = Number(row?.lon);
+            if (!isInsideAmbaCoords(lat, lon)) continue;
+            const addr = row?.address || {};
+            const streetAddress = [addr.road, addr.house_number].filter(Boolean).join(' ');
+            const rawName = String(row?.name || '').trim() || String(row?.display_name || '').split(',')[0].trim();
+            const title = requestedHouseNumber ? (streetAddress || rawName) : (rawName || streetAddress);
+            if (!title) continue;
+            const area = addr.suburb || addr.neighbourhood || addr.city_district || addr.city || addr.town || addr.state || 'Buenos Aires';
+            const subParts = [];
+            if (streetAddress && streetAddress !== title) subParts.push(streetAddress);
+            if (area && area !== title) subParts.push(area);
+            matches.push({
+                type: 'address',
+                source: 'nominatim',
+                title,
+                subtitle: subParts.join(', ') || 'Buenos Aires',
+                lat,
+                lon,
+                icon: '📍',
+                hasRequestedHouseNumber: !!requestedHouseNumber && String(addr.house_number || '').toLowerCase() === requestedHouseNumber
+            });
+        }
+        return matches;
+    } catch {
+        return [];
+    }
+}
+
 async function searchPhotonLocations(query, signal, requestedHouseNumber) {
     if (typeof fetch !== 'function') return { matches: [], error: false };
     try {
-        const photonUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=-34.6037&lon=-58.3816&limit=10&lang=default`;
-        const resp = await fetch(photonUrl, { signal });
+        // 1. Photon acotado al bbox de AMBA: evita que lugares locales ("konex", "hospital italiano", "centro cultural")
+        // queden tapados por resultados de otros países/provincias.
+        const bboxUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&bbox=${AMBA_PHOTON_BBOX}&limit=10&lang=default`;
+        const resp = await fetch(bboxUrl, { signal });
         if (!resp?.ok) return { matches: [], error: true };
 
         const data = await resp.json();
-        const features = Array.isArray(data?.features) ? data.features : [];
-        const matches = [];
-        for (const feat of features) {
-            const props = feat.properties || {};
-            const coords = feat.geometry?.coordinates;
-            if (!coords || coords.length < 2) continue;
+        let matches = parsePhotonFeatures(data?.features, query, requestedHouseNumber);
 
-            const lon = Number(coords[0]);
-            const lat = Number(coords[1]);
-            if (!isInsideAmbaCoords(lat, lon)) continue;
-
-            const streetAddress = [props.street, props.housenumber].filter(Boolean).join(' ');
-            const featureName = String(props.name || '');
-            const isIntersection = /\s(?:y|&|\/|con)\s/i.test(query) &&
-                /\s(?:y|&|\/|con)\s/i.test(featureName);
-            const title = (isIntersection && featureName) || streetAddress || featureName || props.city || '';
-            const hasRequestedHouseNumber = !!requestedHouseNumber &&
-                String(props.housenumber || '').toLowerCase() === requestedHouseNumber;
-
-            const parts = [];
-            if (isIntersection && streetAddress) parts.push(streetAddress);
-            else if (streetAddress && featureName && featureName !== props.street) parts.push(featureName);
-            if (props.city || props.district || props.county) parts.push(props.city || props.district || props.county);
-            if (props.state) parts.push(props.state);
-            const subtitle = parts.join(', ') || 'Buenos Aires';
-
-            if (title) {
-                matches.push({
-                    type: 'address',
-                    source: 'photon',
-                    title,
-                    subtitle,
-                    lat,
-                    lon,
-                    icon: '📍',
-                    hasRequestedHouseNumber
-                });
+        // 2. Respaldo Photon por cercanía (algunos POIs como "planetario" responden mejor con lat/lon que con bbox).
+        if (matches.length === 0) {
+            const biasUrl = `https://photon.komoot.io/api/?q=${encodeURIComponent(query)}&lat=-34.6037&lon=-58.3816&limit=10&lang=default`;
+            const biasResp = await fetch(biasUrl, { signal }).catch(() => null);
+            if (biasResp?.ok) {
+                const biasData = await biasResp.json().catch(() => null);
+                matches = parsePhotonFeatures(biasData?.features, query, requestedHouseNumber);
             }
         }
 
-        matches.sort((a, b) => Number(b.hasRequestedHouseNumber) - Number(a.hasRequestedHouseNumber));
+        // 3. Respaldo Nominatim OSM (acotado a AMBA) para lugares culturales/comercios que Photon no indexó (ej. "palacio libertad").
+        if (matches.length === 0) {
+            matches = await searchNominatimLocations(query, signal, requestedHouseNumber);
+        }
+
         return { matches, error: false };
     } catch (error) {
         if (error?.name !== 'AbortError') {

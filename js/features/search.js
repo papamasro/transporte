@@ -360,8 +360,11 @@ function shouldFetchUniversalPlaces(rawValue, localEntries) {
     if (trimmed.length < 4) return false;
     if (!/[a-záéíóúñ]/i.test(trimmed)) return false;
     if (SEARCH_BUS_LINE_PATTERN.test(trimmed.replace(/^(?:l[ií]nea|colectivo|bondi)\s+/i, ''))) return false;
+    if (/^(?:l[ií]nea|subte|tren|ferrocarril|ecobici)\b/i.test(trimmed)) return false;
     if (SEARCH_STREET_ADDRESS_PATTERN.test(trimmed)) return true;
-    return !Array.isArray(localEntries) || localEntries.length === 0;
+    // Búsquedas de lugares/POIs (ej. "centro cultural", "konex", "hospital italiano"): consultar aunque exista alguna estación homónima.
+    if (trimmed.includes(' ')) return true;
+    return !Array.isArray(localEntries) || localEntries.length < 3;
 }
 
 function cancelUniversalPlaceSearch() {
@@ -406,7 +409,7 @@ function scheduleUniversalPlaceSearch(rawValue, localEntries) {
             const merged = typeof mergeGeocoderMatches === 'function'
                 ? mergeGeocoderMatches(usigList, photonList)
                 : [...usigList, ...photonList].slice(0, 5);
-            const placeEntries = merged.slice(0, 4).map((item, idx) => ({
+            const placeEntries = merged.slice(0, 5).map((item, idx) => ({
                 kind: 'place',
                 type: 'place',
                 id: `place-${idx}-${item.lat}-${item.lon}`,

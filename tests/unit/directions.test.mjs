@@ -2976,5 +2976,52 @@ test('findBikeLanePath no muta la red entre búsquedas consecutivas y enrichBike
     assert.equal(routeFar.legs[0].distanceMeters, 3000);
 });
 
+test('searchPhotonLocations usa bbox AMBA, prioriza nombre del lugar (Centro Cultural Recoleta) y cae a Nominatim si Photon no encuentra', async () => {
+    const requestedUrls = [];
+    const { app } = createDirectionsApp({}, {
+        fetch: async (url) => {
+            requestedUrls.push(String(url));
+            if (String(url).includes('photon.komoot.io') && String(url).includes('centro%20cultural')) {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        features: [{
+                            geometry: { coordinates: [-58.3924, -34.5865] },
+                            properties: { name: 'Centro Cultural Recoleta', street: 'Junín', housenumber: '1930', city: 'Buenos Aires' }
+                        }]
+                    })
+                };
+            }
+            if (String(url).includes('photon.komoot.io')) {
+                return { ok: true, json: async () => ({ features: [] }) };
+            }
+            if (String(url).includes('nominatim.openstreetmap.org')) {
+                return {
+                    ok: true,
+                    json: async () => ([{
+                        name: 'Palacio Libertad - Domingo F. Sarmiento',
+                        lat: '-34.6035',
+                        lon: '-58.3694',
+                        address: { road: 'Sarmiento', house_number: '151', suburb: 'San Nicolás' }
+                    }])
+                };
+            }
+            return { ok: false, json: async () => ({}) };
+        }
+    });
+
+    const res1 = await app.searchPhotonLocations('centro cultural recoleta', undefined, '');
+    assert.equal(res1.matches.length, 1);
+    assert.equal(res1.matches[0].title, 'Centro Cultural Recoleta', 'Debe mostrar el nombre del lugar como título principal');
+    assert.match(res1.matches[0].subtitle, /Junín 1930/);
+    assert.ok(requestedUrls[0].includes('bbox=-59.0,-35.1,-57.8,-34.2'), 'Debe enviar bbox de AMBA a Photon');
+
+    const res2 = await app.searchPhotonLocations('palacio libertad', undefined, '');
+    assert.equal(res2.matches.length, 1);
+    assert.equal(res2.matches[0].title, 'Palacio Libertad - Domingo F. Sarmiento');
+    assert.ok(requestedUrls.some(u => u.includes('nominatim.openstreetmap.org')), 'Debe usar Nominatim de respaldo si Photon no devuelve resultados');
+});
+
+
 
 
