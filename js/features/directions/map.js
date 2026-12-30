@@ -683,17 +683,47 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
                     }
                 }
 
-                L.marker(walkPillCoords, {
-                    interactive: false,
-                    zIndexOffset: 515,
-                    icon: L.divIcon({
-                        className: 'dir-live-pill-wrap',
-                        html: `<div class="dir-live-pill dir-live-pill-walk"><span>🚶 ${safeHtml(walkLabel)}</span></div>`,
-                        iconSize: [0, 0],
-                        iconAnchor: [walkAnchorX, walkAnchorY]
-                    })
-                }).addTo(liveLayer);
+                // El tiempo de caminata ahora va unificado dentro del cartel único de la parada (sin píldora violeta suelta).
             }
+        }
+
+        // 2b. Cartel único unificado en la parada de subida (SUBÍS + nombre + caminata + horario/GPS en un solo cartel limpio)
+        if (hasBoardStop && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
+            const rawStopName = firstBusLeg.stops?.find(s => s.role === 'board')?.name || firstBusLeg.fromName || '';
+            const shortName = shortenStopLabelForMap(rawStopName);
+            const walkMin = Number.isFinite(Number(routeTiming?.walkToStopMin))
+                ? Math.round(Number(routeTiming.walkToStopMin))
+                : (accessWalkMeters >= 30 ? Math.max(1, Math.round(accessWalkMeters / 80)) : 0);
+            const metaParts = [];
+            if (walkMin > 0) {
+                metaParts.push(`<span class="dir-stop-callout-walk">🚶 ${walkMin} min</span>`);
+            }
+            if (trackedList.length > 0) {
+                const eta = Number(trackedList[0]?.etaMin);
+                if (Number.isFinite(eta)) {
+                    const etaTxt = eta <= 0 ? 'ahora' : `en ${eta} min`;
+                    metaParts.push(`<span class="dir-stop-callout-live">● ${safeHtml(etaTxt)}</span>`);
+                }
+            } else if (routeTiming?.source === 'scheduled') {
+                const schedClock = routeTiming.scheduledClockText || routeTiming.arrivals?.[0]?.clockText || '';
+                if (schedClock) {
+                    metaParts.push(`<span class="dir-stop-callout-sched">🕒 ${safeHtml(schedClock)}</span>`);
+                }
+            }
+            const metaHtml = metaParts.length > 0
+                ? `<div class="dir-stop-callout-meta">${metaParts.join('<span class="dir-stop-callout-sep" aria-hidden="true">·</span>')}</div>`
+                : '';
+            const calloutAnchor = computeStopCalloutAnchor(boardLat, boardLon, true);
+            L.marker([boardLat, boardLon], {
+                interactive: false,
+                zIndexOffset: 525,
+                icon: L.divIcon({
+                    className: 'dir-stop-callout-wrap',
+                    html: `<div class="dir-stop-callout is-board is-unified" style="--stop-color:${safeHtml(busColor)}"><div class="dir-stop-callout-top"><span class="dir-stop-callout-tag">Subís</span>${shortName ? `<span class="dir-stop-callout-name">${safeHtml(shortName)}</span>` : ''}</div>${metaHtml}</div>`,
+                    iconSize: [0, 0],
+                    iconAnchor: calloutAnchor
+                })
+            }).addTo(liveLayer);
         }
 
         // 3. Hasta 2 próximos colectivos -> parada de subida en líneas punteadas (2º primero para que el 1º quede por encima)
@@ -709,30 +739,6 @@ function renderDirectionsLiveOverlay(route, precomputedTiming = null) {
                     interactive: false,
                     className: 'dir-bus-approach-preview'
                 }).addTo(liveLayer);
-            }
-            if (hasBoardStop && routeTiming?.source === 'scheduled' && typeof L?.marker === 'function' && typeof L?.divIcon === 'function') {
-                const schedClock = routeTiming.scheduledClockText || routeTiming.arrivals?.[0]?.clockText || '';
-                if (schedClock) {
-                    let schedAnchorY = -44;
-                    const mapInstance = typeof map !== 'undefined' ? map : null;
-                    if (origin && mapInstance && typeof mapInstance.latLngToContainerPoint === 'function') {
-                        try {
-                            const ptO = mapInstance.latLngToContainerPoint([origin.lat, origin.lon]);
-                            const ptB = mapInstance.latLngToContainerPoint([boardLat, boardLon]);
-                            schedAnchorY = (ptB.y - ptO.y) >= 0 ? -46 : 48;
-                        } catch {}
-                    }
-                    L.marker([boardLat, boardLon], {
-                        interactive: false,
-                        zIndexOffset: 525,
-                        icon: L.divIcon({
-                            className: 'dir-live-pill-wrap',
-                            html: `<div class="dir-live-pill dir-live-pill-scheduled"><span>🕒 Prog. ${safeHtml(schedClock)}</span></div>`,
-                            iconSize: [0, 0],
-                            iconAnchor: [0, schedAnchorY]
-                        })
-                    }).addTo(liveLayer);
-                }
             }
         }
 
@@ -1026,7 +1032,7 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
                         zIndexOffset: 480,
                         icon: L.divIcon({
                             className: 'dir-live-pill-wrap',
-                            html: `<div class="dir-live-pill dir-live-pill-bike"><span>🚲 Bicisenda${safeHtml(distLabel)}</span></div>`,
+                            html: `<div class="dir-live-pill dir-live-pill-bike"><span>🚲 ${leg.usesBikeLane === false ? 'En bici' : 'Bicisenda'}${safeHtml(distLabel)}</span></div>`,
                             iconSize: [0, 0],
                             iconAnchor: [0, 0]
                         })
@@ -1084,7 +1090,9 @@ function drawDirectionsRoute(route, { fitBounds = true } = {}) {
                     marker.bindTooltip(label, { direction: 'top', offset: [0, -6] });
 
                     // Etiqueta permanente en el mapa para la esquina de subida y la de bajada
-                    if (typeof L?.marker === 'function' && typeof L?.divIcon === 'function'
+                    // (en colectivo, la parada de subida usa el cartel único unificado de renderDirectionsLiveOverlay)
+                    const skipStaticBoardForBus = isBoard && isFirstTransitLeg && leg.mode === 'bus';
+                    if (!skipStaticBoardForBus && typeof L?.marker === 'function' && typeof L?.divIcon === 'function'
                         && ((isBoard && isFirstTransitLeg) || (isAlight && isLastTransitLeg))) {
                         const shortName = shortenStopLabelForMap(st.name);
                         const roleTag = isBoard

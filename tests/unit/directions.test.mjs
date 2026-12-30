@@ -1568,9 +1568,10 @@ test('al elegir bondi apunta persona y los 2 próximos colectivos a la parada co
     assert.ok(personStopLine, 'traza el camino de la persona hacia la parada de subida');
     assert.deepEqual(JSON.parse(JSON.stringify(personStopLine.coords.at(-1))), [-34.6, -58.4]);
 
-    const walkPill = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-walk'));
-    assert.ok(walkPill, 'muestra tiempo aproximado de la persona a la parada');
-    assert.match(walkPill.opts.icon.html, /~3 min/);
+    const boardCallout = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-stop-callout is-board is-unified'));
+    assert.ok(boardCallout, 'muestra cartel único unificado en la parada de subida con caminata y arribo');
+    assert.match(boardCallout.opts.icon.html, /3 min/);
+    assert.equal(markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-walk')), undefined, 'no muestra píldora suelta de caminata');
 
     // Traza líneas punteadas con halo de contraste para los 2 próximos colectivos (solo el trayecto restante hasta la parada)
     const busStopLines = polylines.filter(p => String(p.opts?.className || '').includes('dir-bus-stop-line'));
@@ -2058,9 +2059,10 @@ test('renderDirectionsLiveOverlay dibuja píldora de horario programado cuando n
     };
 
     app.renderDirectionsLiveOverlay(route);
-    const schedPill = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-scheduled'));
-    assert.ok(schedPill, 'muestra píldora de horario programado sobre la parada cuando no hay GPS');
-    assert.match(schedPill.opts.icon.html, /Prog\. \d{2}:\d{2}/);
+    const boardCallout = markers.find(m => String(m.opts?.icon?.html || '').includes('dir-stop-callout is-board is-unified'));
+    assert.ok(boardCallout, 'muestra cartel único unificado en la parada con horario programado cuando no hay GPS');
+    assert.match(boardCallout.opts.icon.html, /🕒 \d{2}:\d{2}/);
+    assert.equal(markers.find(m => String(m.opts?.icon?.html || '').includes('dir-live-pill-scheduled')), undefined, 'no muestra píldora marrón separada');
 });
 
 test('computeRouteDepartureTiming no inventa servicio en fin de semana para ramales solo hábiles y alinea ETA compacta al segundo colectivo alcanzable', () => {
@@ -2880,5 +2882,99 @@ test('syncRouteDurationWithTiming acota esperas nocturnas extremas, no suma espe
     const picked = app.selectTopDirectionsRoutes([fastCombo, okCombo, absurdCombo], 8);
     assert.deepEqual([...picked.map(r => r.id)], ['c1', 'c2'], 'Debe ocultar la combinación de 5h 19m cuando hay una de 3h 4m');
 });
+
+test('findBikeLanePath no muta la red entre búsquedas consecutivas y enrichBikeRouteWithStreetOrLane prioriza bicisenda si el desvío <= 35%', async () => {
+    const fakeGeo = {
+        type: 'FeatureCollection',
+        features: [
+            {
+                type: 'Feature',
+                geometry: {
+                    type: 'LineString',
+                    coordinates: [
+                        [-58.410, -34.600],
+                        [-58.420, -34.600],
+                        [-58.430, -34.600],
+                        [-58.440, -34.600]
+                    ]
+                }
+            },
+            {
+                type: 'Feature',
+                geometry: {
+                    type: 'LineString',
+                    coordinates: [
+                        [-58.440, -34.600],
+                        [-58.440, -34.590],
+                        [-58.440, -34.580]
+                    ]
+                }
+            }
+        ]
+    };
+    const { app } = createDirectionsApp({}, {
+        fetch: async () => ({
+            ok: true,
+            status: 200,
+            json: async () => ({
+                code: 'Ok',
+                routes: [{
+                    distance: 3000,
+                    geometry: {
+                        coordinates: [[-58.410, -34.600], [-58.425, -34.590], [-58.440, -34.580]]
+                    }
+                }]
+            })
+        })
+    });
+
+    const net = app.getBikeRouteNetwork(fakeGeo);
+    const edgeCountsBefore = net.adjacency.map(a => a.length);
+    const p1 = app.findBikeLanePath(net, { lat: -34.600, lon: -58.410 }, { lat: -34.580, lon: -58.440 });
+    const p2 = app.findBikeLanePath(net, { lat: -34.590, lon: -58.440 }, { lat: -34.600, lon: -58.420 });
+    assert.ok(p1 && p1.coords.length >= 4);
+    assert.ok(p2 && p2.coords.length >= 3);
+    assert.deepEqual(net.adjacency.map(a => a.length), edgeCountsBefore, 'findBikeLanePath no debe mutar network.adjacency');
+
+    // Desvío de 15% (3450 m bicisenda vs 3000 m calle) -> conserva bicisenda
+    const routeNear = {
+        type: 'bike',
+        durationMin: 20,
+        distanceMeters: 3450,
+        summaryPills: [{ icon: '🚲', text: 'Ecobici (3.5 km)' }],
+        steps: [{ icon: '🚲', text: 'Pedalear por ciclovías' }],
+        legs: [{
+            mode: 'bike',
+            distanceMeters: 3450,
+            durationMin: 15,
+            toName: 'Destino',
+            coords: [[-34.600, -58.410], [-34.600, -58.440], [-34.580, -58.440]],
+            stops: [{ lat: -34.600, lon: -58.410 }, { lat: -34.580, lon: -58.440 }]
+        }]
+    };
+    await app.enrichBikeRouteWithStreetOrLane(routeNear);
+    assert.equal(routeNear.legs[0].usesBikeLane, true, 'Con desvío <= 35% debe conservar bicisenda');
+
+    // Desvío de 80% (5400 m bicisenda vs 3000 m calle) -> pasa a ruta directa por calles
+    const routeFar = {
+        type: 'bike',
+        durationMin: 28,
+        distanceMeters: 5400,
+        summaryPills: [{ icon: '🚲', text: 'Ecobici (5.4 km)' }],
+        steps: [{ icon: '🚲', text: 'Pedalear por ciclovías' }],
+        legs: [{
+            mode: 'bike',
+            distanceMeters: 5400,
+            durationMin: 23,
+            toName: 'Destino',
+            coords: [[-34.600, -58.410], [-34.580, -58.440]],
+            stops: [{ lat: -34.600, lon: -58.410 }, { lat: -34.580, lon: -58.440 }]
+        }]
+    };
+    await app.enrichBikeRouteWithStreetOrLane(routeFar);
+    assert.equal(routeFar.legs[0].usesBikeLane, false, 'Con desvío > 35% debe usar ruta directa por calles');
+    assert.equal(routeFar.legs[0].distanceMeters, 3000);
+});
+
 
 

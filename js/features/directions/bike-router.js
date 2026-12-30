@@ -5,6 +5,18 @@ import { getMaxWalkRadiusMeters } from './state.js';
 
 const bikeRouteNetworkCache = new WeakMap();
 const BIKE_ROUTE_SNAP_DISTANCE_M = 900;
+const BIKE_INTERSECTION_BRIDGE_M = 35;
+const BIKE_ROUTER_DEFAULT_URL = 'https://routing.openstreetmap.de/routed-bike/route/v1/bike';
+const BIKE_ROUTE_TIMEOUT_MS = 3500;
+const BIKE_ROUTE_CACHE_MAX = 150;
+const BIKE_CONNECTOR_STREET_MIN_M = 80;
+const bikeStreetRouteCache = new Map();
+let bikeRouterCooldownUntilMs = 0;
+
+function getBikeLaneMaxDetourRatio() {
+    const raw = Number(globalThis.APP_CONFIG?.DIRECTIONS?.bikeLaneMaxDetourRatio);
+    return Number.isFinite(raw) && raw >= 1.05 && raw <= 3 ? raw : 1.35;
+}
 
 function getBikeRouteNetwork(source) {
     if (!source || typeof source !== 'object' || !Array.isArray(source.features)) return null;
@@ -66,6 +78,41 @@ function getBikeRouteNetwork(source) {
         }
     });
 
+    // Conectar cortes chicos (<= 35 m) en esquinas donde GCBA digitalizó dos tramos de ciclovía sin compartir vértice exacto.
+    const cellDeg = 0.0004; // ~44 m
+    const grid = new Map();
+    for (let id = 0; id < coordinates.length; id += 1) {
+        const gx = Math.floor(coordinates[id][1] / cellDeg);
+        const gy = Math.floor(coordinates[id][0] / cellDeg);
+        const cellKey = `${gx}:${gy}`;
+        let bucket = grid.get(cellKey);
+        if (!bucket) { bucket = []; grid.set(cellKey, bucket); }
+        bucket.push(id);
+    }
+    for (let id = 0; id < coordinates.length; id += 1) {
+        const [lat, lon] = coordinates[id];
+        const gx = Math.floor(lon / cellDeg);
+        const gy = Math.floor(lat / cellDeg);
+        for (let dx = -1; dx <= 1; dx += 1) {
+            for (let dy = -1; dy <= 1; dy += 1) {
+                const bucket = grid.get(`${gx + dx}:${gy + dy}`);
+                if (!bucket) continue;
+                for (const otherId of bucket) {
+                    if (otherId <= id) continue;
+                    const edgeKey = `${id}:${otherId}`;
+                    if (edgeIds.has(edgeKey)) continue;
+                    const dist = haversineMeters(lat, lon, coordinates[otherId][0], coordinates[otherId][1]);
+                    if (dist > 0 && dist <= BIKE_INTERSECTION_BRIDGE_M) {
+                        edgeIds.add(edgeKey);
+                        edges.push({ from: id, to: otherId, distance: dist });
+                        adjacency[id].push({ to: otherId, distance: dist });
+                        adjacency[otherId].push({ to: id, distance: dist });
+                    }
+                }
+            }
+        }
+    }
+
     const network = { coordinates, adjacency, edges };
     bikeRouteNetworkCache.set(source, network);
     return network;
@@ -108,7 +155,16 @@ function findBikeLanePath(network, startPoint, endPoint) {
     const endId = startId + 1;
     const adjacency = network.adjacency.slice();
     adjacency.push([], []);
+    const cloned = new Set([startId, endId]);
+    const ensureCloned = (idx) => {
+        if (!cloned.has(idx)) {
+            adjacency[idx] = adjacency[idx].slice();
+            cloned.add(idx);
+        }
+    };
     const addTemporaryEdge = (from, to, distance) => {
+        ensureCloned(from);
+        ensureCloned(to);
         adjacency[from].push({ to, distance });
         adjacency[to].push({ to: from, distance });
     };
@@ -201,7 +257,148 @@ function findBikeLanePath(network, startPoint, endPoint) {
             compactCoordinates[index][0], compactCoordinates[index][1]
         );
     }
-    return { coords: compactCoordinates, distanceMeters };
+    return {
+        coords: compactCoordinates,
+        distanceMeters,
+        startConnectorMeters: start.distance,
+        endConnectorMeters: end.distance,
+        laneStartCoord: start.coordinate,
+        laneEndCoord: end.coordinate
+    };
+}
+
+async function fetchBikeStreetPath(fromLat, fromLon, toLat, toLon) {
+    if (typeof fetch !== 'function') return null;
+    if (!Number.isFinite(fromLat) || !Number.isFinite(fromLon) || !Number.isFinite(toLat) || !Number.isFinite(toLon)) {
+        return null;
+    }
+    const key = `${fromLat.toFixed(5)},${fromLon.toFixed(5)}->${toLat.toFixed(5)},${toLon.toFixed(5)}`;
+    if (bikeStreetRouteCache.has(key)) return bikeStreetRouteCache.get(key);
+    if (Date.now() < bikeRouterCooldownUntilMs) return null;
+
+    const baseUrl = (globalThis.APP_CONFIG?.API?.bikeRouterBaseUrl || BIKE_ROUTER_DEFAULT_URL).replace(/\/+$/, '');
+    const url = `${baseUrl}/${fromLon.toFixed(6)},${fromLat.toFixed(6)};${toLon.toFixed(6)},${toLat.toFixed(6)}?overview=full&geometries=geojson`;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller && typeof setTimeout === 'function'
+        ? setTimeout(() => controller.abort(), BIKE_ROUTE_TIMEOUT_MS)
+        : null;
+    try {
+        const res = await fetch(url, controller ? { signal: controller.signal } : undefined);
+        if (res?.status === 429) {
+            bikeRouterCooldownUntilMs = Date.now() + 45000;
+            return null;
+        }
+        if (!res?.ok) return null;
+        const data = await res.json();
+        const best = data?.routes?.[0];
+        const raw = best?.geometry?.coordinates;
+        if (!Array.isArray(raw) || raw.length < 2) return null;
+        const coords = raw
+            .map(pt => [Number(pt[1]), Number(pt[0])])
+            .filter(pt => Number.isFinite(pt[0]) && Number.isFinite(pt[1]));
+        if (coords.length < 2) return null;
+        let distanceMeters = Number(best?.distance);
+        if (!Number.isFinite(distanceMeters) || distanceMeters <= 0) {
+            distanceMeters = 0;
+            for (let i = 1; i < coords.length; i += 1) {
+                distanceMeters += haversineMeters(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+            }
+        }
+        const out = { coords, distanceMeters: Math.round(distanceMeters) };
+        if (bikeStreetRouteCache.size >= BIKE_ROUTE_CACHE_MAX) {
+            const oldest = bikeStreetRouteCache.keys().next().value;
+            if (oldest !== undefined) bikeStreetRouteCache.delete(oldest);
+        }
+        bikeStreetRouteCache.set(key, out);
+        return out;
+    } catch {
+        return null;
+    } finally {
+        if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+    }
+}
+
+function updateBikeRouteMetrics(route, bikeLeg, newCoords, newDistMeters, usesBikeLane) {
+    const oldDist = Number(bikeLeg.distanceMeters) || 0;
+    const oldMin = Number(bikeLeg.durationMin) || 0;
+    const newDist = Math.max(50, Math.round(newDistMeters));
+    const newMin = Math.max(2, Math.round(newDist / 230));
+    bikeLeg.coords = newCoords;
+    bikeLeg.distanceMeters = newDist;
+    bikeLeg.durationMin = newMin;
+    bikeLeg.usesBikeLane = usesBikeLane;
+
+    if (Number.isFinite(route.distanceMeters) && oldDist > 0) {
+        route.distanceMeters = Math.max(newDist, route.distanceMeters - oldDist + newDist);
+    }
+    if (Number.isFinite(route.durationMin) && oldMin > 0) {
+        route.durationMin = Math.max(newMin, route.durationMin - oldMin + newMin);
+    }
+    const kmLabel = `${Math.round((newDist / 1000) * 10) / 10} km`;
+    if (Array.isArray(route.summaryPills)) {
+        const bikePill = route.summaryPills.find(p => p && p.icon === '🚲');
+        if (bikePill) bikePill.text = `Ecobici (${kmLabel})`;
+    }
+    if (Array.isArray(route.steps)) {
+        const bikeStep = route.steps.find(s => s && s.icon === '🚲');
+        if (bikeStep) {
+            const destName = bikeLeg.toName || 'la estación destino';
+            bikeStep.text = usesBikeLane
+                ? `Pedalear ${formatDistanceText(newDist)} por ciclovías hasta Estación ${destName} (~${newMin} min)`
+                : `Pedalear ${formatDistanceText(newDist)} por calles hasta Estación ${destName} (~${newMin} min)`;
+        }
+    }
+}
+
+// Prioriza ciclovías si el desvío frente a calles directas no supera el margen configurado (default 35 %).
+// Además rutea por calles los conectores largos (> 80 m) entre estación y ciclovía para evitar líneas rectas.
+async function enrichBikeRouteWithStreetOrLane(route) {
+    if (!route || route.type !== 'bike' || !Array.isArray(route.legs)) return route;
+    const bikeLeg = route.legs.find(l => l && l.mode === 'bike');
+    if (!bikeLeg || !Array.isArray(bikeLeg.stops) || bikeLeg.stops.length < 2) return route;
+    const stO = bikeLeg.stops[0];
+    const stD = bikeLeg.stops[1];
+    if (!Number.isFinite(Number(stO?.lat)) || !Number.isFinite(Number(stD?.lat))) return route;
+
+    const streetPath = await fetchBikeStreetPath(Number(stO.lat), Number(stO.lon), Number(stD.lat), Number(stD.lon));
+    if (!streetPath) return route;
+
+    const laneDist = Number(bikeLeg.distanceMeters) || Infinity;
+    const maxDetourRatio = getBikeLaneMaxDetourRatio();
+
+    if (laneDist <= streetPath.distanceMeters * maxDetourRatio) {
+        // Conservar ciclovía, pero rutear por calles los conectores largos (> 80 m) desde/hasta las estaciones.
+        let coords = Array.isArray(bikeLeg.coords) ? bikeLeg.coords.slice() : [];
+        const needStartConn = Number(bikeLeg._startConnectorMeters) > BIKE_CONNECTOR_STREET_MIN_M && Array.isArray(bikeLeg._laneStartCoord);
+        const needEndConn = Number(bikeLeg._endConnectorMeters) > BIKE_CONNECTOR_STREET_MIN_M && Array.isArray(bikeLeg._laneEndCoord);
+        if ((needStartConn || needEndConn) && coords.length >= 2) {
+            const [startConn, endConn] = await Promise.all([
+                needStartConn ? fetchBikeStreetPath(Number(stO.lat), Number(stO.lon), bikeLeg._laneStartCoord[0], bikeLeg._laneStartCoord[1]) : null,
+                needEndConn ? fetchBikeStreetPath(bikeLeg._laneEndCoord[0], bikeLeg._laneEndCoord[1], Number(stD.lat), Number(stD.lon)) : null
+            ]);
+            if (startConn?.coords?.length >= 2) {
+                coords = [...startConn.coords, ...coords.slice(1)];
+            }
+            if (endConn?.coords?.length >= 2) {
+                coords = [...coords.slice(0, -1), ...endConn.coords];
+            }
+            let totalM = 0;
+            for (let i = 1; i < coords.length; i += 1) {
+                totalM += haversineMeters(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+            }
+            if (totalM <= streetPath.distanceMeters * maxDetourRatio) {
+                updateBikeRouteMetrics(route, bikeLeg, coords, totalM, true);
+                return route;
+            }
+        } else {
+            bikeLeg.usesBikeLane = true;
+            return route;
+        }
+    }
+
+    // Si la ciclovía implica un desvío grande (> 35 %), usar la ruta directa en bici por calles.
+    updateBikeRouteMetrics(route, bikeLeg, streetPath.coords, streetPath.distanceMeters, false);
+    return route;
 }
 
 function findBikeRoute(origin, destination, _distDirect) {
@@ -279,6 +476,11 @@ function findBikeRoute(origin, destination, _distDirect) {
                 toName: stD.name,
                 durationMin: bikeMin,
                 distanceMeters: bikeDist,
+                usesBikeLane: true,
+                _startConnectorMeters: bikePath.startConnectorMeters,
+                _endConnectorMeters: bikePath.endConnectorMeters,
+                _laneStartCoord: bikePath.laneStartCoord,
+                _laneEndCoord: bikePath.laneEndCoord,
                 coords: bikeRouteCoords,
                 stops: bikeStops
             },
@@ -299,5 +501,5 @@ function findBikeRoute(origin, destination, _distDirect) {
     };
 }
 
-Object.assign(globalThis, { bikeRouteNetworkCache, BIKE_ROUTE_SNAP_DISTANCE_M, getBikeRouteNetwork, findNearestBikeRoutePoint, findBikeLanePath, findBikeRoute });
-export { bikeRouteNetworkCache, BIKE_ROUTE_SNAP_DISTANCE_M, getBikeRouteNetwork, findNearestBikeRoutePoint, findBikeLanePath, findBikeRoute };
+Object.assign(globalThis, { bikeRouteNetworkCache, BIKE_ROUTE_SNAP_DISTANCE_M, getBikeRouteNetwork, findNearestBikeRoutePoint, findBikeLanePath, findBikeRoute, fetchBikeStreetPath, enrichBikeRouteWithStreetOrLane });
+export { bikeRouteNetworkCache, BIKE_ROUTE_SNAP_DISTANCE_M, getBikeRouteNetwork, findNearestBikeRoutePoint, findBikeLanePath, findBikeRoute, fetchBikeStreetPath, enrichBikeRouteWithStreetOrLane };

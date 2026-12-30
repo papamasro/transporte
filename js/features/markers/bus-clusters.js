@@ -6,7 +6,7 @@ function getBusClusterConfig() {
         enabled: cfg.enabled !== false,
         chipsFromZoom: num(cfg.chipsFromZoom, 15),
         cellSizePx: Math.max(16, num(cfg.cellSizePx, 64)),
-        minClusterSize: Math.max(2, num(cfg.minClusterSize, 2)),
+        minClusterSize: Math.max(2, num(cfg.minClusterSize, 5)),
         filterCellSizePx: Math.max(16, num(cfg.filterCellSizePx, 44)),
         filterMinClusterSize: Math.max(2, num(cfg.filterMinClusterSize, 8)),
         chipAreaPx: Math.max(0, num(cfg.chipAreaPx, 2000)),

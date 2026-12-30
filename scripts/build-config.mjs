@@ -26,7 +26,12 @@ const DIRECTIONS_ENV_MAP = [
     { env: 'DIRECTIONS_BOARDING_DOWNSTREAM_METERS', key: 'boardingDownstreamMeters', min: 0, max: 5000 },
     { env: 'DIRECTIONS_BUSES_FOCUS_MAX_ZOOM', key: 'busesFocusMaxZoom', min: 10, max: 19 },
     { env: 'DIRECTIONS_FULL_ROUTE_MAX_ZOOM', key: 'fullRouteMaxZoom', min: 10, max: 19 },
-    { env: 'DIRECTIONS_ALIGHTING_MAX_ZOOM', key: 'alightingMaxZoom', min: 10, max: 19 }
+    { env: 'DIRECTIONS_ALIGHTING_MAX_ZOOM', key: 'alightingMaxZoom', min: 10, max: 19 },
+    { env: 'DIRECTIONS_BIKE_LANE_MAX_DETOUR_RATIO', key: 'bikeLaneMaxDetourRatio', min: 1.05, max: 3 }
+];
+
+const CLUSTER_ENV_MAP = [
+    { env: 'BUS_CLUSTER_MIN_SIZE', key: 'minClusterSize', min: 2, max: 50 }
 ];
 
 function parseDotEnv(content) {
@@ -47,20 +52,25 @@ function parseDotEnv(content) {
 }
 
 const fileEnv = fs.existsSync(ENV_FILE) ? parseDotEnv(fs.readFileSync(ENV_FILE, 'utf8')) : {};
-const directionsOverrides = {};
-
-for (const spec of DIRECTIONS_ENV_MAP) {
-    const raw = process.env[spec.env] !== undefined ? process.env[spec.env] : fileEnv[spec.env];
-    if (raw === undefined || String(raw).trim() === '') continue;
-    const num = Number(String(raw).trim());
-    if (!Number.isFinite(num) || num < spec.min || num > spec.max) {
-        console.warn(`⚠️  ${spec.env}="${raw}" fuera de rango [${spec.min}, ${spec.max}]; se ignora.`);
-        continue;
+const readEnvGroup = (specs) => {
+    const out = {};
+    for (const spec of specs) {
+        const raw = process.env[spec.env] !== undefined ? process.env[spec.env] : fileEnv[spec.env];
+        if (raw === undefined || String(raw).trim() === '') continue;
+        const num = Number(String(raw).trim());
+        if (!Number.isFinite(num) || num < spec.min || num > spec.max) {
+            console.warn(`⚠️  ${spec.env}="${raw}" fuera de rango [${spec.min}, ${spec.max}]; se ignora.`);
+            continue;
+        }
+        out[spec.key] = num;
     }
-    directionsOverrides[spec.key] = num;
-}
+    return out;
+};
+const directionsOverrides = readEnvGroup(DIRECTIONS_ENV_MAP);
+const clusterOverrides = readEnvGroup(CLUSTER_ENV_MAP);
 
-const overridesJson = JSON.stringify(directionsOverrides, null, 4);
+const dirJson = JSON.stringify(directionsOverrides, null, 4);
+const clusterJson = JSON.stringify(clusterOverrides, null, 4);
 const output = `// Archivo generado por \`npm run build:config\` a partir de \`.env\` / variables de entorno.
 // No editar manualmente si usás \`.env\`: corré \`npm run build:config\` tras cambiar variables.
 (() => {
@@ -70,11 +80,18 @@ const output = `// Archivo generado por \`npm run build:config\` a partir de \`.
     const existingDirections = (existing.DIRECTIONS && typeof existing.DIRECTIONS === 'object')
         ? existing.DIRECTIONS
         : {};
+    const existingCluster = (existing.BUS_CLUSTER && typeof existing.BUS_CLUSTER === 'object')
+        ? existing.BUS_CLUSTER
+        : {};
     globalThis.APP_CONFIG = {
         ...existing,
         DIRECTIONS: {
             ...existingDirections,
-            ...${overridesJson.replace(/\n/g, '\n            ')}
+            ...${dirJson.replace(/\n/g, '\n            ')}
+        },
+        BUS_CLUSTER: {
+            ...existingCluster,
+            ...${clusterJson.replace(/\n/g, '\n            ')}
         }
     };
 })();
@@ -83,5 +100,5 @@ export {};
 `;
 
 fs.writeFileSync(OUT_FILE, output, 'utf8');
-const count = Object.keys(directionsOverrides).length;
+const count = Object.keys(directionsOverrides).length + Object.keys(clusterOverrides).length;
 console.log(`✅ js/app/env-config.js actualizado (${count} override${count === 1 ? '' : 's'} de entorno).`);

@@ -7,10 +7,17 @@
     const existingDirections = (existing.DIRECTIONS && typeof existing.DIRECTIONS === 'object')
         ? existing.DIRECTIONS
         : {};
+    const existingCluster = (existing.BUS_CLUSTER && typeof existing.BUS_CLUSTER === 'object')
+        ? existing.BUS_CLUSTER
+        : {};
     globalThis.APP_CONFIG = {
         ...existing,
         DIRECTIONS: {
             ...existingDirections,
+            ...{}
+        },
+        BUS_CLUSTER: {
+            ...existingCluster,
             ...{}
         }
     };

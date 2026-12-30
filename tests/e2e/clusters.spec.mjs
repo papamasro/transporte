@@ -24,7 +24,7 @@ test.describe('agrupación de colectivos', () => {
         const clusters = page.locator(BUS_CLUSTERS);
         await expect(clusters.first()).toBeVisible();
         const labels = await clusters.allTextContents();
-        expect(labels.every(label => /^\d+$/.test(label.trim()) && Number(label) >= 2)).toBe(true);
+        expect(labels.every(label => /^\d+$/.test(label.trim()) && Number(label) >= 5)).toBe(true);
         await expect(clusters.first()).toHaveAttribute('role', 'button');
         await expect(clusters.first()).toHaveAttribute('aria-label', /\d+ colectivos\. Acercar el mapa/);
         await expect.poll(async () => (await drawnBusCount(page)) === (await statusCount(page))).toBe(true);

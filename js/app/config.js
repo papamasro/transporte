@@ -6,7 +6,8 @@
         API: {
             backendBaseUrl: 'https://transporte-be.papamasro.workers.dev',
             sofseBaseUrl: 'https://transporte-be.papamasro.workers.dev/trenes',
-            walkRouterBaseUrl: 'https://routing.openstreetmap.de/routed-foot/route/v1/foot'
+            walkRouterBaseUrl: 'https://routing.openstreetmap.de/routed-foot/route/v1/foot',
+            bikeRouterBaseUrl: 'https://routing.openstreetmap.de/routed-bike/route/v1/bike'
         },
         PATHS: {
             kvGet: '/obtener-kv',
@@ -59,7 +60,7 @@
             enabled: true,
             chipsFromZoom: 15,
             cellSizePx: 64,
-            minClusterSize: 2,
+            minClusterSize: 5,
             filterCellSizePx: 44,
             filterMinClusterSize: 8,
             chipAreaPx: 2000,
@@ -152,13 +153,15 @@
             // Zoom máximo en los otros modos de cámara.
             busesFocusMaxZoom: 16,
             fullRouteMaxZoom: 16,
-            alightingMaxZoom: 17
+            alightingMaxZoom: 17,
+            // Desvío máximo permitido para priorizar ciclovías sobre calles directas (1.35 = hasta 35 % más distancia).
+            bikeLaneMaxDetourRatio: 1.35
         },
         // Reporte de errores JS al worker (POST /client-errors, sin terceros). Mantener appVersion
         // igual a CACHE_VERSION de sw.js.
         ERROR_REPORTING: {
             enabled: true,
-            appVersion: 'v52',
+            appVersion: 'v53',
             maxPerSession: 5,
             allowLocalhost: false
         },

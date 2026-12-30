@@ -20,7 +20,7 @@ import {
     compareDirectionsRoutes,
     selectTopDirectionsRoutes
 } from './scoring.js';
-import { findBikeRoute } from './bike-router.js';
+import { findBikeRoute, enrichBikeRouteWithStreetOrLane } from './bike-router.js';
 
 // ─── Cálculo y Enrutamiento Multimodal ────────────────────────────────────────
 
@@ -176,7 +176,11 @@ async function calculateDirectionsRoutes() {
         }
 
         if (routes.length > 0) {
-            await enrichRouteWalkingLegs(routes[0]);
+            const bikeRoutesToEnrich = routes.filter(r => r && r.type === 'bike');
+            await Promise.all([
+                enrichRouteWalkingLegs(routes[0]),
+                ...bikeRoutesToEnrich.map(r => (typeof enrichBikeRouteWithStreetOrLane === 'function' ? enrichBikeRouteWithStreetOrLane(r) : null))
+            ]);
             if (directionsState.routingRequestId !== routingId) return;
         }
 
