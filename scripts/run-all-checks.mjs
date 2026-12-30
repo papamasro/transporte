@@ -107,6 +107,10 @@ if (hookArg === 'pre-push' && !FAST_MODE) {
 
 console.log(`=== Radar AMBA — Verificación completa${hookArg ? ` (${hookArg})` : ''} ===`);
 
+if (hookArg === 'pre-commit') {
+    execOrFail(process.execPath, [path.join(ROOT, 'scripts', 'bump-cache-version.mjs'), '--stage'], 'auto-bump CACHE_VERSION');
+}
+
 runStep('1/5 CSS compilado al día', () => {
     execOrFail(NPM_BIN, ['run', 'build:css'], 'npm run build:css');
     const diff = spawnSync('git', ['diff', '--exit-code', '--', 'assets/styles/tailwind.css', 'assets/styles/main.css'], {
