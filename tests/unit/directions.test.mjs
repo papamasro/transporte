@@ -687,6 +687,100 @@ test('selectDirectionsRoute enriquece tramos a pie de otra opción y redibuja si
     assert.deepEqual(Array.from(walkPolyline.coords[1]), [-34.601, -58.3816]);
 });
 
+test('setDirectionsModeFilter("walk") enriquece la caminata por calles y redibuja el recorrido real', async () => {
+    const drawnPolylines = [];
+    let fitBoundsCalls = 0;
+    const mockLayer = {
+        clearLayers() { drawnPolylines.length = 0; },
+        addLayer() {}
+    };
+    const mockL = {
+        polyline(coords, opts) {
+            return {
+                addTo() {
+                    drawnPolylines.push({ coords, opts });
+                    return this;
+                }
+            };
+        },
+        marker() {
+            return { addTo() { return this; }, bindTooltip() { return this; } };
+        },
+        circleMarker() {
+            return { addTo() { return this; }, bindTooltip() { return this; } };
+        },
+        divIcon: () => ({}),
+        latLngBounds: pts => pts
+    };
+    const { app } = createDirectionsApp({
+        subteStatic: { lines: {}, stations: {} },
+        trainStatic: { lines: {}, stations: {} },
+        bike: []
+    }, {
+        L: mockL,
+        layers: { directionsRoute: mockLayer },
+        map: { fitBounds() { fitBoundsCalls += 1; } },
+        fetch: async () => ({
+            ok: true,
+            json: async () => ({
+                code: 'Ok',
+                routes: [{
+                    distance: 4015,
+                    geometry: {
+                        type: 'LineString',
+                        coordinates: [
+                            [-58.46658, -34.56022],
+                            [-58.47500, -34.55800],
+                            [-58.48500, -34.55600],
+                            [-58.49813, -34.55330]
+                        ]
+                    }
+                }]
+            })
+        }),
+        AbortController,
+        setTimeout,
+        clearTimeout
+    });
+
+    app.directionsState.isOpen = true;
+    app.directionsState.routingRequestId = 2;
+    app.directionsState.origin = { lat: -34.56022, lon: -58.46658, label: 'Mi ubicación' };
+    app.directionsState.destination = { lat: -34.55330, lon: -58.49813, label: 'Parque Sarmiento' };
+    app.directionsState.selectedRouteIndex = 0;
+    app.directionsState.routes = [
+        {
+            id: 'r-bus',
+            type: 'bus',
+            durationMin: 15,
+            legs: [{ mode: 'bus', color: '#4f46e5', coords: [[-34.56022, -58.46658], [-34.55330, -58.49813]], stops: [] }],
+            steps: [],
+            summaryPills: []
+        },
+        {
+            id: 'r-walk',
+            type: 'walk',
+            durationMin: 47,
+            distanceMeters: 3760,
+            legs: [{ mode: 'walk', distanceMeters: 3760, durationMin: 47, coords: [[-34.56022, -58.46658], [-34.55330, -58.49813]] }],
+            steps: [{ icon: '🚶', text: 'Caminá 3,8 km (~47 min) hasta Parque Sarmiento' }],
+            summaryPills: [{ icon: '🚶', text: '47 min' }]
+        }
+    ];
+
+    app.setDirectionsModeFilter('walk');
+    assert.equal(app.directionsState.selectedRouteIndex, 1);
+    assert.equal(fitBoundsCalls, 1);
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    assert.equal(fitBoundsCalls, 1);
+    const walkPolyline = drawnPolylines.find(p => p.opts?.dashArray);
+    assert.ok(walkPolyline);
+    assert.equal(walkPolyline.coords.length, 4);
+    assert.deepEqual(Array.from(walkPolyline.coords[1]), [-34.558, -58.475]);
+    assert.equal(app.directionsState.routes[1].durationMin, 50);
+});
+
 test('calculateDirectionsRoutes mantiene la línea directa como fallback si falla el ruteador peatonal', async () => {
     const { app } = createDirectionsApp({
         subteStatic: { lines: {}, stations: {} },

@@ -152,8 +152,8 @@ Funcionalidades principales:
 - Respetar `Cache-Control`, rate limiting y `ALLOWED_ORIGINS` para cuidar la cuota gratuita de Cloudflare.
 - Aclarar siempre al usuario cuando un cambio en `worker/` requiere `wrangler deploy` aparte del `git push` de GitHub Pages (recordando que `wrangler deploy` sincroniza los bindings/vars definidos en `worker/wrangler.toml`).
 
-### Contexto vivo (`tickets/`, `TODO.md` y documentación)
-- Antes de encarar refactors o cambios grandes, revisar `tickets/` (en especial `tickets/TICKET-016-detalles-conocidos.md`) y `TODO.md` para no chocar con decisiones o limitaciones ya documentadas.
+### Contexto vivo (`tickets/` y documentación)
+- Antes de encarar refactors o cambios grandes, revisar `tickets/` (en especial `tickets/TICKET-016-detalles-conocidos.md`) para no chocar con decisiones o limitaciones ya documentadas.
 - Si un cambio modifica endpoints, variables de entorno o arquitectura, actualizar `README.md` y `.env.example` / `worker/.dev.vars.example` en el mismo cambio.
 
 ### Idioma, Git y Deploy

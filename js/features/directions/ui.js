@@ -633,6 +633,20 @@ function setDirectionsModeFilter(mode) {
     if (activeRoute && typeof drawDirectionsRoute === 'function') {
         drawDirectionsRoute(activeRoute, { fitBounds: selectionChanged });
     }
+    if (activeRoute && typeof enrichRouteWalkingLegs === 'function') {
+        const routingId = directionsState.routingRequestId;
+        enrichRouteWalkingLegs(activeRoute).then(updated => {
+            if (!updated) return;
+            if (!directionsState.isOpen) return;
+            if (directionsState.routingRequestId !== routingId) return;
+            if (directionsState.routes[directionsState.selectedRouteIndex] !== activeRoute) return;
+            renderDirectionsModeTabs();
+            renderDirectionsResults();
+            if (typeof drawDirectionsRoute === 'function') {
+                drawDirectionsRoute(activeRoute, { fitBounds: false });
+            }
+        }).catch(() => {});
+    }
 }
 
 function toggleDirectionsCompareRoute(index) {
