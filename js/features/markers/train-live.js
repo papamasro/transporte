@@ -1,12 +1,19 @@
-// Interpolación, iconos y ticker en vivo para formaciones de trenes.
-import { computeBearingDeg } from '../../shared/geo.js';
+// Interpolación fluida, deduplicación entre ramales, iconos y ticker en vivo para formaciones de trenes.
+import { computeBearingDeg, haversineMeters, angleDiffDeg } from '../../shared/geo.js';
+import { prefersReducedMotion } from '../../shared/device.js';
 import { formatTimestamp } from '../../shared/format.js';
 import { normalizeText, escapeHtml, safeCssColor } from '../../shared/utils.js';
 
 const LIVE_TRAIN_MAX_ETA_SEC = 360;
 const LIVE_TRAIN_DEFAULT_SEGMENT_SEC = 240;
 const LIVE_TRAIN_TICK_MS = 5000;
+const LIVE_TRAIN_MAX_ANIM_JUMP_M = 2000;
+const LIVE_TRAIN_BACKWARDS_MAX_M = 800;
 let liveTrainTickTimer = null;
+const liveTrainAnimActive = new Set();
+let liveTrainRafId = 0;
+let liveTrainZoomPaused = false;
+let liveTrainZoomGuardBound = false;
 
 function formatShortTrainDestination(destino) {
     const raw = (destino || '').toString().trim();
@@ -151,6 +158,109 @@ function buildLiveTrainPopup(info) {
     `;
 }
 
+function computeTrainSegmentProgress(eta, segmentSec) {
+    if (!Number.isFinite(eta) || eta <= 0) return 1;
+    const seg = Math.max(60, Number(segmentSec) || LIVE_TRAIN_DEFAULT_SEGMENT_SEC);
+    if (eta <= seg) {
+        return Math.min(1, 0.12 + 0.88 * (1 - eta / seg));
+    }
+    const overflowSpan = Math.max(60, LIVE_TRAIN_MAX_ETA_SEC - seg);
+    const overflowRatio = Math.min(1, (eta - seg) / overflowSpan);
+    return Math.max(0.02, 0.12 - 0.10 * overflowRatio);
+}
+
+// Detecta si una demora reportada por SOFSE haría retroceder al tren por la vía:
+// en ese caso se frena suavemente en su lugar en vez de animarlo marcha atrás.
+function isTrainBackwardsGlitch(currentLat, currentLon, targetLat, targetLon, travelBearing) {
+    if (!Number.isFinite(travelBearing)) return false;
+    const dist = haversineMeters(currentLat, currentLon, targetLat, targetLon);
+    if (!Number.isFinite(dist) || dist < 5 || dist > LIVE_TRAIN_BACKWARDS_MAX_M) return false;
+    const moveBearing = computeGeoBearing({ lat: currentLat, lon: currentLon }, { lat: targetLat, lon: targetLon });
+    return angleDiffDeg(moveBearing, travelBearing) > 120;
+}
+
+function dedupeLiveTrainsAcrossLines(trains) {
+    if (!Array.isArray(trains) || trains.length <= 1) return trains || [];
+    const byNumero = new Map();
+    const out = [];
+    for (const train of trains) {
+        const num = train?.info?.numero !== null && train?.info?.numero !== undefined
+            ? String(train.info.numero).trim()
+            : '';
+        if (!num) {
+            out.push(train);
+            continue;
+        }
+        const existing = byNumero.get(num);
+        if (!existing) {
+            byNumero.set(num, train);
+            continue;
+        }
+        const curEta = Number.isFinite(train.eta) ? Math.abs(train.eta) : Infinity;
+        const prevEta = Number.isFinite(existing.eta) ? Math.abs(existing.eta) : Infinity;
+        if (curEta < prevEta) {
+            byNumero.set(num, train);
+        }
+    }
+    byNumero.forEach(train => out.push(train));
+    return out;
+}
+
+function ensureLiveTrainAnimGuards() {
+    if (liveTrainZoomGuardBound || typeof map === 'undefined' || !map?.on) return;
+    liveTrainZoomGuardBound = true;
+    map.on('zoomstart', () => {
+        liveTrainZoomPaused = true;
+        if (liveTrainRafId) {
+            cancelAnimationFrame(liveTrainRafId);
+            liveTrainRafId = 0;
+        }
+    });
+    map.on('zoomend viewreset', () => {
+        liveTrainZoomPaused = false;
+        if (liveTrainAnimActive.size > 0) scheduleLiveTrainAnimFrame();
+    });
+}
+
+function stepLiveTrainAnimations(now) {
+    liveTrainRafId = 0;
+    if (liveTrainZoomPaused || (typeof document !== 'undefined' && document.hidden)) return;
+    const toRemove = [];
+    liveTrainAnimActive.forEach(marker => {
+        const anim = marker._trainAnim;
+        if (!anim || !marker._map) {
+            toRemove.push(marker);
+            return;
+        }
+        const t = Math.min(1, Math.max(0, (now - anim.start) / anim.duration));
+        const lat = anim.fromLat + (anim.toLat - anim.fromLat) * t;
+        const lng = anim.fromLng + (anim.toLng - anim.fromLng) * t;
+        withoutPopupAutoPan(marker, () => marker.setLatLng([lat, lng]));
+        if (t >= 1) {
+            marker._trainAnim = null;
+            toRemove.push(marker);
+        }
+    });
+    toRemove.forEach(marker => liveTrainAnimActive.delete(marker));
+    if (liveTrainAnimActive.size > 0) scheduleLiveTrainAnimFrame();
+}
+
+function scheduleLiveTrainAnimFrame() {
+    if (liveTrainRafId || liveTrainZoomPaused) return;
+    if (typeof requestAnimationFrame !== 'function') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    liveTrainRafId = requestAnimationFrame(stepLiveTrainAnimations);
+}
+
+function stopLiveTrainAnimations() {
+    if (liveTrainRafId && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(liveTrainRafId);
+    }
+    liveTrainRafId = 0;
+    liveTrainAnimActive.forEach(marker => { marker._trainAnim = null; });
+    liveTrainAnimActive.clear();
+}
+
 function upsertLiveTrainMarker(key, lat, lon, info) {
     const store = markerStores.trainVehicles;
     const bearingBucket = Number.isFinite(info.bearing) ? Math.round(info.bearing / 10) * 10 : '';
@@ -161,7 +271,34 @@ function upsertLiveTrainMarker(key, lat, lon, info) {
         marker._liveTrain = info;
         const current = marker.getLatLng();
         if (current.lat !== lat || current.lng !== lon) {
-            withoutPopupAutoPan(marker, () => marker.setLatLng([lat, lon]));
+            if (!isTrainBackwardsGlitch(current.lat, current.lng, lat, lon, info.bearing)) {
+                const dist = haversineMeters(current.lat, current.lng, lat, lon);
+                const canAnimate = !prefersReducedMotion()
+                    && typeof requestAnimationFrame === 'function'
+                    && dist >= 0.5
+                    && dist <= LIVE_TRAIN_MAX_ANIM_JUMP_M;
+                if (canAnimate) {
+                    ensureLiveTrainAnimGuards();
+                    marker._trainAnim = {
+                        fromLat: current.lat,
+                        fromLng: current.lng,
+                        toLat: lat,
+                        toLng: lon,
+                        start: typeof performance !== 'undefined' ? performance.now() : Date.now(),
+                        duration: LIVE_TRAIN_TICK_MS
+                    };
+                    liveTrainAnimActive.add(marker);
+                    scheduleLiveTrainAnimFrame();
+                } else {
+                    marker._trainAnim = null;
+                    liveTrainAnimActive.delete(marker);
+                    withoutPopupAutoPan(marker, () => marker.setLatLng([lat, lon]));
+                }
+            } else {
+                // Demora SOFSE: frenar suavemente en la posición actual sin retroceder.
+                marker._trainAnim = null;
+                liveTrainAnimActive.delete(marker);
+            }
         }
         if (marker._transitSignature !== signature) {
             marker._transitSignature = signature;
@@ -248,7 +385,7 @@ function computeLiveTrainsForLine(lineId, line, stationItems, arrivalsByStation,
         }
 
         candidates.push({
-            key: `${lineId}::num:${numero}`,
+            key: `num:${numero}`,
             nextObs,
             dir,
             segmentSec
@@ -289,8 +426,8 @@ function computeLiveTrainsForLine(lineId, line, stationItems, arrivalsByStation,
         const prevStation = (prevIndex >= 0 && prevIndex < stationItems.length) ? stationItems[prevIndex] : null;
         const nextAlongStation = (nextAlongIndex >= 0 && nextAlongIndex < stationItems.length) ? stationItems[nextAlongIndex] : null;
 
-        if (prevStation && eta > 20) {
-            const progress = Math.min(0.94, Math.max(0.12, 1 - (eta / segmentSec)));
+        if (prevStation && eta > 0) {
+            const progress = computeTrainSegmentProgress(eta, segmentSec);
             lat = prevStation.lat + (station.lat - prevStation.lat) * progress;
             lon = prevStation.lon + (station.lon - prevStation.lon) * progress;
             bearing = computeGeoBearing(prevStation, station);
@@ -305,6 +442,7 @@ function computeLiveTrainsForLine(lineId, line, stationItems, arrivalsByStation,
             key,
             lat,
             lon,
+            eta,
             info: {
                 color: line.color,
                 etaText: minutes <= 0 ? 'Ahora' : `En ${minutes} min`,
@@ -329,6 +467,7 @@ function stopLiveTrainTicker() {
         clearInterval(liveTrainTickTimer);
         liveTrainTickTimer = null;
     }
+    stopLiveTrainAnimations();
 }
 
 function ensureLiveTrainTicker(hasActiveTrains) {
@@ -371,9 +510,10 @@ function renderTrainVehicles(trainLines, trainStations, bounds, seenKeys, allowe
     if (!layers.trainVehicles) return 0;
     let visibleCount = 0;
 
-    // Render de formaciones de trenes estimadas a partir de arribos SOFSE
+    // Render de formaciones de trenes estimadas a partir de arribos SOFSE (deduplicadas entre ramales compartidos)
     const arrivalsByStation = globalThis.cache.trainArrivalsByStation || {};
     const nowTs = Math.floor(Date.now() / 1000);
+    const allTrains = [];
 
     Object.entries(trainLines).forEach(([lineId, line]) => {
         if (!matchesAllowedTrainLines(lineId, line, allowedTrainLines)) return;
@@ -386,18 +526,20 @@ function renderTrainVehicles(trainLines, trainStations, bounds, seenKeys, allowe
             .filter(Boolean);
         if (stationItems.length < 2) return;
 
-        const trains = computeLiveTrainsForLine(lineId, line, stationItems, arrivalsByStation, nowTs);
-        trains.forEach(train => {
-            if (!bounds.contains([train.lat, train.lon])) return;
-            seenKeys.add(train.key);
-            upsertLiveTrainMarker(train.key, train.lat, train.lon, train.info);
-            visibleCount += 1;
-        });
+        allTrains.push(...computeLiveTrainsForLine(lineId, line, stationItems, arrivalsByStation, nowTs));
+    });
+
+    const dedupedTrains = dedupeLiveTrainsAcrossLines(allTrains);
+    dedupedTrains.forEach(train => {
+        if (!bounds.contains([train.lat, train.lon])) return;
+        seenKeys.add(train.key);
+        upsertLiveTrainMarker(train.key, train.lat, train.lon, train.info);
+        visibleCount += 1;
     });
 
     ensureLiveTrainTicker(visibleCount > 0);
     return visibleCount;
 }
 
-Object.assign(globalThis, { formatShortTrainDestination, computeGeoBearing, findTrainStationIndexByName, inferTrainDirectionFromDestination, buildLiveTrainSvg, buildLiveTrainIcon, buildLiveTrainCompactTooltip, buildLiveTrainPopup, upsertLiveTrainMarker, computeLiveTrainsForLine, stopLiveTrainTicker, ensureLiveTrainTicker, renderTrainVehicles, LIVE_TRAIN_MAX_ETA_SEC, LIVE_TRAIN_DEFAULT_SEGMENT_SEC, LIVE_TRAIN_TICK_MS });
-export { formatShortTrainDestination, computeGeoBearing, findTrainStationIndexByName, inferTrainDirectionFromDestination, buildLiveTrainSvg, buildLiveTrainIcon, buildLiveTrainCompactTooltip, buildLiveTrainPopup, upsertLiveTrainMarker, computeLiveTrainsForLine, stopLiveTrainTicker, ensureLiveTrainTicker, renderTrainVehicles, LIVE_TRAIN_MAX_ETA_SEC, LIVE_TRAIN_DEFAULT_SEGMENT_SEC, LIVE_TRAIN_TICK_MS };
+Object.assign(globalThis, { formatShortTrainDestination, computeGeoBearing, findTrainStationIndexByName, inferTrainDirectionFromDestination, computeTrainSegmentProgress, isTrainBackwardsGlitch, dedupeLiveTrainsAcrossLines, buildLiveTrainSvg, buildLiveTrainIcon, buildLiveTrainCompactTooltip, buildLiveTrainPopup, upsertLiveTrainMarker, computeLiveTrainsForLine, stopLiveTrainTicker, stopLiveTrainAnimations, ensureLiveTrainTicker, renderTrainVehicles, LIVE_TRAIN_MAX_ETA_SEC, LIVE_TRAIN_DEFAULT_SEGMENT_SEC, LIVE_TRAIN_TICK_MS });
+export { formatShortTrainDestination, computeGeoBearing, findTrainStationIndexByName, inferTrainDirectionFromDestination, computeTrainSegmentProgress, isTrainBackwardsGlitch, dedupeLiveTrainsAcrossLines, buildLiveTrainSvg, buildLiveTrainIcon, buildLiveTrainCompactTooltip, buildLiveTrainPopup, upsertLiveTrainMarker, computeLiveTrainsForLine, stopLiveTrainTicker, stopLiveTrainAnimations, ensureLiveTrainTicker, renderTrainVehicles, LIVE_TRAIN_MAX_ETA_SEC, LIVE_TRAIN_DEFAULT_SEGMENT_SEC, LIVE_TRAIN_TICK_MS };
