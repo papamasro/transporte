@@ -490,7 +490,9 @@ function locationPromptConfirm() {
     try { if (typeof announce === 'function') announce('Ubicación confirmada'); } catch {}
 
     try {
-        if ((globalThis.nearbyState?.active || globalThis.isNearbyPanelOpen) && typeof refreshNearbyTransport === 'function') {
+        if (typeof activateNearbyIfExploring === 'function') {
+            activateNearbyIfExploring();
+        } else if ((globalThis.nearbyState?.active || globalThis.isNearbyPanelOpen) && typeof refreshNearbyTransport === 'function') {
             Promise.resolve(refreshNearbyTransport({ silent: false, allowLocatePrompt: false })).catch(() => {});
         }
     } catch {}

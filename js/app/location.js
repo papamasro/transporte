@@ -4,6 +4,13 @@ const USER_LOCATION_CACHE_MAX_AGE_MS = 15 * 60 * 1000;
 // Privacidad: una ubicación guardada más vieja que esto se borra del localStorage.
 const USER_LOCATION_STORAGE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
+function activateNearbyIfExploring() {
+    if (globalThis.directionsState?.isOpen) return;
+    if (typeof activateNearbyFromLocation === 'function') {
+        Promise.resolve(activateNearbyFromLocation()).catch(() => {});
+    }
+}
+
 function buildUserLocationTooltip(position) {
     const coords = position?.coords || {};
     const latitude = Number(coords.latitude || 0);
@@ -58,9 +65,7 @@ function drawUserMarker(lat, lon, tooltipPosition = null) {
         persistUserLocation(payload);
         userMarker.setTooltipContent(buildUserLocationTooltip({ coords: { latitude: pos.lat, longitude: pos.lng } }));
         try {
-            if (globalThis.nearbyState?.active && typeof refreshNearbyTransport === 'function') {
-                refreshNearbyTransport({ silent: true }).catch(() => {});
-            }
+            activateNearbyIfExploring();
         } catch {}
     });
 
@@ -138,9 +143,7 @@ function drawApproximateUserArea(lat, lon, accuracy = 800) {
             preloadServicesForLocation(payload);
         }
         try {
-            if (globalThis.nearbyState?.active && typeof refreshNearbyTransport === 'function') {
-                refreshNearbyTransport({ silent: true }).catch(() => {});
-            }
+            activateNearbyIfExploring();
         } catch {}
     });
 
@@ -493,7 +496,7 @@ async function locateUser(options = {}) {
     }
 
     const {
-        autoActivateNearby = false,
+        autoActivateNearby = !options.fromDirections,
         refreshNearby = true,
         skipPromptIfCached = false,
         maxCachedAgeMs = USER_LOCATION_CACHE_MAX_AGE_MS
@@ -615,5 +618,5 @@ globalThis._watchPrecisePosition = _watchPrecisePosition;
 globalThis.acquireUserLocationOnce = acquireUserLocationOnce;
 purgeExpiredStoredUserLocation();
 
-Object.assign(globalThis, { buildUserLocationTooltip, drawUserMarker, drawApproximateUserArea, readStoredUserLocation, purgeExpiredStoredUserLocation, persistUserLocation, getKnownUserLocation, isLocationCacheFresh, getGeolocationPermissionState, _isGeolocationContextSecure, _isInsideAmba, _isBetterPositionSample, _watchPrecisePosition, acquireUserLocationOnce, locateUser, USER_LOCATION_STORAGE_KEY, USER_LOCATION_CACHE_MAX_AGE_MS, USER_LOCATION_STORAGE_MAX_AGE_MS, LOCATION_GPS_DESIRED_ACCURACY_M, LOCATION_GPS_AUTO_MAX_ACCURACY_M, LOCATION_GPS_MAX_USABLE_ACCURACY_M, LOCATION_GPS_REFINE_MS });
-export { buildUserLocationTooltip, drawUserMarker, drawApproximateUserArea, readStoredUserLocation, purgeExpiredStoredUserLocation, persistUserLocation, getKnownUserLocation, isLocationCacheFresh, getGeolocationPermissionState, _isGeolocationContextSecure, _isInsideAmba, _isBetterPositionSample, _watchPrecisePosition, acquireUserLocationOnce, locateUser, USER_LOCATION_STORAGE_KEY, USER_LOCATION_CACHE_MAX_AGE_MS, USER_LOCATION_STORAGE_MAX_AGE_MS, LOCATION_GPS_DESIRED_ACCURACY_M, LOCATION_GPS_AUTO_MAX_ACCURACY_M, LOCATION_GPS_MAX_USABLE_ACCURACY_M, LOCATION_GPS_REFINE_MS };
+Object.assign(globalThis, { activateNearbyIfExploring, buildUserLocationTooltip, drawUserMarker, drawApproximateUserArea, readStoredUserLocation, purgeExpiredStoredUserLocation, persistUserLocation, getKnownUserLocation, isLocationCacheFresh, getGeolocationPermissionState, _isGeolocationContextSecure, _isInsideAmba, _isBetterPositionSample, _watchPrecisePosition, acquireUserLocationOnce, locateUser, USER_LOCATION_STORAGE_KEY, USER_LOCATION_CACHE_MAX_AGE_MS, USER_LOCATION_STORAGE_MAX_AGE_MS, LOCATION_GPS_DESIRED_ACCURACY_M, LOCATION_GPS_AUTO_MAX_ACCURACY_M, LOCATION_GPS_MAX_USABLE_ACCURACY_M, LOCATION_GPS_REFINE_MS });
+export { activateNearbyIfExploring, buildUserLocationTooltip, drawUserMarker, drawApproximateUserArea, readStoredUserLocation, purgeExpiredStoredUserLocation, persistUserLocation, getKnownUserLocation, isLocationCacheFresh, getGeolocationPermissionState, _isGeolocationContextSecure, _isInsideAmba, _isBetterPositionSample, _watchPrecisePosition, acquireUserLocationOnce, locateUser, USER_LOCATION_STORAGE_KEY, USER_LOCATION_CACHE_MAX_AGE_MS, USER_LOCATION_STORAGE_MAX_AGE_MS, LOCATION_GPS_DESIRED_ACCURACY_M, LOCATION_GPS_AUTO_MAX_ACCURACY_M, LOCATION_GPS_MAX_USABLE_ACCURACY_M, LOCATION_GPS_REFINE_MS };

@@ -91,8 +91,8 @@ test.describe('modal de ubicación (modo explorar)', () => {
         await expect(page.locator('.location-pick-marker')).toHaveCount(0);
         await expect(page.locator('.user-location-icon')).toHaveCount(1);
         expect(await page.evaluate(() => Number.isFinite(globalThis.cache.userLocation?.lat))).toBe(true);
-        // Confirmar ubicación NO fuerza abrir "Cercano a vos"
-        await expect(page.locator('#nearby-panel')).not.toHaveClass(/is-open/);
+        // Confirmar ubicación exacta abre automáticamente "Cerca tuyo" para mostrar qué hay alrededor.
+        await expect(page.locator('#nearby-panel')).toHaveClass(/is-open/, { timeout: 8000 });
         expect(errors).toEqual([]);
     });
 
@@ -127,9 +127,9 @@ test.describe('ubicación silenciosa al arrancar con GPS preciso', () => {
         }));
         await bootApp(page, { waitForBuses: false, zoom: null });
         await expect(page.locator('#location-prompt-overlay')).toHaveClass(/hidden/);
-        await expect(page.locator('#app-sheet')).toBeHidden();
         await expect(page.locator('.user-location-icon')).toHaveCount(1, { timeout: 8000 });
-        await expect(page.locator('#nearby-panel')).not.toHaveClass(/is-open/);
+        // Con GPS preciso, muestra automáticamente lo que hay cerca.
+        await expect(page.locator('#nearby-panel')).toHaveClass(/is-open/, { timeout: 8000 });
 
         // Al abrir Cómo llegar, toma la ubicación detectada como salida A automáticamente.
         await page.locator('#action-directions').click();
@@ -186,6 +186,9 @@ test('ubicación aproximada en escritorio (> 250 m) centra la zona sin guardarla
     await expect(approxIcon).toHaveCount(1, { timeout: 6000 });
     await expect(page.locator('.user-approx-hint')).toContainText(/arrastrá a tu ubicación/i);
 
+    // Antes de confirmar la ubicación exacta, Cerca tuyo no se abre con el punto aproximado.
+    await expect(page.locator('#nearby-panel')).not.toHaveClass(/is-open/);
+
     const box = await approxIcon.boundingBox();
     expect(box).not.toBeNull();
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -195,6 +198,7 @@ test('ubicación aproximada en escritorio (> 250 m) centra la zona sin guardarla
 
     await expect(page.locator('.user-location-icon')).toHaveCount(1, { timeout: 6000 });
     await expect(page.locator('.user-approx-location-icon')).toHaveCount(0);
+    await expect(page.locator('#nearby-panel')).toHaveClass(/is-open/, { timeout: 8000 });
     const savedAfterDrag = await page.evaluate(() => JSON.parse(localStorage.getItem('radaramba.user-location-v1') || 'null'));
     expect(Number.isFinite(savedAfterDrag?.lat)).toBe(true);
     expect(Number.isFinite(savedAfterDrag?.lon)).toBe(true);

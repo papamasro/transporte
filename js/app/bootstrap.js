@@ -102,6 +102,7 @@ function init() {
         const restoredKnown = showKnownUserLocationWithoutMoving();
         if (restoredKnown) {
             centerMapForBoot(restoredKnown.lat, restoredKnown.lon, 15, { animate: false });
+            if (typeof activateNearbyIfExploring === 'function') activateNearbyIfExploring();
         }
 
         if (typeof acquireUserLocationOnce === 'function') {
@@ -114,6 +115,7 @@ function init() {
                     if (typeof persistUserLocation === 'function') persistUserLocation(known);
                     if (typeof preloadServicesForLocation === 'function') preloadServicesForLocation(known);
                     centerMapForBoot(res.lat, res.lon, 15, { animate: true });
+                    if (typeof activateNearbyIfExploring === 'function') activateNearbyIfExploring();
                     return;
                 }
                 // En escritorio (Wi-Fi/red) el navegador suele devolver > 250 m: si no hay ubicación guardada,
