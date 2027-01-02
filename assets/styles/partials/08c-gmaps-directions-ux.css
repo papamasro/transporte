@@ -1,0 +1,793 @@
+/* 9. Tarjetas compactas con secciones desplegables (Carteles y Paso a paso) */
+.dir-compact-cartel-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: 11.5px;
+    color: var(--text-muted);
+}
+
+.dir-compact-cartel-text {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dir-accordion-body {
+    gap: 7px;
+    padding: 8px 10px 10px;
+}
+
+.dir-collapsible-block {
+    border: 1px solid var(--line-soft);
+    border-radius: 12px;
+    background: var(--surface-sunken);
+    overflow: hidden;
+}
+
+.dir-detail-toggle {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font-family: inherit;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 0.14s ease;
+}
+
+.dir-detail-toggle:hover {
+    background: rgba(79, 70, 229, 0.06);
+}
+
+.dir-detail-toggle-main {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+}
+
+.dir-detail-toggle-title {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: var(--text);
+}
+
+.dir-detail-toggle-preview {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dir-detail-toggle-cta {
+    flex: none;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface-raised);
+    border: 1px solid var(--line-soft);
+    color: var(--accent-text);
+    font-size: 11px;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.dir-detail-panel {
+    padding: 0 10px 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 1px solid var(--line-soft);
+    padding-top: 8px;
+}
+
+.dir-detail-panel .dir-valid-branches {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    margin: 0;
+}
+
+.dir-detail-panel .dir-branches-header {
+    display: none;
+}
+
+.dir-accordion-card .card-timing-slot .dir-timing-box {
+    padding: 6px 10px;
+    border-radius: 10px;
+}
+
+/* 10. UX Orgánica Cómo llegar: cámara inteligente, etiquetas de parada, pasos clicables y hoja compacta */
+.directions-suggestions-header {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 10px 4px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.03em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    border-bottom: 1px solid var(--line-soft);
+    margin-bottom: 3px;
+}
+
+.directions-empty-compact {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    padding: 6px 10px !important;
+    font-size: 13px !important;
+    font-weight: 600;
+    color: var(--text-soft) !important;
+    text-align: left !important;
+}
+
+@media (max-width: 767px) {
+    .app-sheet[data-directions-empty="true"] .sheet-drag-zone {
+        padding-bottom: 0;
+    }
+
+    .app-sheet[data-directions-empty="true"] .sheet-handle {
+        min-height: 18px;
+        padding: 6px 0 2px;
+    }
+
+    .app-sheet[data-directions-empty="true"] .sheet-body {
+        padding-top: 2px;
+        padding-bottom: 8px;
+        overflow: hidden;
+    }
+
+    /* En mobile, al planificar un viaje ocultamos FABs secundarios para despejar el mapa */
+    body[data-app-view="directions"] #map-theme-fab,
+    body[data-app-view="directions"] #map-relocate-fab {
+        display: none !important;
+    }
+}
+
+@media (min-width: 768px) {
+    .app-sheet[data-directions-empty="true"] .sheet-body {
+        padding: 8px 14px 10px;
+    }
+}
+
+/* Barra flotante de foco rápido sobre el mapa (Dónde subo · Ver bondis · Ruta completa · Dónde bajo) */
+.dir-camera-bar {
+    position: fixed;
+    z-index: 1180;
+    top: calc(var(--dir-top-bar-h, 176px) + 8px);
+    left: 10px;
+    right: 10px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    pointer-events: none;
+    padding: 2px 2px 6px;
+}
+
+.dir-camera-bar::-webkit-scrollbar {
+    display: none;
+}
+
+@media (max-width: 480px) {
+    .dir-camera-bar {
+        justify-content: flex-start;
+    }
+}
+
+@media (min-width: 768px) {
+    .dir-camera-bar {
+        top: 16px;
+        left: 432px;
+        right: 16px;
+        justify-content: flex-start;
+    }
+}
+
+.dir-camera-chip {
+    pointer-events: auto;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 33px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-popover);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 800;
+    white-space: nowrap;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.1s ease;
+}
+
+html[data-map-theme="dark"] .dir-camera-chip {
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+}
+
+.dir-camera-chip:hover {
+    background: var(--surface-raised);
+    border-color: var(--accent-border);
+}
+
+.dir-camera-chip:active {
+    transform: scale(0.96);
+}
+
+.dir-camera-chip.is-active,
+.dir-camera-chip[aria-pressed="true"] {
+    background: var(--accent);
+    color: #fff;
+    border-color: var(--accent);
+    box-shadow: 0 6px 16px rgba(79, 70, 229, 0.38);
+}
+
+/* Etiquetas claras en el mapa para la esquina de subida y la de bajada */
+.dir-stop-callout-wrap,
+.dir-route-arrow-wrap {
+    pointer-events: none;
+    background: transparent;
+    border: 0;
+}
+
+.dir-stop-callout {
+    position: absolute;
+    left: 0;
+    top: 0;
+    transform: translate(-50%, -50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3.5px 9px 3.5px 6px;
+    border-radius: 999px;
+    background: var(--surface-popover);
+    color: var(--text);
+    border: 1.5px solid var(--stop-color, #4f46e5);
+    box-shadow: 0 6px 16px rgba(15, 23, 42, 0.25);
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: 11.5px;
+    line-height: 1.15;
+    white-space: nowrap;
+}
+
+html[data-map-theme="dark"] .dir-stop-callout {
+    background: rgba(15, 23, 42, 0.94);
+    color: #f8fafc;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+}
+
+.dir-stop-callout-tag {
+    padding: 1.5px 6px;
+    border-radius: 999px;
+    background: var(--stop-color, #4f46e5);
+    color: #fff;
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.02em;
+    text-transform: uppercase;
+}
+
+.dir-stop-callout.is-alight .dir-stop-callout-tag {
+    background: #e11d48;
+}
+
+.dir-stop-callout.is-alight {
+    border-color: #e11d48;
+}
+
+.dir-stop-callout-name {
+    font-weight: 800;
+    max-width: 170px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.dir-stop-callout.is-unified {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 6px 10px;
+    border-radius: 12px;
+}
+
+.dir-stop-callout-top {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.dir-stop-callout-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--text-soft);
+    padding-left: 1px;
+}
+
+html[data-map-theme="dark"] .dir-stop-callout-meta {
+    color: #cbd5e1;
+}
+
+.dir-stop-callout-sep {
+    opacity: 0.55;
+}
+
+.dir-stop-callout-live {
+    color: #059669;
+    font-weight: 800;
+}
+
+html[data-map-theme="dark"] .dir-stop-callout-live {
+    color: #34d399;
+}
+
+.dir-stop-callout-sched {
+    color: #b45309;
+    font-weight: 800;
+}
+
+html[data-map-theme="dark"] .dir-stop-callout-sched {
+    color: #fbbf24;
+}
+
+.dir-route-arrow {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #ffffff;
+    color: var(--arrow-color, #4f46e5);
+    border: 1.5px solid var(--arrow-color, #4f46e5);
+    font-size: 8px;
+    line-height: 1;
+    font-weight: 900;
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.24);
+}
+
+/* Línea directa "Subís en <Parada>" en las tarjetas + botón Comparar claro + pasos clicables */
+.dir-card-board-line {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-soft);
+}
+
+.dir-card-board-line > span:last-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.dir-card-board-line strong {
+    color: var(--text);
+    font-weight: 700;
+}
+
+.dir-compare-toggle {
+    width: auto !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin-top: 2px;
+}
+
+.dir-compare-pill {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 24px;
+    padding: 0 9px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-sunken);
+    color: var(--text-soft);
+    font-size: 11.5px;
+    font-weight: 800;
+    white-space: nowrap;
+    transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.dir-compare-toggle:hover .dir-compare-pill {
+    border-color: var(--accent-border);
+    color: var(--accent-text);
+}
+
+.dir-compare-toggle.is-checked .dir-compare-pill {
+    background: var(--accent-bg);
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.dir-compare-toggle.is-primary-active.is-checked .dir-compare-pill {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
+.dir-timeline-step.is-clickable {
+    cursor: pointer;
+    border-radius: 11px;
+    padding: 6px 8px 14px 6px;
+    margin: -4px -6px 0;
+    transition: background-color 0.14s ease;
+}
+
+.dir-timeline-step.is-clickable:last-child {
+    padding-bottom: 6px;
+}
+
+.dir-timeline-step.is-clickable:not(:last-child)::before {
+    left: 20px;
+    top: 36px;
+}
+
+.dir-timeline-step.is-clickable:hover,
+.dir-timeline-step.is-clickable:focus-visible {
+    background: var(--accent-bg);
+    outline: none;
+}
+
+.dir-timeline-focus-hint {
+    flex: none;
+    align-self: center;
+    font-size: 11px;
+    font-weight: 800;
+    color: var(--accent-text);
+    opacity: 0.78;
+    padding-left: 4px;
+}
+
+.dir-timeline-step.is-clickable:hover .dir-timeline-focus-hint {
+    opacity: 1;
+}
+
+/* CTA "Cómo llegar acá" dentro de popups de estaciones y paradas */
+.popup-directions-footer {
+    margin-top: 6px;
+    display: flex;
+}
+
+.popup-directions-cta {
+    width: 100%;
+    margin-top: 6px;
+    padding: 7px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(129, 140, 248, 0.45);
+    background: rgba(79, 70, 229, 0.88);
+    color: #ffffff;
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: 11.5px;
+    font-weight: 800;
+    text-align: center;
+    cursor: pointer;
+    transition: background-color 0.14s ease, transform 0.1s ease;
+}
+
+.popup-directions-footer .popup-directions-cta {
+    margin-top: 0;
+}
+
+.popup-directions-cta:hover {
+    background: #4338ca;
+}
+
+.popup-directions-cta:active {
+    transform: scale(0.98);
+}
+
+/* Selector compacto de ramales + barra única de acciones + timing de 2 líneas */
+.dir-accordion-card.is-expanded .dir-accordion-body {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding-top: 8px;
+}
+
+.dir-accordion-card .card-legs-flow {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+}
+
+.dir-accordion-card .leg-pill {
+    flex: 0 0 auto;
+    max-width: none;
+    padding: 4px 9px;
+    font-size: 12.5px;
+    background-color: color-mix(in srgb, var(--pill-color, #4f46e5) 12%, transparent);
+    color: var(--pill-color, #4f46e5);
+    border: 1px solid color-mix(in srgb, var(--pill-color, #4f46e5) 34%, transparent);
+}
+
+html[data-map-theme="dark"] .dir-accordion-card .leg-pill,
+html[data-map-theme="dark"] .leg-pill {
+    background-color: color-mix(in srgb, var(--pill-color, #6366f1) 24%, rgba(15, 23, 42, 0.72));
+    color: color-mix(in srgb, var(--pill-color, #93c5fd) 36%, #ffffff);
+    border: 1px solid color-mix(in srgb, var(--pill-color, #818cf8) 54%, transparent);
+}
+
+html[data-map-theme="dark"] .dir-accordion-card .leg-pill.is-walk-pill,
+html[data-map-theme="dark"] .leg-pill.is-walk-pill {
+    background-color: rgba(148, 163, 184, 0.16);
+    color: #e2e8f0;
+    border: 1px solid rgba(148, 163, 184, 0.34);
+}
+
+.dir-accordion-card .card-board-stop {
+    font-size: 12.5px;
+    color: var(--text-soft);
+}
+
+.dir-accordion-card .dir-branches-compact {
+    font-size: 12px;
+    color: var(--text-soft);
+}
+
+.card-timing-box.is-clean {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 9px 11px;
+}
+
+.card-timing-row-top {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.card-timing-next-inline {
+    font-size: 11.5px;
+    color: var(--text-soft);
+}
+
+.dir-branch-collapsible .dir-detail-toggle-main {
+    flex-direction: row;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.dir-branch-collapsible .dir-branch-active-pill {
+    align-self: center;
+}
+
+.dir-branch-panel {
+    padding-top: 6px;
+}
+
+.dir-branch-group {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+}
+
+.dir-branch-group-label {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    color: var(--text-muted);
+    text-transform: uppercase;
+}
+
+.dir-branch-picker {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 8px 9px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface-sunken);
+}
+
+.dir-branch-picker-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.dir-branch-picker-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--text-soft);
+}
+
+.dir-branch-active-pill,
+.dir-branch-selected-tag {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(79, 70, 229, 0.16);
+    color: var(--accent-text);
+    font-size: 11.5px;
+    font-weight: 800;
+    white-space: nowrap;
+}
+
+.dir-branch-pills-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 132px;
+    overflow-y: auto;
+}
+
+.dir-branch-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-raised);
+    color: var(--text);
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color 0.14s ease, background-color 0.14s ease;
+}
+
+.dir-branch-pill:hover {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+}
+
+.dir-branch-pill.is-selected {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.dir-branch-pill-code {
+    font-weight: 800;
+}
+
+.dir-branch-pill-label {
+    opacity: 0.92;
+}
+
+.dir-branch-selected-meta,
+.dir-branch-single-meta {
+    font-size: 11.5px;
+    color: var(--text-soft);
+    line-height: 1.35;
+}
+
+.dir-card-actions-bar {
+    display: grid;
+    grid-template-columns: 1.15fr 0.85fr 1fr;
+    gap: 6px;
+    padding-top: 2px;
+}
+
+.dir-card-action-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    padding: 7px 8px;
+    border-radius: 10px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface-raised);
+    color: var(--text);
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+@media (max-width: 767px) {
+    .dir-accordion-card .card-legs-flow {
+        gap: 4px;
+    }
+
+    .dir-accordion-card .leg-pill,
+    .directions-card.is-compact .leg-pill {
+        padding: 3px 7px;
+        font-size: 12px;
+        gap: 4px;
+    }
+}
+
+.dir-card-action-btn:hover {
+    border-color: var(--accent);
+    background: var(--surface-hover);
+}
+
+.dir-card-action-btn.is-save.is-saved {
+    border-color: var(--accent);
+    background: rgba(79, 70, 229, 0.14);
+    color: var(--accent-text);
+}
+
+.dir-card-action-btn.is-whatsapp {
+    border-color: rgba(16, 185, 129, 0.42);
+    background: rgba(16, 185, 129, 0.1);
+    color: #047857;
+}
+
+html[data-map-theme="dark"] .dir-card-action-btn.is-whatsapp {
+    color: #34d399;
+    background: rgba(16, 185, 129, 0.16);
+}
+
+.dir-card-action-btn.is-whatsapp:hover {
+    background: rgba(16, 185, 129, 0.22);
+}
+
+.timing-mismatch-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 5px;
+    padding: 5px 8px;
+    border-radius: 8px;
+    background: rgba(245, 158, 11, 0.12);
+    border: 1px solid rgba(245, 158, 11, 0.35);
+    font-size: 11px;
+    color: var(--text);
+}
+
+.timing-mismatch-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.timing-mismatch-chip {
+    padding: 2px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--accent);
+    background: var(--surface-card);
+    color: var(--accent-text);
+    font-family: 'Outfit', system-ui, sans-serif;
+    font-size: 10.5px;
+    font-weight: 800;
+    cursor: pointer;
+}
+
+.timing-mismatch-chip:hover {
+    background: var(--accent);
+    color: #ffffff;
+}
