@@ -138,3 +138,48 @@ test.describe('ubicación silenciosa al arrancar con GPS preciso', () => {
         await expect(page.locator('.directions-pin-origin')).toHaveCount(1, { timeout: 8000 });
     });
 });
+
+test.describe('centrado automático del mapa al arrancar según ubicación', () => {
+    test.use({ geolocation: { latitude: -34.578, longitude: -58.425 }, permissions: ['geolocation'] });
+
+    test('centra el mapa en la ubicación GPS precisa fuera del Obelisco', async ({ page }) => {
+        const errors = trackPageErrors(page);
+        await bootApp(page, { waitForBuses: false, zoom: null });
+        await expect(page.locator('.user-location-icon')).toHaveCount(1, { timeout: 8000 });
+        await expect.poll(async () => {
+            const center = await page.evaluate(() => {
+                const c = map.getCenter();
+                return { lat: c.lat, lng: c.lng };
+            });
+            return Math.hypot(center.lat - (-34.578), center.lng - (-58.425));
+        }, { timeout: 8000 }).toBeLessThan(0.01);
+        expect(errors).toEqual([]);
+    });
+});
+
+test('ubicación aproximada en escritorio (> 250 m) centra la zona sin guardarla en localStorage', async ({ page }) => {
+    const errors = trackPageErrors(page);
+    await page.addInitScript(() => {
+        Object.defineProperty(navigator, 'geolocation', {
+            configurable: true,
+            value: {
+                watchPosition(onPos) {
+                    setTimeout(() => onPos({ coords: { latitude: -34.5602, longitude: -58.4701, accuracy: 1500 } }), 30);
+                    return 1;
+                },
+                clearWatch() {}
+            }
+        });
+    });
+    await bootApp(page, { waitForBuses: false, zoom: null });
+    await expect.poll(async () => {
+        const center = await page.evaluate(() => {
+            const c = map.getCenter();
+            return { lat: c.lat, lng: c.lng };
+        });
+        return Math.hypot(center.lat - (-34.5602), center.lng - (-58.4701));
+    }, { timeout: 8000 }).toBeLessThan(0.015);
+    const stored = await page.evaluate(() => localStorage.getItem('radaramba.user-location-v1'));
+    expect(stored).toBeNull();
+    expect(errors).toEqual([]);
+});

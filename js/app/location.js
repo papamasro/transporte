@@ -67,6 +67,42 @@ function drawUserMarker(lat, lon, tooltipPosition = null) {
     return userMarker;
 }
 
+function drawApproximateUserArea(lat, lon, accuracy = 800) {
+    if (!userLayer || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+    userLayer.clearLayers();
+    const radius = Math.min(Math.max(Number(accuracy) || 500, 120), 2500);
+    L.circle([lat, lon], {
+        radius,
+        color: '#4f46e5',
+        weight: 1.5,
+        opacity: 0.45,
+        fillColor: '#6366f1',
+        fillOpacity: 0.12,
+        interactive: false
+    }).addTo(userLayer);
+
+    const approxDot = L.circleMarker([lat, lon], {
+        radius: 7,
+        color: '#ffffff',
+        weight: 2.5,
+        fillColor: '#4f46e5',
+        fillOpacity: 0.9
+    }).addTo(userLayer);
+
+    const accLabel = typeof _formatLocationAccuracy === 'function'
+        ? _formatLocationAccuracy(accuracy)
+        : (radius >= 1000 ? `${(radius / 1000).toFixed(1)} km` : `${Math.round(radius)} m`);
+    approxDot.bindPopup(`
+        <div class="user-marker-popup p-1 text-center">
+            <p class="font-bold text-xs text-slate-800 dark:text-white mb-1">Ubicación aproximada (±${accLabel})</p>
+            <p class="text-[11px] text-slate-600 dark:text-slate-300 mb-2">Tu navegador devolvió una zona aproximada. Podés marcar tu punto exacto en el mapa.</p>
+            <button type="button" data-action="relocate-user" class="btn-reubicar-popup text-xs font-semibold px-2.5 py-1 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors">Marcar ubicación exacta</button>
+        </div>
+    `, { className: 'custom-popup', offset: [0, -8] });
+
+    return approxDot;
+}
+
 function readStoredUserLocation() {
     try {
         const raw = globalThis.localStorage?.getItem(USER_LOCATION_STORAGE_KEY);
@@ -535,5 +571,5 @@ globalThis._watchPrecisePosition = _watchPrecisePosition;
 globalThis.acquireUserLocationOnce = acquireUserLocationOnce;
 purgeExpiredStoredUserLocation();
 
-Object.assign(globalThis, { buildUserLocationTooltip, drawUserMarker, readStoredUserLocation, purgeExpiredStoredUserLocation, persistUserLocation, getKnownUserLocation, isLocationCacheFresh, getGeolocationPermissionState, _isGeolocationContextSecure, _isInsideAmba, _isBetterPositionSample, _watchPrecisePosition, acquireUserLocationOnce, locateUser, USER_LOCATION_STORAGE_KEY, USER_LOCATION_CACHE_MAX_AGE_MS, USER_LOCATION_STORAGE_MAX_AGE_MS, LOCATION_GPS_DESIRED_ACCURACY_M, LOCATION_GPS_AUTO_MAX_ACCURACY_M, LOCATION_GPS_MAX_USABLE_ACCURACY_M, LOCATION_GPS_REFINE_MS });
-export { buildUserLocationTooltip, drawUserMarker, readStoredUserLocation, purgeExpiredStoredUserLocation, persistUserLocation, getKnownUserLocation, isLocationCacheFresh, getGeolocationPermissionState, _isGeolocationContextSecure, _isInsideAmba, _isBetterPositionSample, _watchPrecisePosition, acquireUserLocationOnce, locateUser, USER_LOCATION_STORAGE_KEY, USER_LOCATION_CACHE_MAX_AGE_MS, USER_LOCATION_STORAGE_MAX_AGE_MS, LOCATION_GPS_DESIRED_ACCURACY_M, LOCATION_GPS_AUTO_MAX_ACCURACY_M, LOCATION_GPS_MAX_USABLE_ACCURACY_M, LOCATION_GPS_REFINE_MS };
+Object.assign(globalThis, { buildUserLocationTooltip, drawUserMarker, drawApproximateUserArea, readStoredUserLocation, purgeExpiredStoredUserLocation, persistUserLocation, getKnownUserLocation, isLocationCacheFresh, getGeolocationPermissionState, _isGeolocationContextSecure, _isInsideAmba, _isBetterPositionSample, _watchPrecisePosition, acquireUserLocationOnce, locateUser, USER_LOCATION_STORAGE_KEY, USER_LOCATION_CACHE_MAX_AGE_MS, USER_LOCATION_STORAGE_MAX_AGE_MS, LOCATION_GPS_DESIRED_ACCURACY_M, LOCATION_GPS_AUTO_MAX_ACCURACY_M, LOCATION_GPS_MAX_USABLE_ACCURACY_M, LOCATION_GPS_REFINE_MS });
+export { buildUserLocationTooltip, drawUserMarker, drawApproximateUserArea, readStoredUserLocation, purgeExpiredStoredUserLocation, persistUserLocation, getKnownUserLocation, isLocationCacheFresh, getGeolocationPermissionState, _isGeolocationContextSecure, _isInsideAmba, _isBetterPositionSample, _watchPrecisePosition, acquireUserLocationOnce, locateUser, USER_LOCATION_STORAGE_KEY, USER_LOCATION_CACHE_MAX_AGE_MS, USER_LOCATION_STORAGE_MAX_AGE_MS, LOCATION_GPS_DESIRED_ACCURACY_M, LOCATION_GPS_AUTO_MAX_ACCURACY_M, LOCATION_GPS_MAX_USABLE_ACCURACY_M, LOCATION_GPS_REFINE_MS };

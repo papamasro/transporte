@@ -75,8 +75,35 @@ function init() {
     if (hasSharedContext) {
         if (isFeatureEnabled('geolocation')) showKnownUserLocationWithoutMoving();
     } else if (isFeatureEnabled('geolocation')) {
-        // Inicio limpio estilo Google Maps: mapa 100 % libre, GPS silencioso en segundo plano (sin modal ni wizard).
-        showKnownUserLocationWithoutMoving();
+        // Inicio limpio estilo Google Maps: mapa 100 % libre, centra en ubicación guardada o GPS sin modales.
+        let userMovedMapDuringBoot = false;
+        const markBootMapInteracted = () => { userMovedMapDuringBoot = true; };
+        map.on('dragstart', markBootMapInteracted);
+        map.getContainer?.()?.addEventListener('wheel', markBootMapInteracted, { passive: true, once: true });
+
+        const centerMapForBoot = (lat, lon, zoom, { animate = true } = {}) => {
+            if (userMovedMapDuringBoot || !map || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+            if (globalThis.directionsState?.isOpen || globalThis.nearbyState?.active) return;
+            const target = typeof getVisibleMapCenter === 'function'
+                ? getVisibleMapCenter([lat, lon], zoom)
+                : [lat, lon];
+            if (animate && typeof moveMapTo === 'function') {
+                moveMapTo(map, target, zoom, {
+                    animate: true,
+                    duration: 0.85,
+                    easeLinearity: 0.15,
+                    noMoveStart: true
+                });
+            } else {
+                map.setView(target, zoom, { animate: false });
+            }
+        };
+
+        const restoredKnown = showKnownUserLocationWithoutMoving();
+        if (restoredKnown) {
+            centerMapForBoot(restoredKnown.lat, restoredKnown.lon, 15, { animate: false });
+        }
+
         if (typeof acquireUserLocationOnce === 'function') {
             const locReq = acquireUserLocationOnce({ auto: true });
             locReq?.promise?.then(res => {
@@ -86,6 +113,24 @@ function init() {
                     if (typeof drawUserMarker === 'function') drawUserMarker(res.lat, res.lon);
                     if (typeof persistUserLocation === 'function') persistUserLocation(known);
                     if (typeof preloadServicesForLocation === 'function') preloadServicesForLocation(known);
+                    centerMapForBoot(res.lat, res.lon, 15, { animate: true });
+                    return;
+                }
+                // En escritorio (Wi-Fi/red) el navegador suele devolver > 250 m: si no hay ubicación guardada,
+                // centramos la zona aproximada con halo sin guardarla como punto exacto.
+                const maxUsable = typeof LOCATION_GPS_MAX_USABLE_ACCURACY_M === 'number'
+                    ? LOCATION_GPS_MAX_USABLE_ACCURACY_M
+                    : 5000;
+                if (!restoredKnown
+                    && res?.reason === 'imprecise'
+                    && Number.isFinite(res.lat)
+                    && Number.isFinite(res.lon)
+                    && (res.accuracy == null || res.accuracy <= maxUsable)) {
+                    if (typeof drawApproximateUserArea === 'function') {
+                        drawApproximateUserArea(res.lat, res.lon, res.accuracy);
+                    }
+                    const approxZoom = (Number.isFinite(res.accuracy) && res.accuracy <= 1000) ? 14 : 13;
+                    centerMapForBoot(res.lat, res.lon, approxZoom, { animate: true });
                 }
             }).catch(() => {});
         }
@@ -99,9 +144,10 @@ function init() {
 
 function showKnownUserLocationWithoutMoving() {
     const known = getKnownUserLocation();
-    if (!known || !isLocationCacheFresh(known)) return;
+    if (!known) return null;
     globalThis.cache.userLocation = known;
     drawUserMarker(known.lat, known.lon);
+    return known;
 }
 
 function setTypeButtonState(type, isActive) {
