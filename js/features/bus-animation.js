@@ -30,7 +30,7 @@ const busAnimState = {
 
 const BUS_ANIM_VIEW_PADDING_PX = 150;
 const BUS_ANIM_MIN_BEARING_METERS = 12;
-const BUS_ANIM_MIN_DR_SPEED_M_PER_MS = 0.0015;
+const BUS_ANIM_MIN_DR_SPEED_M_PER_MS = 0.0022;
 const BUS_ANIM_STATS_SAMPLES = 600;
 
 function readVehicleTimestampMs(vehicle) {
@@ -44,15 +44,17 @@ function getBusAnimConfig() {
     if (busAnimState.config) return busAnimState.config;
     const cfg = globalThis.APP_CONFIG?.BUS_ANIMATION || {};
     const num = (value, fallback) => (Number.isFinite(Number(value)) ? Number(value) : fallback);
+    const pollIntervalMs = Math.max(1000, num(globalThis.APP_CONFIG?.POLLING?.busIntervalMs, 30000));
     busAnimState.config = {
         enabled: cfg.enabled !== false,
+        pollIntervalMs,
         minSegmentMs: Math.max(1000, num(cfg.minSegmentMs, 8000)),
         maxSegmentMs: Math.max(1000, num(cfg.maxSegmentMs, 70000)),
-        deadReckoningMs: Math.max(0, num(cfg.deadReckoningMs, 15000)),
-        deadReckoningMaxMeters: Math.max(0, num(cfg.deadReckoningMaxMeters, 120)),
+        deadReckoningMs: Math.max(0, num(cfg.deadReckoningMs, 18000)),
+        deadReckoningMaxMeters: Math.max(0, num(cfg.deadReckoningMaxMeters, 60)),
         maxAnimatedJumpMeters: Math.max(0, num(cfg.maxAnimatedJumpMeters, 2500)),
         frameBudgetMs: Math.max(0.5, num(cfg.frameBudgetMs, 3)),
-        defaultSegmentMs: Math.max(1000, num(cfg.defaultSegmentMs, num(globalThis.APP_CONFIG?.POLLING?.busIntervalMs, 45000)))
+        defaultSegmentMs: Math.max(1000, num(cfg.defaultSegmentMs, pollIntervalMs))
     };
     return busAnimState.config;
 }
@@ -228,20 +230,49 @@ function busAnimDeactivate(marker) {
     if (busAnimState.active.delete(marker)) busAnimState.listDirty = true;
 }
 
+function resolveBusSegmentDurationMs(key = null) {
+    const cfg = getBusAnimConfig();
+    const vehicleDuration = key ? busAnimState.vehicleDurations.get(key) : null;
+    // Alinear el piso al intervalo de polling para que un coche con delta corto no termine rápido
+    // y quede congelado esperando el próximo poll.
+    const rawDuration = vehicleDuration != null
+        ? Math.max(vehicleDuration, cfg.pollIntervalMs)
+        : (busAnimState.segmentMs ?? cfg.defaultSegmentMs);
+    return busAnimClamp(rawDuration, cfg.minSegmentMs, cfg.maxSegmentMs);
+}
+
+// Detecta si la nueva coordenada real quedó detrás de la posición proyectada por dead reckoning
+// (ej. el colectivo frenó en un semáforo): evita animarlo "marcha atrás".
+function isDeadReckoningOvershootReverse(anim, current, toLat, toLng, cfg) {
+    if (!anim || anim.drMs <= 0) return false;
+    const now = performance.now();
+    if (now <= anim.start + anim.duration) return false;
+    const dLatPrev = anim.toLat - anim.fromLat;
+    const dLngPrev = anim.toLng - anim.fromLng;
+    const dLatNext = toLat - current.lat;
+    const dLngNext = toLng - current.lng;
+    const dot = dLatPrev * dLatNext + dLngPrev * dLngNext;
+    if (dot >= 0) return false;
+    const dist = haversineMeters(current.lat, current.lng, toLat, toLng);
+    return dist <= (cfg.deadReckoningMaxMeters + 25);
+}
+
 // Devuelve false si el tramo no se anima (el llamador ubica el marker directo en el destino).
-function busAnimStartSegment(marker, from, toLat, toLng, key = null) {
+function busAnimStartSegment(marker, from, toLat, toLng, key = null, { durationOverrideMs = null } = {}) {
     const cfg = getBusAnimConfig();
     const distance = haversineMeters(from.lat, from.lng, toLat, toLng);
     if (distance < 0.5 || distance > cfg.maxAnimatedJumpMeters) return false;
 
-    const vehicleDuration = key ? busAnimState.vehicleDurations.get(key) : null;
+    const baseDuration = durationOverrideMs != null
+        ? busAnimClamp(durationOverrideMs, 1000, cfg.maxSegmentMs)
+        : resolveBusSegmentDurationMs(key);
     const anim = {
         fromLat: from.lat,
         fromLng: from.lng,
         toLat,
         toLng,
         start: performance.now(),
-        duration: busAnimClamp(vehicleDuration ?? busAnimState.segmentMs ?? cfg.defaultSegmentMs, cfg.minSegmentMs, cfg.maxSegmentMs),
+        duration: baseDuration,
         drMs: 0,
         drExtra: 0,
         done: false
@@ -280,6 +311,15 @@ function busAnimMoveMarker(marker, lat, lng, key = null) {
     const current = marker.getLatLng();
     if (!anim && current.lat === lat && current.lng === lng) return true;
 
+    const cfg = getBusAnimConfig();
+    if (isDeadReckoningOvershootReverse(anim, current, lat, lng, cfg)) {
+        anim.toLat = lat;
+        anim.toLng = lng;
+        anim.done = true;
+        busAnimDeactivate(marker);
+        return true;
+    }
+
     if (!busAnimStartSegment(marker, current, lat, lng, key)) {
         marker._busAnim = null;
         busAnimDeactivate(marker);
@@ -288,19 +328,33 @@ function busAnimMoveMarker(marker, lat, lng, key = null) {
     return true;
 }
 
-// Marker recién creado en (lat, lng): si el snapshot previo lo tenía en otro lado y el dato es reciente,
-// arranca ahí y se desliza hasta la posición actual.
+// Marker recién creado en (lat, lng): si el snapshot previo lo tenía en otro lado dentro del ciclo
+// actual, arranca en el punto proporcional al tiempo transcurrido y continúa deslizándose suave.
 function busAnimPlaceNewMarker(marker, key, lat, lng) {
     const from = busAnimState.spawnFrom.get(key);
     if (!from) return;
-    busAnimState.spawnFrom.delete(key);
     if (!isBusAnimationActive()) return;
-    if (Number.isFinite(from.at) && (performance.now() - from.at) > 10000) return;
+
+    const fullDuration = resolveBusSegmentDurationMs(key);
+    const elapsed = Number.isFinite(from.at) ? Math.max(0, performance.now() - from.at) : 0;
+    if (elapsed >= fullDuration) return;
     busAnimEnsureSetup();
 
-    const start = { lat: from.lat, lng: from.lon };
+    let startLat = from.lat;
+    let startLng = from.lon;
+    let remainingMs = fullDuration;
+    if (elapsed > 50) {
+        const frac = elapsed / fullDuration;
+        startLat = from.lat + (lat - from.lat) * frac;
+        startLng = from.lon + (lng - from.lon) * frac;
+        remainingMs = fullDuration - elapsed;
+    }
+
+    const start = { lat: startLat, lng: startLng };
     marker.setLatLng([start.lat, start.lng]);
-    if (!busAnimStartSegment(marker, start, lat, lng, key)) marker.setLatLng([lat, lng]);
+    if (!busAnimStartSegment(marker, start, lat, lng, key, { durationOverrideMs: remainingMs })) {
+        marker.setLatLng([lat, lng]);
+    }
 }
 
 // ─── Loop ────────────────────────────────────────────────────────────────────

@@ -138,3 +138,121 @@ test('usa el delta real de timestamp del coche (45 s) e ignora snapshots duplica
     assert.equal(latLng.lat, -34.602);
     assert.equal(marker._busAnim?.duration, 45_000);
 });
+
+test('estira deltas cortos de timestamp al intervalo de polling (30 s) para evitar frenazos entre polls', () => {
+    let now = 1000;
+    const app = loadScripts([
+        'js/shared/utils.js',
+        'js/app/feature-flags.js',
+        'js/features/markers-bus-overlay.js',
+        'js/features/bus-animation.js'
+    ], {
+        APP_CONFIG: { BUS_ANIMATION: { minSegmentMs: 8000, maxSegmentMs: 70_000 }, POLLING: { busIntervalMs: 30_000 } },
+        performance: { now: () => now },
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        document: { hidden: false, getElementById: () => null, addEventListener() {} },
+        map: {
+            on() {},
+            containerPointToLayerPoint: () => ({ x: 0, y: 0 }),
+            getSize: () => ({ x: 1000, y: 1000 }),
+            latLngToLayerPoint: ([lat, lon]) => ({ x: (lon + 58.4) * 10_000 + 500, y: (lat + 34.6) * 10_000 + 500 })
+        }
+    });
+
+    app.busAnimIngestSnapshot([bus('1', -34.602, -58.4, { timestamp: 1_793_750_000 })]);
+    now += 30_000;
+    // Reporte con delta corto de 10 s: debe estirarse al polling de 30 s
+    app.busAnimIngestSnapshot([bus('1', -34.600, -58.4, { timestamp: 1_793_750_010 })]);
+
+    let latLng = { lat: -34.602, lng: -58.4 };
+    const marker = {
+        getLatLng: () => latLng,
+        setLatLng: ([lat, lng]) => { latLng = { lat, lng }; },
+        isPopupOpen: () => false
+    };
+    app.busAnimPlaceNewMarker(marker, 'id:1', -34.600, -58.4);
+    assert.equal(marker._busAnim?.duration, 30_000);
+});
+
+test('al entrar un colectivo en pantalla a mitad de ciclo (> 10 s), arranca interpolado y sigue en movimiento', () => {
+    let now = 1000;
+    const app = loadScripts([
+        'js/shared/utils.js',
+        'js/app/feature-flags.js',
+        'js/features/markers-bus-overlay.js',
+        'js/features/bus-animation.js'
+    ], {
+        APP_CONFIG: { BUS_ANIMATION: { minSegmentMs: 8000, maxSegmentMs: 70_000 }, POLLING: { busIntervalMs: 30_000 } },
+        performance: { now: () => now },
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        document: { hidden: false, getElementById: () => null, addEventListener() {} },
+        map: {
+            on() {},
+            containerPointToLayerPoint: () => ({ x: 0, y: 0 }),
+            getSize: () => ({ x: 1000, y: 1000 }),
+            latLngToLayerPoint: ([lat, lon]) => ({ x: (lon + 58.4) * 10_000 + 500, y: (lat + 34.6) * 10_000 + 500 })
+        }
+    });
+
+    app.busAnimIngestSnapshot([bus('1', -34.602, -58.4, { timestamp: 1_793_750_000 })]);
+    now += 30_000;
+    app.busAnimIngestSnapshot([bus('1', -34.600, -58.4, { timestamp: 1_793_750_030 })]);
+
+    // El usuario mueve el mapa 15 s después del snapshot (mitad del ciclo de 30 s)
+    now += 15_000;
+    let latLng = { lat: -34.600, lng: -58.4 };
+    const marker = {
+        getLatLng: () => latLng,
+        setLatLng: ([lat, lng]) => { latLng = { lat, lng }; },
+        isPopupOpen: () => false
+    };
+    app.busAnimPlaceNewMarker(marker, 'id:1', -34.600, -58.4);
+    assert.ok(Math.abs(latLng.lat - (-34.601)) < 1e-6, `Esperaba punto medio -34.601, obtuvo ${latLng.lat}`);
+    assert.equal(marker._busAnim?.duration, 15_000);
+});
+
+test('no anima marcha atrás si el dead reckoning se pasó de un semáforo y el dato real queda atrás', () => {
+    let now = 1000;
+    const app = loadScripts([
+        'js/shared/utils.js',
+        'js/app/feature-flags.js',
+        'js/features/markers-bus-overlay.js',
+        'js/features/bus-animation.js'
+    ], {
+        APP_CONFIG: { BUS_ANIMATION: { minSegmentMs: 8000, maxSegmentMs: 70_000, deadReckoningMs: 18_000, deadReckoningMaxMeters: 60 }, POLLING: { busIntervalMs: 30_000 } },
+        performance: { now: () => now },
+        matchMedia: () => ({ matches: false }),
+        requestAnimationFrame: () => 1,
+        cancelAnimationFrame: () => {},
+        document: { hidden: false, getElementById: () => null, addEventListener() {} },
+        map: {
+            on() {},
+            containerPointToLayerPoint: () => ({ x: 0, y: 0 }),
+            getSize: () => ({ x: 1000, y: 1000 }),
+            latLngToLayerPoint: ([lat, lon]) => ({ x: (lon + 58.4) * 10_000 + 500, y: (lat + 34.6) * 10_000 + 500 })
+        }
+    });
+
+    // El bondi venía hacia el norte (-34.602 -> -34.600)
+    let latLng = { lat: -34.602, lng: -58.4 };
+    const marker = {
+        getLatLng: () => latLng,
+        setLatLng: ([lat, lng]) => { latLng = { lat, lng }; },
+        isPopupOpen: () => false
+    };
+    app.busAnimMoveMarker(marker, -34.600, -58.4, 'id:1');
+    assert.ok(marker._busAnim && marker._busAnim.drMs > 0);
+
+    // Pasa el tramo + 10 s de dead reckoning: el marcador proyectado quedó 35 m al norte (-34.59968)
+    now += 40_000;
+    latLng = { lat: -34.59968, lng: -58.4 };
+
+    // Llega el nuevo reporte: el bondi avanzó solo 5 m en el semáforo (-34.59995), detrás del punto proyectado
+    app.busAnimMoveMarker(marker, -34.59995, -58.4, 'id:1');
+    assert.equal(marker._busAnim.done, true, 'Debe detenerse suavemente sin iniciar un tramo hacia atrás');
+    assert.equal(latLng.lat, -34.59968, 'No debe saltar ni animar en reversa');
+});

@@ -74,8 +74,8 @@
             minSegmentMs: 8000,
             maxSegmentMs: 70000,
             // Si el próximo reporte de GCBA se demora, se proyecta el último rumbo/velocidad desacelerando suavemente.
-            deadReckoningMs: 15000,
-            deadReckoningMaxMeters: 120,
+            deadReckoningMs: 18000,
+            deadReckoningMaxMeters: 60,
             // Saltos más largos (GPS erróneo, otro recorrido) no se animan.
             maxAnimatedJumpMeters: 2500,
             frameBudgetMs: 3,
@@ -161,7 +161,7 @@
         // igual a CACHE_VERSION de sw.js.
         ERROR_REPORTING: {
             enabled: true,
-            appVersion: 'v60',
+            appVersion: 'v61',
             maxPerSession: 5,
             allowLocalhost: false
         },
