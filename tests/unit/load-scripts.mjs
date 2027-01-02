@@ -16,11 +16,18 @@ const COMPOSITE_EXPANSIONS = {
         'js/features/directions/geocoder.js',
         'js/features/directions/scoring.js',
         'js/features/directions/bike-router.js',
+        'js/features/directions/transit-router.js',
         'js/features/directions/router.js',
         'js/features/directions/router-extras.js',
+        'js/features/directions/timing-arrivals.js',
         'js/features/directions/timing.js',
+        'js/features/directions/map-live.js',
         'js/features/directions/map.js',
-        'js/features/directions/ui.js'
+        'js/features/directions/map-camera.js',
+        'js/features/directions/ui.js',
+        'js/features/directions/ui-origin.js',
+        'js/features/directions/ui-results.js',
+        'js/features/directions/ui-events.js'
     ],
     'js/features/nearby.js': [
         'js/features/nearby/data.js',

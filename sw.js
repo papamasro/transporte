@@ -1,6 +1,6 @@
 // Subir CACHE_VERSION en cada deploy que cambie archivos del app shell: el SW nuevo precachea todo
 // de nuevo y borra los caches de versiones anteriores al activarse.
-const CACHE_VERSION = 'v58';
+const CACHE_VERSION = 'v59';
 const CACHE_PREFIX = 'radar-amba-shell-';
 const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`;
 const NAVIGATION_TIMEOUT_MS = 5000;
@@ -66,11 +66,18 @@ const PRECACHE_PATHS = [
     './js/features/directions/geocoder.js',
     './js/features/directions/scoring.js',
     './js/features/directions/bike-router.js',
+    './js/features/directions/transit-router.js',
     './js/features/directions/router.js',
     './js/features/directions/router-extras.js',
+    './js/features/directions/timing-arrivals.js',
     './js/features/directions/timing.js',
+    './js/features/directions/map-live.js',
     './js/features/directions/map.js',
+    './js/features/directions/map-camera.js',
     './js/features/directions/ui.js',
+    './js/features/directions/ui-origin.js',
+    './js/features/directions/ui-results.js',
+    './js/features/directions/ui-events.js',
     './js/features/favorites.js',
     './js/features/search.js',
     './js/app/map-theme.js',

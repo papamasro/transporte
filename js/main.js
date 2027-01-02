@@ -42,11 +42,18 @@ import './features/directions/state.js';
 import './features/directions/geocoder.js';
 import './features/directions/scoring.js';
 import './features/directions/bike-router.js';
+import './features/directions/transit-router.js';
 import './features/directions/router.js';
 import './features/directions/router-extras.js';
+import './features/directions/timing-arrivals.js';
 import './features/directions/timing.js';
+import './features/directions/map-live.js';
 import './features/directions/map.js';
+import './features/directions/map-camera.js';
 import './features/directions/ui.js';
+import './features/directions/ui-origin.js';
+import './features/directions/ui-results.js';
+import './features/directions/ui-events.js';
 
 import './features/favorites.js';
 import './features/search.js';
