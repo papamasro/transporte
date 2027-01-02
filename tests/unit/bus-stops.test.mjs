@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { haversineMeters } from '../../js/shared/geo.js';
 import { formatBusStopName, buildBusStopCardHtml } from '../../js/features/markers-ui.js';
-import { groupNearbyBusStops, normalizeNearbyStopKey } from '../../js/features/nearby/stops.js';
+import { groupNearbyBusStops, clusterNearbyBusStopHubs, normalizeNearbyStopKey } from '../../js/features/nearby/stops.js';
 
 test('groupNearbyBusStops fusiona paradas de distintas líneas en la misma esquina (<= 45 m)', () => {
     const stops = [
@@ -121,4 +121,44 @@ test('buildBusStopCardHtml escapa HTML peligroso en el nombre de parada', () => 
     });
     assert.doesNotMatch(html, /<img/);
     assert.match(html, /&lt;img/);
+});
+
+test('clusterNearbyBusStopHubs agrupa paradas cercanas de una esquina (ida y vuelta) en un solo hub', () => {
+    const grouped = [
+        { name: '2810 BALBIN AV.', lat: -34.56000, lon: -58.47000, distance: 120, bearing: 135, lines: ['107A', '114A'], destinations: { 107: ['Ciudad Univ.'] } },
+        { name: '2815 BALBIN AV.', lat: -34.56020, lon: -58.47010, distance: 135, bearing: 315, lines: ['107B', '133A'], destinations: { 133: ['Barracas'] } },
+        { name: '2530 MONROE AV.', lat: -34.56035, lon: -58.47015, distance: 150, bearing: 45, lines: ['151A'], destinations: { 151: ['Pza. Constitución'] } },
+        // A ~200 m: otra esquina, queda separada
+        { name: '3100 CRAMER AV.', lat: -34.56180, lon: -58.47000, distance: 310, bearing: 180, lines: ['67A'], destinations: { 67: ['Constitución'] } }
+    ];
+
+    const hubs = clusterNearbyBusStopHubs(grouped, 80);
+    assert.equal(hubs.length, 2);
+    assert.equal(hubs[0].subStops.length, 3);
+    assert.match(hubs[0].name, /Balbin.*Monroe/i);
+    assert.deepEqual([...hubs[0].lines].sort(), ['107A', '107B', '114A', '133A', '151A']);
+    assert.equal(hubs[1].subStops, undefined);
+    assert.equal(hubs[1].name, '3100 CRAMER AV.');
+});
+
+test('buildBusStopCardHtml renderiza secciones por dirección y sentido cuando la parada es un hub agrupado', () => {
+    const html = buildBusStopCardHtml({
+        name: 'Av. Balbín y Av. Monroe',
+        distance: 120,
+        lines: ['107', '151'],
+        subStops: [
+            { name: '2810 BALBIN AV.', bearing: 135, lines: ['107A'], destinations: { 107: ['Ciudad Univ.'] } },
+            { name: '2530 MONROE AV.', bearing: 45, lines: ['151A'], destinations: { 151: ['Pza. Constitución'] } }
+        ]
+    }, { interactive: true });
+
+    assert.match(html, /bus-stop-card-hub/);
+    assert.match(html, /2 paradas en la zona · 120 m/);
+    assert.match(html, /Av\. Balbin 2810/);
+    assert.match(html, /Hacia el Sureste/);
+    assert.match(html, /Ciudad Univ\./);
+    assert.match(html, /Av\. Monroe 2530/);
+    assert.match(html, /Pza\. Constitución/);
+    assert.match(html, /data-stop-line="107"/);
+    assert.match(html, /data-stop-line="151"/);
 });

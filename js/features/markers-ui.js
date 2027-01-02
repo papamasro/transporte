@@ -199,6 +199,63 @@ function buildBusStopChipHtml(line, color, interactive) {
     return `<span class="bus-stop-chip" style="background:${color}">${escapeHtml(line)}</span>`;
 }
 
+function buildBusStopLinesBlockHtml(stop, { interactive = false, maxVisibleRows = 6 } = {}) {
+    const lines = normalizeBusStopBaseLines(stop?.lines);
+    if (lines.length === 0) return '';
+
+    const lineEntries = lines.map(line => {
+        const color = safeCssColor(typeof getColor === 'function' ? getColor('bus', line) : '#2563eb', '#2563eb');
+        const dests = getBusStopLineDestinations(stop?.destinations, line)
+            .map(item => cleanBusStopHeadsign(item))
+            .filter(Boolean);
+        return { line, color, destText: dests.join(' / ') };
+    });
+
+    const withDest = lineEntries.filter(entry => entry.destText);
+    const withoutDest = lineEntries.filter(entry => !entry.destText);
+
+    if (withDest.length > 0) {
+        const maxVisible = interactive ? withDest.length : maxVisibleRows;
+        const visibleRows = withDest.slice(0, maxVisible).map(entry => {
+            if (interactive) {
+                return `
+                    <button type="button" class="bus-stop-dest-row is-interactive" data-stop-line="${escapeHtml(entry.line)}" title="Ver línea ${escapeHtml(entry.line)} en el mapa">
+                        <span class="bus-stop-chip" style="background:${entry.color}">${escapeHtml(entry.line)}</span>
+                        <span class="bus-stop-dest-text">→ ${escapeHtml(entry.destText)}</span>
+                    </button>`;
+            }
+            return `
+                <div class="bus-stop-dest-row">
+                    <span class="bus-stop-chip" style="background:${entry.color}">${escapeHtml(entry.line)}</span>
+                    <span class="bus-stop-dest-text">→ ${escapeHtml(entry.destText)}</span>
+                </div>`;
+        }).join('');
+
+        const hiddenCount = withDest.length - maxVisible;
+        const moreHtml = hiddenCount > 0
+            ? `<div class="bus-stop-more">+${hiddenCount} ${hiddenCount === 1 ? 'línea más' : 'líneas más'}</div>`
+            : '';
+
+        const extraChipsHtml = withoutDest.length > 0
+            ? `<div class="bus-stop-chips bus-stop-chips-extra">${withoutDest.map(entry => buildBusStopChipHtml(entry.line, entry.color, interactive)).join('')}</div>`
+            : '';
+
+        return `
+            <div class="bus-stop-dest-list${interactive ? ' is-scrollable' : ''}">
+                ${visibleRows}
+                ${moreHtml}
+            </div>
+            ${extraChipsHtml}`;
+    }
+
+    const chips = lineEntries.map(entry => buildBusStopChipHtml(entry.line, entry.color, interactive)).join('');
+    return `
+        <div class="bus-stop-lines-row">
+            <span class="bus-stop-lines-icon" aria-hidden="true">🚌</span>
+            <div class="bus-stop-chips">${chips}</div>
+        </div>`;
+}
+
 function buildBusStopCardHtml(stop, options = {}) {
     const { interactive = false } = options;
     const rawName = (stop?.name || stop?.nombre || 'Parada de colectivo').toString().trim() || 'Parada de colectivo';
@@ -207,6 +264,53 @@ function buildBusStopCardHtml(stop, options = {}) {
     const distanceText = Number.isFinite(Number(stop?.distance))
         ? ` · ${formatDistanceText(stop.distance)}`
         : '';
+    const subStops = Array.isArray(stop?.subStops) && stop.subStops.length > 1 ? stop.subStops : null;
+
+    if (subStops) {
+        const subtitle = `${subStops.length} paradas en la zona${distanceText}`;
+        const visibleSubs = interactive ? subStops : subStops.slice(0, 3);
+        const sectionsHtml = visibleSubs.map(sub => {
+            const subName = formatBusStopName((sub?.name || 'Parada').toString().trim() || 'Parada');
+            const dirInfo = formatBusStopDirection(sub?.bearing);
+            const dirBadge = dirInfo
+                ? `<span class="bus-stop-hub-dir">${dirInfo.arrow} ${escapeHtml(dirInfo.label)}</span>`
+                : '';
+            const rowsHtml = buildBusStopLinesBlockHtml(sub, { interactive, maxVisibleRows: 3 });
+            return `
+                <div class="bus-stop-hub-section">
+                    <div class="bus-stop-hub-head">
+                        <span class="bus-stop-hub-addr">${escapeHtml(subName)}</span>
+                        ${dirBadge}
+                    </div>
+                    ${rowsHtml}
+                </div>`;
+        }).join('');
+        const hiddenSubs = subStops.length - visibleSubs.length;
+        const moreSubsHtml = hiddenSubs > 0
+            ? `<div class="bus-stop-more">+${hiddenSubs} ${hiddenSubs === 1 ? 'parada más' : 'paradas más'}</div>`
+            : '';
+        const hintHtml = !interactive && lines.length > 0
+            ? '<div class="bus-stop-hint">Tocá para ver todas las paradas y líneas</div>'
+            : (interactive && lines.length > 0 ? '<div class="bus-stop-hint">Tocá una línea para ver su recorrido</div>' : '');
+        const stopLat = Number(stop?.lat);
+        const stopLon = Number(stop?.lon);
+        const directionsCtaHtml = interactive && Number.isFinite(stopLat) && Number.isFinite(stopLon)
+            ? `<button type="button" class="popup-directions-cta" data-action="marker-directions" data-lat="${stopLat}" data-lon="${stopLon}" data-label="${escapeHtml(stopName)}">↪ Cómo llegar acá</button>`
+            : '';
+
+        return `
+            <div class="tooltip-dark bus-stop-card bus-stop-card-hub${interactive ? ' is-popup' : ''}">
+                <div class="bus-stop-card-title">${escapeHtml(stopName)}</div>
+                <div class="bus-stop-card-sub">${escapeHtml(subtitle)}</div>
+                <div class="bus-stop-hub-sections${interactive ? ' is-scrollable' : ''}">
+                    ${sectionsHtml}
+                    ${moreSubsHtml}
+                </div>
+                ${hintHtml}
+                ${directionsCtaHtml}
+            </div>`;
+    }
+
     const subtitle = `Parada de colectivo${distanceText}`;
     const dirInfo = formatBusStopDirection(stop?.bearing);
     const cleanHeadsign = cleanBusStopHeadsign(stop?.headsign);
@@ -232,60 +336,7 @@ function buildBusStopCardHtml(stop, options = {}) {
             </div>`;
     }
 
-    let linesHtml = '';
-    if (lines.length > 0) {
-        const lineEntries = lines.map(line => {
-            const color = safeCssColor(typeof getColor === 'function' ? getColor('bus', line) : '#2563eb', '#2563eb');
-            const dests = getBusStopLineDestinations(stop?.destinations, line)
-                .map(item => cleanBusStopHeadsign(item))
-                .filter(Boolean);
-            return { line, color, destText: dests.join(' / ') };
-        });
-
-        const withDest = lineEntries.filter(entry => entry.destText);
-        const withoutDest = lineEntries.filter(entry => !entry.destText);
-
-        if (withDest.length > 0) {
-            const maxVisible = interactive ? withDest.length : 6;
-            const visibleRows = withDest.slice(0, maxVisible).map(entry => {
-                if (interactive) {
-                    return `
-                        <button type="button" class="bus-stop-dest-row is-interactive" data-stop-line="${escapeHtml(entry.line)}" title="Ver línea ${escapeHtml(entry.line)} en el mapa">
-                            <span class="bus-stop-chip" style="background:${entry.color}">${escapeHtml(entry.line)}</span>
-                            <span class="bus-stop-dest-text">→ ${escapeHtml(entry.destText)}</span>
-                        </button>`;
-                }
-                return `
-                    <div class="bus-stop-dest-row">
-                        <span class="bus-stop-chip" style="background:${entry.color}">${escapeHtml(entry.line)}</span>
-                        <span class="bus-stop-dest-text">→ ${escapeHtml(entry.destText)}</span>
-                    </div>`;
-            }).join('');
-
-            const hiddenCount = withDest.length - maxVisible;
-            const moreHtml = hiddenCount > 0
-                ? `<div class="bus-stop-more">+${hiddenCount} ${hiddenCount === 1 ? 'línea más' : 'líneas más'}</div>`
-                : '';
-
-            const extraChipsHtml = withoutDest.length > 0
-                ? `<div class="bus-stop-chips bus-stop-chips-extra">${withoutDest.map(entry => buildBusStopChipHtml(entry.line, entry.color, interactive)).join('')}</div>`
-                : '';
-
-            linesHtml = `
-                <div class="bus-stop-dest-list${interactive ? ' is-scrollable' : ''}">
-                    ${visibleRows}
-                    ${moreHtml}
-                </div>
-                ${extraChipsHtml}`;
-        } else {
-            const chips = lineEntries.map(entry => buildBusStopChipHtml(entry.line, entry.color, interactive)).join('');
-            linesHtml = `
-                <div class="bus-stop-lines-row">
-                    <span class="bus-stop-lines-icon" aria-hidden="true">🚌</span>
-                    <div class="bus-stop-chips">${chips}</div>
-                </div>`;
-        }
-    }
+    const linesHtml = buildBusStopLinesBlockHtml(stop, { interactive, maxVisibleRows: 6 });
 
     const hintHtml = !interactive && lines.length > 0
         ? '<div class="bus-stop-hint">Tocá la parada para elegir una línea</div>'

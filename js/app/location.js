@@ -71,7 +71,7 @@ function drawApproximateUserArea(lat, lon, accuracy = 800) {
     if (!userLayer || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
     userLayer.clearLayers();
     const radius = Math.min(Math.max(Number(accuracy) || 500, 120), 2500);
-    L.circle([lat, lon], {
+    const halo = L.circle([lat, lon], {
         radius,
         color: '#4f46e5',
         weight: 1.5,
@@ -81,26 +81,70 @@ function drawApproximateUserArea(lat, lon, accuracy = 800) {
         interactive: false
     }).addTo(userLayer);
 
-    const approxDot = L.circleMarker([lat, lon], {
-        radius: 7,
-        color: '#ffffff',
-        weight: 2.5,
-        fillColor: '#4f46e5',
-        fillOpacity: 0.9
+    const approxMarker = L.marker([lat, lon], {
+        draggable: true,
+        autoPan: true,
+        icon: L.divIcon({
+            className: 'user-approx-location-icon',
+            html: '<div class="user-approx-marker"><div class="user-person-pulse"></div><div class="user-approx-dot"></div></div>',
+            iconSize: [32, 32],
+            iconAnchor: [16, 16]
+        })
     }).addTo(userLayer);
+
+    approxMarker.bindTooltip(
+        '<div class="user-approx-hint">Ubicación aproximada · Arrastrá a tu ubicación</div>',
+        {
+            className: 'custom-tooltip',
+            direction: 'top',
+            offset: [0, -16],
+            opacity: 1,
+            permanent: true,
+            interactive: false
+        }
+    );
 
     const accLabel = typeof _formatLocationAccuracy === 'function'
         ? _formatLocationAccuracy(accuracy)
         : (radius >= 1000 ? `${(radius / 1000).toFixed(1)} km` : `${Math.round(radius)} m`);
-    approxDot.bindPopup(`
+    approxMarker.bindPopup(`
         <div class="user-marker-popup p-1 text-center">
             <p class="font-bold text-xs text-slate-800 dark:text-white mb-1">Ubicación aproximada (±${accLabel})</p>
-            <p class="text-[11px] text-slate-600 dark:text-slate-300 mb-2">Tu navegador devolvió una zona aproximada. Podés marcar tu punto exacto en el mapa.</p>
+            <p class="text-[11px] text-slate-600 dark:text-slate-300 mb-2">Arrastrá el punto azul hasta tu ubicación exacta o tocalo para elegir en el mapa.</p>
             <button type="button" data-action="relocate-user" class="btn-reubicar-popup text-xs font-semibold px-2.5 py-1 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition-colors">Marcar ubicación exacta</button>
         </div>
-    `, { className: 'custom-popup', offset: [0, -8] });
+    `, { className: 'custom-popup', offset: [0, -12] });
 
-    return approxDot;
+    approxMarker.on('dragstart', () => {
+        try { approxMarker.closeTooltip?.(); } catch {}
+        try { approxMarker.closePopup?.(); } catch {}
+        try { halo.remove?.(); } catch {}
+    });
+
+    approxMarker.on('dragend', () => {
+        const pos = approxMarker.getLatLng();
+        const payload = {
+            lat: pos.lat,
+            lon: pos.lng,
+            timestamp: Date.now()
+        };
+        globalThis.cache.userLocation = payload;
+        persistUserLocation(payload);
+        drawUserMarker(pos.lat, pos.lng);
+        if (typeof showToast === 'function') {
+            showToast('Ubicación guardada', { id: 'geo-saved' });
+        }
+        if (typeof preloadServicesForLocation === 'function') {
+            preloadServicesForLocation(payload);
+        }
+        try {
+            if (globalThis.nearbyState?.active && typeof refreshNearbyTransport === 'function') {
+                refreshNearbyTransport({ silent: true }).catch(() => {});
+            }
+        } catch {}
+    });
+
+    return approxMarker;
 }
 
 function readStoredUserLocation() {

@@ -181,5 +181,22 @@ test('ubicación aproximada en escritorio (> 250 m) centra la zona sin guardarla
     }, { timeout: 8000 }).toBeLessThan(0.015);
     const stored = await page.evaluate(() => localStorage.getItem('radaramba.user-location-v1'));
     expect(stored).toBeNull();
+    // Muestra el punto aproximado arrastrable y el cartel guía; al arrastrarlo guarda la ubicación exacta.
+    const approxIcon = page.locator('.user-approx-location-icon');
+    await expect(approxIcon).toHaveCount(1, { timeout: 6000 });
+    await expect(page.locator('.user-approx-hint')).toContainText(/arrastrá a tu ubicación/i);
+
+    const box = await approxIcon.boundingBox();
+    expect(box).not.toBeNull();
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 45, box.y + box.height / 2 + 30, { steps: 6 });
+    await page.mouse.up();
+
+    await expect(page.locator('.user-location-icon')).toHaveCount(1, { timeout: 6000 });
+    await expect(page.locator('.user-approx-location-icon')).toHaveCount(0);
+    const savedAfterDrag = await page.evaluate(() => JSON.parse(localStorage.getItem('radaramba.user-location-v1') || 'null'));
+    expect(Number.isFinite(savedAfterDrag?.lat)).toBe(true);
+    expect(Number.isFinite(savedAfterDrag?.lon)).toBe(true);
     expect(errors).toEqual([]);
 });

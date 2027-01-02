@@ -1,7 +1,7 @@
 // Agrupado geométrico de paradas cercanas por esquina/sentido y consulta al worker.
 import { haversineMeters, angleDiffDeg, parseFiniteBearing, offsetLatLonByMeters, parseLatLon } from '../../shared/geo.js';
 import { normalizeText } from '../../shared/utils.js';
-import { parseBusStopAddress, cleanBusStopHeadsign, normalizeBusStopBaseLines, computeStopBearing } from '../markers-ui.js';
+import { parseBusStopAddress, cleanBusStopHeadsign, normalizeBusStopBaseLines, computeStopBearing, formatBusStopName } from '../markers-ui.js';
 
 const NEARBY_STOP_MERGE_RADIUS_METERS = 45;
 const NEARBY_STOP_SAME_STREET_MERGE_METERS = 75;
@@ -210,6 +210,81 @@ function groupNearbyBusStops(rawStops, mergeRadiusMeters = NEARBY_STOP_MERGE_RAD
     return separateOverlappingBusStops(cleaned);
 }
 
+const NEARBY_STOP_HUB_RADIUS_METERS = 80;
+
+function extractStopStreetLabel(rawName) {
+    const formatted = typeof formatBusStopName === 'function'
+        ? formatBusStopName(rawName)
+        : String(rawName || '').trim();
+    if (!formatted || normalizeText(formatted) === 'parada') return '';
+    // Quita altura final (ej. "Av. Monroe 2530" -> "Av. Monroe")
+    return formatted.replace(/\s+\d+[a-z]?$/i, '').trim();
+}
+
+function buildBusStopHubName(subStops) {
+    if (!Array.isArray(subStops) || subStops.length === 0) return 'Parada de colectivo';
+    const streetMap = new Map();
+    subStops.forEach(st => {
+        const label = extractStopStreetLabel(st?.name);
+        const key = normalizeText(label);
+        if (label && key && !streetMap.has(key)) streetMap.set(key, label);
+    });
+    const streets = Array.from(streetMap.values());
+    if (streets.length >= 2) {
+        return `${streets[0]} y ${streets[1]}`;
+    }
+    return subStops[0].name || 'Parada de colectivo';
+}
+
+// Agrupa paradas cercanas de una misma esquina/cuadra (incluyendo ida y vuelta) en un solo
+// marcador limpio para el mapa, conservando cada parada individual en `subStops`.
+function clusterNearbyBusStopHubs(stops, hubRadiusMeters = NEARBY_STOP_HUB_RADIUS_METERS) {
+    if (!Array.isArray(stops) || stops.length === 0) return [];
+    const sorted = [...stops].sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+    const hubs = [];
+
+    sorted.forEach(stop => {
+        const lat = Number(stop?.lat);
+        const lon = Number(stop?.lon);
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+        const match = hubs.find(hub => haversineMeters(hub.anchorLat, hub.anchorLon, lat, lon) <= hubRadiusMeters);
+        if (!match) {
+            hubs.push({
+                anchorLat: lat,
+                anchorLon: lon,
+                latSum: lat,
+                lonSum: lon,
+                subStops: [stop]
+            });
+            return;
+        }
+        match.subStops.push(stop);
+        match.latSum += lat;
+        match.lonSum += lon;
+    });
+
+    return hubs.map(hub => {
+        if (hub.subStops.length === 1) return hub.subStops[0];
+        const orderedSubs = [...hub.subStops].sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+        const allLines = [];
+        let mergedDestinations = {};
+        orderedSubs.forEach(st => {
+            if (Array.isArray(st.lines)) allLines.push(...st.lines);
+            mergedDestinations = mergeStopDestinations(mergedDestinations, st.destinations);
+        });
+        return {
+            name: buildBusStopHubName(orderedSubs),
+            lat: hub.latSum / orderedSubs.length,
+            lon: hub.lonSum / orderedSubs.length,
+            distance: orderedSubs[0].distance,
+            bearing: null,
+            lines: Array.from(new Set(allLines)),
+            destinations: mergedDestinations,
+            subStops: orderedSubs
+        };
+    }).sort((a, b) => (a.distance ?? Infinity) - (b.distance ?? Infinity));
+}
+
 const NEARBY_BUS_STOPS_CONCURRENCY = 3;
 // Rutas sin paradas (fallo o vacío) no se vuelven a pedir en cada refresh de cercanos.
 const nearbyBusStopsMissUntil = new Map();
@@ -386,5 +461,5 @@ async function collectNearbyBusStops(center, radiusMeters, nearbyVehicles) {
     return groupNearbyBusStops(rawStops);
 }
 
-Object.assign(globalThis, { bearingDiffDegrees, normalizeNearbyStopKey, pickBetterStopName, getStopAddressMeta, mergeStopDestinations, areStopsDirectionCompatible, separateOverlappingBusStops, groupNearbyBusStops, getNearbyBusStopsMissTtlMs, isNearbyBusRouteMissed, mapWithConcurrency, fetchNearbyBusStopsFromWorker, collectNearbyBusStops, NEARBY_STOP_MERGE_RADIUS_METERS, NEARBY_STOP_SAME_STREET_MERGE_METERS, NEARBY_STOP_CROSS_STREET_MERGE_METERS, NEARBY_STOP_MAX_BEARING_DIFF_DEG, NEARBY_STOP_OVERLAP_THRESHOLD_METERS, NEARBY_STOP_CURB_OFFSET_METERS, NEARBY_STOP_MIN_SEPARATION_METERS, NEARBY_BUS_STOPS_CONCURRENCY, nearbyBusStopsMissUntil });
-export { bearingDiffDegrees, normalizeNearbyStopKey, pickBetterStopName, getStopAddressMeta, mergeStopDestinations, areStopsDirectionCompatible, separateOverlappingBusStops, groupNearbyBusStops, getNearbyBusStopsMissTtlMs, isNearbyBusRouteMissed, mapWithConcurrency, fetchNearbyBusStopsFromWorker, collectNearbyBusStops, NEARBY_STOP_MERGE_RADIUS_METERS, NEARBY_STOP_SAME_STREET_MERGE_METERS, NEARBY_STOP_CROSS_STREET_MERGE_METERS, NEARBY_STOP_MAX_BEARING_DIFF_DEG, NEARBY_STOP_OVERLAP_THRESHOLD_METERS, NEARBY_STOP_CURB_OFFSET_METERS, NEARBY_STOP_MIN_SEPARATION_METERS, NEARBY_BUS_STOPS_CONCURRENCY, nearbyBusStopsMissUntil };
+Object.assign(globalThis, { bearingDiffDegrees, normalizeNearbyStopKey, pickBetterStopName, getStopAddressMeta, mergeStopDestinations, areStopsDirectionCompatible, separateOverlappingBusStops, groupNearbyBusStops, clusterNearbyBusStopHubs, getNearbyBusStopsMissTtlMs, isNearbyBusRouteMissed, mapWithConcurrency, fetchNearbyBusStopsFromWorker, collectNearbyBusStops, NEARBY_STOP_MERGE_RADIUS_METERS, NEARBY_STOP_SAME_STREET_MERGE_METERS, NEARBY_STOP_CROSS_STREET_MERGE_METERS, NEARBY_STOP_MAX_BEARING_DIFF_DEG, NEARBY_STOP_OVERLAP_THRESHOLD_METERS, NEARBY_STOP_CURB_OFFSET_METERS, NEARBY_STOP_MIN_SEPARATION_METERS, NEARBY_STOP_HUB_RADIUS_METERS, NEARBY_BUS_STOPS_CONCURRENCY, nearbyBusStopsMissUntil });
+export { bearingDiffDegrees, normalizeNearbyStopKey, pickBetterStopName, getStopAddressMeta, mergeStopDestinations, areStopsDirectionCompatible, separateOverlappingBusStops, groupNearbyBusStops, clusterNearbyBusStopHubs, getNearbyBusStopsMissTtlMs, isNearbyBusRouteMissed, mapWithConcurrency, fetchNearbyBusStopsFromWorker, collectNearbyBusStops, NEARBY_STOP_MERGE_RADIUS_METERS, NEARBY_STOP_SAME_STREET_MERGE_METERS, NEARBY_STOP_CROSS_STREET_MERGE_METERS, NEARBY_STOP_MAX_BEARING_DIFF_DEG, NEARBY_STOP_OVERLAP_THRESHOLD_METERS, NEARBY_STOP_CURB_OFFSET_METERS, NEARBY_STOP_MIN_SEPARATION_METERS, NEARBY_STOP_HUB_RADIUS_METERS, NEARBY_BUS_STOPS_CONCURRENCY, nearbyBusStopsMissUntil };

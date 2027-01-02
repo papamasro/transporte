@@ -273,36 +273,34 @@ function buildNearbyBusStopPopup(stop) {
 }
 
 function buildNearbyBusStopIcon(stop) {
-    const lineCount = typeof normalizeBusStopBaseLines === 'function'
-        ? normalizeBusStopBaseLines(stop?.lines).length
-        : (Array.isArray(stop?.lines) ? stop.lines.length : 0);
-    const bearing = parseFiniteBearing(stop?.bearing);
-    const dirInfo = bearing !== null && typeof formatBusStopDirection === 'function'
-        ? formatBusStopDirection(bearing)
-        : null;
-    const title = dirInfo ? `Parada de colectivo (${dirInfo.label})` : 'Parada de colectivo';
-    const arrowHtml = bearing !== null
-        ? `<div class="nearby-bus-stop-arrow" style="transform:translate(-50%,-50%) rotate(${Math.round(bearing)}deg) translateY(-15px)" aria-hidden="true"></div>`
+    const baseLines = typeof normalizeBusStopBaseLines === 'function'
+        ? normalizeBusStopBaseLines(stop?.lines)
+        : (Array.isArray(stop?.lines) ? stop.lines : []);
+    const visibleLines = baseLines.slice(0, 3);
+    const extraCount = Math.max(0, baseLines.length - visibleLines.length);
+    const title = baseLines.length > 0
+        ? `Parada: líneas ${baseLines.join(', ')}`
+        : 'Parada de colectivo';
+
+    const chipsHtml = visibleLines.length > 0
+        ? visibleLines.map(line => {
+            const color = safeCssColor(typeof getColor === 'function' ? getColor('bus', line) : '#2563eb', '#2563eb');
+            return `<span class="nearby-stop-line-chip" style="background:${color}">${escapeHtml(line)}</span>`;
+        }).join('')
+        : '<span class="nearby-stop-line-chip" style="background:#1d4ed8">🚌</span>';
+    const extraHtml = extraCount > 0
+        ? `<span class="nearby-stop-line-more">+${extraCount}</span>`
         : '';
-    const badgeHtml = lineCount > 1 ? `<span class="nearby-bus-stop-count">${lineCount}</span>` : '';
+
     return L.divIcon({
         className: 'nearby-bus-stop-icon-wrapper',
         html: `
-            <div class="nearby-bus-stop-pin" title="${escapeHtml(title)}">
-                ${arrowHtml}
-                <div class="nearby-bus-stop-icon">
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                        <path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6z"/>
-                        <path d="M4 11h16"/>
-                        <path d="M8 18v2M16 18v2"/>
-                        <circle cx="8" cy="14.5" r="0.8" fill="currentColor"/>
-                        <circle cx="16" cy="14.5" r="0.8" fill="currentColor"/>
-                    </svg>
-                    ${badgeHtml}
-                </div>
+            <div class="nearby-bus-stop-pill" title="${escapeHtml(title)}">
+                ${chipsHtml}
+                ${extraHtml}
             </div>`,
-        iconSize: [36, 36],
-        iconAnchor: [18, 18]
+        iconSize: null,
+        iconAnchor: [0, 0]
     });
 }
 
@@ -318,11 +316,10 @@ function upsertNearbyBusStopMarker(store, seenKeys, stop) {
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
 
-    const lineCount = typeof normalizeBusStopBaseLines === 'function'
-        ? normalizeBusStopBaseLines(stop?.lines).length
-        : (Array.isArray(stop?.lines) ? stop.lines.length : 0);
-    const bearing = parseFiniteBearing(stop?.bearing);
-    const iconSig = `${lineCount}|${bearing === null ? '' : Math.round(bearing)}`;
+    const baseLines = typeof normalizeBusStopBaseLines === 'function'
+        ? normalizeBusStopBaseLines(stop?.lines)
+        : (Array.isArray(stop?.lines) ? stop.lines : []);
+    const iconSig = `${baseLines.slice(0, 3).join(',')}|${baseLines.length}`;
     const lat = Number.isFinite(Number(stop?.displayLat)) ? Number(stop.displayLat) : Number(stop.lat);
     const lon = Number.isFinite(Number(stop?.displayLon)) ? Number(stop.displayLon) : Number(stop.lon);
 
@@ -444,7 +441,10 @@ function renderNearbyStopsLayer(results) {
         upsertNearbyStationMarker(store, seenKeys, key, station, `🚲 ${station.bikesAvailable}`, '#10b981', 'bike');
     });
 
-    (results.busStops || []).forEach(stop => upsertNearbyBusStopMarker(store, seenKeys, stop));
+    const busStopHubs = typeof clusterNearbyBusStopHubs === 'function'
+        ? clusterNearbyBusStopHubs(results.busStops || [])
+        : (results.busStops || []);
+    busStopHubs.forEach(stop => upsertNearbyBusStopMarker(store, seenKeys, stop));
 
     syncNearbyAutoTooltip(autoTooltipCandidate?.marker || null);
     pruneNearbyKeyedLayers(layers.nearbyStops, store, seenKeys);
