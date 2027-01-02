@@ -169,3 +169,26 @@ test.describe('feature flags', () => {
         expect(mock.count(item => item.pathname.startsWith('/colectivos/vehiclePositions'))).toBe(0);
     });
 });
+
+test('botón Capas muestra contador de capas activas y se cierra al hacer clic afuera', async ({ page }) => {
+    await bootApp(page, { waitForBuses: false });
+    const btn = page.locator('#map-layers-btn');
+    const popover = page.locator('#map-layers-popover');
+    const count = page.locator('#map-layers-count');
+
+    await expect(btn).toBeVisible();
+    await expect(popover).toBeHidden();
+    await expect(count).toBeHidden();
+
+    await btn.click();
+    await expect(popover).toBeVisible();
+    await page.locator('#t-subte').click();
+    await expect(count).toBeVisible();
+    await expect(count).toHaveText('1');
+    await page.locator('#t-bus').click();
+    await expect(count).toHaveText('2');
+
+    // Clic fuera del control cierra el popover
+    await page.locator('#map').click({ position: { x: 200, y: 200 } });
+    await expect(popover).toBeHidden();
+});

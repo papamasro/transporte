@@ -106,7 +106,7 @@
         ['t-train', () => isTransportTypeEnabled('train')],
         ['t-bike', () => isTransportTypeEnabled('bike')],
         ['map-locate-fab', () => isFeatureEnabled('geolocation')],
-        ['map-relocate-fab', () => isFeatureEnabled('geolocation')],
+        ['action-relocate', () => isFeatureEnabled('geolocation')],
         ['action-directions', () => isFeatureEnabled('directionsPanel')],
         ['directions-panel', () => isFeatureEnabled('directionsPanel')],
         ['action-nearby', () => isFeatureEnabled('nearbyPanel')],

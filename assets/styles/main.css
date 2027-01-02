@@ -5892,6 +5892,141 @@ html[data-map-theme="dark"] .quick-chip {
     margin-left: 1px;
 }
 
+/* Selector flotante de capas de transporte en vivo (abajo a la izquierda, estilo Google Maps) */
+.map-layers-control {
+    position: fixed;
+    left: 16px;
+    bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
+    z-index: 900;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+    pointer-events: auto;
+    transition: left 0.2s ease, opacity 0.16s ease;
+}
+
+.map-layers-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 40px;
+    padding: 0 14px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--surface-popover);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    box-shadow: 0 4px 14px rgba(15, 23, 42, 0.22);
+    transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+html[data-map-theme="dark"] .map-layers-btn {
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+}
+
+.map-layers-btn:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-raised);
+}
+
+.map-layers-btn:active {
+    transform: scale(0.97);
+}
+
+.map-layers-control.is-open .map-layers-btn,
+.map-layers-btn.has-active {
+    border-color: var(--accent);
+}
+
+.map-layers-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+}
+
+.map-layers-popover {
+    width: 244px;
+    padding: 10px;
+    border-radius: 16px;
+    border: 1px solid var(--line);
+    background: var(--surface-popover);
+    box-shadow: 0 10px 28px rgba(15, 23, 42, 0.28);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+}
+
+html[data-map-theme="dark"] .map-layers-popover {
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+}
+
+.map-layers-popover-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+    padding: 0 2px;
+}
+
+.map-layers-popover-title {
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+}
+
+.map-layers-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+
+.map-layers-grid .quick-chip {
+    width: 100%;
+    justify-content: center;
+    height: 36px;
+    padding: 0 10px;
+    border-radius: 11px;
+    box-shadow: none;
+}
+
+@media (min-width: 768px) {
+    body:has(#app-sheet:not([data-view="main"])) .map-layers-control {
+        left: 416px;
+    }
+}
+
+@media (max-width: 767px) {
+    .map-layers-control {
+        left: 72px;
+        bottom: max(18px, calc(var(--map-inset-bottom, 0px) + 18px));
+        z-index: 1060;
+    }
+
+    body:has(#app-sheet:not([data-view="main"])) .map-layers-control {
+        display: none !important;
+    }
+}
+
+body.is-picking-location .map-layers-control,
+body:has(#directions-panel.is-open) .map-layers-control {
+    display: none !important;
+}
+
 .top-shell .install-banner {
     pointer-events: auto;
     max-width: 400px;
@@ -6175,6 +6310,8 @@ html[data-map-theme="dark"] .dir-mode-tab.is-active {
 .dir-camera-bar[hidden],
 .dir-camera-chip[hidden],
 .quick-chip-badge[hidden],
+.map-layers-popover[hidden],
+.map-layers-count[hidden],
 .favorites-section[hidden],
 .favorites-list[hidden],
 .favorites-empty[hidden],

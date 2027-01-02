@@ -52,6 +52,7 @@ function init() {
     initSearch();
     
     setTypeButtonState('bus', activeTypes.bus);
+    initMapLayersControl();
     document.getElementById('search').addEventListener('input', () => {
         scheduleRenderMarkers(250, { force: true });
         refreshIfBusBecameDue();
@@ -152,18 +153,68 @@ function showKnownUserLocationWithoutMoving() {
     return known;
 }
 
+function syncMapLayersCountBadge() {
+    const badge = document.getElementById('map-layers-count');
+    const btn = document.getElementById('map-layers-btn');
+    const activeCount = Object.values(activeTypes || {}).filter(Boolean).length;
+    if (badge) {
+        badge.textContent = String(activeCount);
+        badge.hidden = activeCount === 0;
+    }
+    if (btn) {
+        btn.classList.toggle('has-active', activeCount > 0);
+    }
+}
+
+function toggleMapLayersMenu(forceOpen) {
+    const control = document.getElementById('map-layers-control');
+    const popover = document.getElementById('map-layers-popover');
+    const btn = document.getElementById('map-layers-btn');
+    if (!popover || !btn) return;
+    const nextOpen = typeof forceOpen === 'boolean' ? forceOpen : popover.hidden;
+    popover.hidden = !nextOpen;
+    btn.setAttribute('aria-expanded', String(nextOpen));
+    control?.classList.toggle('is-open', nextOpen);
+}
+
+function closeMapLayersMenu() {
+    toggleMapLayersMenu(false);
+}
+
+function initMapLayersControl() {
+    syncMapLayersCountBadge();
+    if (globalThis._mapLayersControlBound || typeof document?.addEventListener !== 'function') return;
+    globalThis._mapLayersControlBound = true;
+    document.addEventListener('click', event => {
+        const popover = document.getElementById('map-layers-popover');
+        if (!popover || popover.hidden) return;
+        const control = document.getElementById('map-layers-control');
+        if (control && !control.contains(event.target)) {
+            closeMapLayersMenu();
+        }
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key !== 'Escape') return;
+        const popover = document.getElementById('map-layers-popover');
+        if (popover && !popover.hidden) {
+            closeMapLayersMenu();
+            document.getElementById('map-layers-btn')?.focus?.();
+        }
+    });
+}
+
 function setTypeButtonState(type, isActive) {
     const btn = document.getElementById(`t-${type}`);
-    if (!btn) return;
-
-    btn.setAttribute('aria-pressed', String(!!isActive));
-    if (typeof updateLiveSummary === 'function') updateLiveSummary(activeTypes);
-    if (type === 'bike') {
-        btn.classList.toggle('active-eco', isActive);
-        return;
+    if (btn) {
+        btn.setAttribute('aria-pressed', String(!!isActive));
+        if (type === 'bike') {
+            btn.classList.toggle('active-eco', isActive);
+        } else {
+            btn.classList.toggle('active', isActive);
+        }
     }
-
-    btn.classList.toggle('active', isActive);
+    if (typeof updateLiveSummary === 'function') updateLiveSummary(activeTypes);
+    syncMapLayersCountBadge();
 }
 
 // isCurrent(): false si un toggle posterior ya reemplazó a esta activación; en ese caso
@@ -300,5 +351,5 @@ async function toggleType(type) {
     if (!isRefreshing) scheduleNextRefresh();
 }
 
-Object.assign(globalThis, { init, showKnownUserLocationWithoutMoving, setTypeButtonState, activateType, deactivateType, toggleType, typeToggleSeq, pendingTypeActivations });
-export { init, showKnownUserLocationWithoutMoving, setTypeButtonState, activateType, deactivateType, toggleType, typeToggleSeq, pendingTypeActivations };
+Object.assign(globalThis, { init, showKnownUserLocationWithoutMoving, syncMapLayersCountBadge, toggleMapLayersMenu, closeMapLayersMenu, initMapLayersControl, setTypeButtonState, activateType, deactivateType, toggleType, typeToggleSeq, pendingTypeActivations });
+export { init, showKnownUserLocationWithoutMoving, syncMapLayersCountBadge, toggleMapLayersMenu, closeMapLayersMenu, initMapLayersControl, setTypeButtonState, activateType, deactivateType, toggleType, typeToggleSeq, pendingTypeActivations };

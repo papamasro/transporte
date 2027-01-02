@@ -10,6 +10,7 @@ const UI_ACTIONS = {
     'toggle-live': () => globalThis.toggleLivePanel?.(),
     'toggle-nearby': () => globalThis.toggleNearbyPanel?.(),
     'toggle-favorites': () => globalThis.toggleFavoritesPanel?.(),
+    'toggle-layers-menu': () => globalThis.toggleMapLayersMenu?.(),
     'toggle-type': arg => globalThis.toggleType?.(arg),
     'nearby-refresh': () => globalThis.refreshNearbyTransport?.({ keepAreaCenter: true }),
     'nearby-area': () => globalThis.searchNearbyInMapArea?.(),

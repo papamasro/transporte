@@ -75,7 +75,8 @@ test.describe('modal de ubicación (modo explorar)', () => {
     test('"Cambiar ubicación" desde el modo explorar abre la tarjeta y permite marcar/confirmar', async ({ page }) => {
         const errors = trackPageErrors(page);
         await bootApp(page, { waitForBuses: false });
-        await page.locator('#map-relocate-fab').click();
+        await page.locator('#app-menu-btn').click();
+        await page.locator('#action-relocate').click();
         const overlay = page.locator('#location-prompt-overlay');
         await expect(overlay).not.toHaveClass(/hidden/);
         await expect(page.locator('#location-prompt-title')).toHaveText('Cambiar tu ubicación');
@@ -99,7 +100,8 @@ test.describe('modal de ubicación (modo explorar)', () => {
     test('atrapa el foco con Tab y Escape lo cierra', async ({ page, isMobile }) => {
         test.skip(isMobile, 'Navegación por teclado: solo desktop');
         await bootApp(page, { waitForBuses: false });
-        await page.locator('#map-relocate-fab').click();
+        await page.locator('#app-menu-btn').click();
+        await page.locator('#action-relocate').click();
         await expect(page.locator('#location-prompt-overlay')).not.toHaveClass(/hidden/);
 
         const insideModal = () => page.evaluate(() => document.getElementById('location-prompt-modal').contains(document.activeElement));

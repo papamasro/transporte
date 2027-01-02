@@ -85,6 +85,10 @@
                         </div>
                         <div class="menu-group" role="group" aria-label="Acciones">
                             <span class="menu-group-label" aria-hidden="true">Acciones</span>
+                            <button type="button" role="menuitem" tabindex="-1" id="action-relocate" data-action="relocate-user" class="menu-item">
+                                <i aria-hidden="true" data-lucide="map-pin" class="w-4 h-4"></i>
+                                <span>Marcar mi ubicación</span>
+                            </button>
                             <button type="button" role="menuitem" tabindex="-1" id="action-refresh" data-action="force-refresh" class="menu-item">
                                 <i aria-hidden="true" data-lucide="refresh-cw" id="refresh-icon" class="w-4 h-4"></i>
                                 <span>Actualizar datos</span>
@@ -117,8 +121,8 @@
                 <div id="search-results" class="search-results gmaps-search-results" role="listbox" aria-label="Sugerencias de búsqueda" hidden></div>
             </div>
 
-            <!-- Chips flotantes de acceso directo sobre el mapa (estilo Google Maps) -->
-            <div class="quick-chips-bar" id="quick-chips" role="toolbar" aria-label="Accesos rápidos y capas en vivo">
+            <!-- Chips flotantes de acceso directo sobre el mapa (paneles: Cerca, Guardados, Alertas) -->
+            <div class="quick-chips-bar" id="quick-chips" role="toolbar" aria-label="Accesos rápidos">
                 <button type="button" id="action-nearby" data-action="toggle-nearby" class="quick-chip quick-chip-nearby" title="Paradas, estaciones y bicis cerca tuyo">
                     <i aria-hidden="true" data-lucide="radar" class="w-4 h-4"></i>
                     <span>Cerca</span>
@@ -127,22 +131,6 @@
                     <i aria-hidden="true" data-lucide="star" class="w-4 h-4"></i>
                     <span>Guardados</span>
                     <span id="favorites-count-badge" class="quick-chip-badge" hidden></span>
-                </button>
-                <button type="button" data-action="toggle-type" data-action-arg="bus" id="t-bus" aria-pressed="false" title="Ver colectivos en vivo" class="btn-transport quick-chip quick-chip-layer">
-                    <i aria-hidden="true" data-lucide="bus" class="w-4 h-4"></i>
-                    <span>Colectivos</span>
-                </button>
-                <button type="button" data-action="toggle-type" data-action-arg="subte" id="t-subte" aria-pressed="false" title="Ver subte en vivo" class="btn-transport quick-chip quick-chip-layer">
-                    <i aria-hidden="true" data-lucide="train-front" class="w-4 h-4"></i>
-                    <span>Subte</span>
-                </button>
-                <button type="button" data-action="toggle-type" data-action-arg="train" id="t-train" aria-pressed="false" title="Ver trenes en vivo" class="btn-transport quick-chip quick-chip-layer">
-                    <i aria-hidden="true" data-lucide="train-track" class="w-4 h-4"></i>
-                    <span>Trenes</span>
-                </button>
-                <button type="button" data-action="toggle-type" data-action-arg="bike" id="t-bike" aria-pressed="false" title="Ver Ecobici y bicisendas" class="btn-transport quick-chip quick-chip-layer">
-                    <i aria-hidden="true" data-lucide="bike" class="w-4 h-4"></i>
-                    <span>Ecobici</span>
                 </button>
                 <button type="button" id="action-alerts" data-action="toggle-alert-panel" class="quick-chip quick-chip-alerts" aria-label="Alertas del servicio" title="Ver demoras y cambios de servicio">
                     <i aria-hidden="true" data-lucide="bell" class="w-4 h-4"></i>
@@ -401,13 +389,37 @@
         <button type="button" id="directions-map-banner-action" class="dir-map-banner-action" hidden>Listo</button>
     </div>
 
-    <button type="button" id="map-theme-fab" data-action="cycle-map-theme" class="map-fab map-fab-theme" aria-label="Cambiar tema del mapa (claro u oscuro)" title="Cambiar tema del mapa">
-        <i aria-hidden="true" data-lucide="sun-moon" class="w-5 h-5"></i>
-    </button>
-
-    <button type="button" id="map-relocate-fab" data-action="relocate-user" class="map-fab map-fab-relocate" aria-label="Marcar mi ubicación en el mapa" title="Marcar mi ubicación en el mapa">
-        <i aria-hidden="true" data-lucide="map-pin" class="w-5 h-5"></i>
-    </button>
+    <!-- Selector flotante de capas de transporte en vivo (estilo Google Maps) -->
+    <div id="map-layers-control" class="map-layers-control">
+        <div id="map-layers-popover" class="map-layers-popover" role="group" aria-label="Capas de transporte en vivo" hidden>
+            <div class="map-layers-popover-head">
+                <span class="map-layers-popover-title">Capas en vivo</span>
+            </div>
+            <div class="map-layers-grid">
+                <button type="button" data-action="toggle-type" data-action-arg="bus" id="t-bus" aria-pressed="false" title="Ver colectivos en vivo" class="btn-transport quick-chip quick-chip-layer">
+                    <i aria-hidden="true" data-lucide="bus" class="w-4 h-4"></i>
+                    <span>Colectivos</span>
+                </button>
+                <button type="button" data-action="toggle-type" data-action-arg="subte" id="t-subte" aria-pressed="false" title="Ver subte en vivo" class="btn-transport quick-chip quick-chip-layer">
+                    <i aria-hidden="true" data-lucide="train-front" class="w-4 h-4"></i>
+                    <span>Subte</span>
+                </button>
+                <button type="button" data-action="toggle-type" data-action-arg="train" id="t-train" aria-pressed="false" title="Ver trenes en vivo" class="btn-transport quick-chip quick-chip-layer">
+                    <i aria-hidden="true" data-lucide="train-track" class="w-4 h-4"></i>
+                    <span>Trenes</span>
+                </button>
+                <button type="button" data-action="toggle-type" data-action-arg="bike" id="t-bike" aria-pressed="false" title="Ver Ecobici y bicisendas" class="btn-transport quick-chip quick-chip-layer">
+                    <i aria-hidden="true" data-lucide="bike" class="w-4 h-4"></i>
+                    <span>Ecobici</span>
+                </button>
+            </div>
+        </div>
+        <button type="button" id="map-layers-btn" data-action="toggle-layers-menu" class="map-layers-btn" aria-expanded="false" aria-controls="map-layers-popover" aria-label="Capas de transporte en vivo" title="Elegir capas de transporte en vivo">
+            <i aria-hidden="true" data-lucide="layers" class="w-4 h-4"></i>
+            <span>Capas</span>
+            <span id="map-layers-count" class="map-layers-count" hidden></span>
+        </button>
+    </div>
 
     <button type="button" id="map-locate-fab" data-action="locate-user" class="map-fab" aria-label="Ir a mi ubicación" title="Ir a mi ubicación">
         <i aria-hidden="true" data-lucide="navigation" class="w-5 h-5"></i>

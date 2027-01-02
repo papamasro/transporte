@@ -432,6 +432,7 @@ function initUrlState() {
     // Capas, cercanos, búsqueda: cualquier toque en la barra flotante o en la hoja puede cambiar el estado; se compara antes de escribir.
     document.getElementById('top-shell')?.addEventListener('click', scheduleUrlStateWrite);
     document.getElementById('app-sheet')?.addEventListener('click', scheduleUrlStateWrite);
+    document.getElementById('map-layers-control')?.addEventListener('click', scheduleUrlStateWrite);
     urlState.ready = true;
     urlState.lastSearch = globalThis.location.search;
     return { hasContext: !!(parsed.view || parsed.station || parsed.trip), parsed };

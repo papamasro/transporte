@@ -134,19 +134,33 @@ export async function closePanel(page) {
     }
 }
 
+export async function ensureLayersMenuOpen(page) {
+    const popover = page.locator('#map-layers-popover');
+    if (await popover.isHidden()) {
+        await page.locator('#map-layers-btn').click();
+        await expect(popover).toBeVisible();
+    }
+}
+
 export async function openLivePanel(page) {
-    // En la UX estilo Google Maps, el buscador y los chips de capas (#t-bus/subte/train/bike)
-    // están siempre visibles arriba del mapa en #top-shell cuando no está abierto Cómo llegar.
+    // En la UX estilo Google Maps, el buscador está visible arriba del mapa en #top-shell
+    // y las capas de transporte (#t-bus/subte/train/bike) se despliegan desde el botón #map-layers-btn.
     const isDirOpen = await page.locator('#directions-panel').evaluate(el => el.classList.contains('is-open'));
     if (isDirOpen) {
         await page.locator('#directions-back').click();
     }
     await expect(page.locator('#top-shell')).toHaveAttribute('data-hidden', 'false');
     await expect(page.locator('#search')).toBeVisible();
+    await ensureLayersMenuOpen(page);
 }
 
 export async function openSearchPanel(page) {
-    return openLivePanel(page);
+    const isDirOpen = await page.locator('#directions-panel').evaluate(el => el.classList.contains('is-open'));
+    if (isDirOpen) {
+        await page.locator('#directions-back').click();
+    }
+    await expect(page.locator('#top-shell')).toHaveAttribute('data-hidden', 'false');
+    await expect(page.locator('#search')).toBeVisible();
 }
 
 // Marca con data-test-target un colectivo de la capa principal visible y no tapado por el panel.

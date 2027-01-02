@@ -209,14 +209,24 @@ test.describe('navegación principal', () => {
         await expect(page.locator('#search')).toBeVisible();
         await expect(page.locator('#action-directions')).toBeVisible();
         await expect(page.locator('#action-nearby')).toContainText('Cerca');
+        await expect(page.locator('#action-favorites')).toContainText('Guardados');
+        await expect(page.locator('#action-alerts')).toHaveAttribute('aria-label', 'Alertas del servicio');
+
+        // Capas de transporte agrupadas en el botón desplegable #map-layers-btn
+        await expect(page.locator('#map-layers-btn')).toBeVisible();
+        await expect(page.locator('#map-layers-popover')).toBeHidden();
+        await page.locator('#map-layers-btn').click();
+        await expect(page.locator('#map-layers-popover')).toBeVisible();
         await expect(page.locator('#t-bus')).toBeVisible();
         await expect(page.locator('#t-subte')).toBeVisible();
         await expect(page.locator('#t-train')).toBeVisible();
         await expect(page.locator('#t-bike')).toBeVisible();
-        await expect(page.locator('#action-alerts')).toHaveAttribute('aria-label', 'Alertas del servicio');
-        await expect(page.locator('#map-theme-fab')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#map-layers-popover')).toBeHidden();
+
         await expect(page.locator('#map-locate-fab')).toHaveAttribute('aria-label', 'Ir a mi ubicación');
-        await expect(page.locator('#map-relocate-fab')).toHaveAttribute('aria-label', 'Marcar mi ubicación en el mapa');
+        await expect(page.locator('#map-theme-fab')).toHaveCount(0);
+        await expect(page.locator('#map-relocate-fab')).toHaveCount(0);
 
         await page.locator('#action-directions').click();
         await expect(page.locator('#directions-top-bar')).toBeVisible();
